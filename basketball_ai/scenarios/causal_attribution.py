@@ -263,6 +263,7 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
         return {
             "available": True,
             "estimand": "average_treatment_effect_on_treated_team_switchers",
+            "target_population": "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]",
             "treatment": "team_switch_between_consecutive_completed_seasons",
             "outcome": "next_observed_season_canonical_bb_rating_1_100",
             "effect_bb_rating_points": round(effect, 3),
@@ -285,7 +286,7 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
                 "BB-Rating calibration is comparable across the included seasons.",
             ],
             "limitations": [
-                "Cohort-level ATT for observed team switchers, not an individual player's causal effect.",
+                "Cohort-level ATT only for observed switchers retained within propensity-score common support; not all switchers or an individual player's causal effect.",
                 "Observational estimate; it is not proof of causality and remains conditional on untestable assumptions.",
                 "The estimate must not be used if calibration releases or league/competition contexts are not comparable.",
             ],
