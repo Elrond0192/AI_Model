@@ -645,7 +645,9 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert "overlap_failure_reason_counts" in js
     assert "overlap_treated_kept" in js
     assert "propensity_treated_p05" in js
-    assert "Dettaglio gate propensity overlap" in js
+    assert "control_effective_sample_size" in js
+    assert "trattati nel supporto" in js
+    assert "Dettaglio gate di supporto ATT" in js
 def test_teammate_support_gate_status_enforces_raw_support_and_identity_integrity():
     assert admin._teammate_support_gate_status({
         "eligible_rows": 75, "treated": 25, "control": 50,

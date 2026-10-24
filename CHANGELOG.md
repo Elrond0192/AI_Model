@@ -10,6 +10,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Preserve the canonical `team_global_id` on each `PlayerCompetitionStats` row and require it in the PostgreSQL loader contract. Teammate-exposure causal refresh now resolves pre-treatment team strength by that explicit identity even when local numeric team IDs differ between player and team-stat sources.
 ### Fixed
 - Corrected the missing blank line in the causal panel persistence helper; no runtime behavior changes.
+### Changed
+- Changed the teammate ATT common-support gate from a combined all-row retention percentage to retention of at least 80% of treated observations. The overall overlap remains in diagnostics; the 0.05–0.95 propensity bounds, minimum 20 treated/control rows and weighted covariate-balance gate remain, with a new minimum effective sample size of 20 for weighted controls.
 ### Added
 - Added arm-specific propensity-overlap failure diagnostics to the teammate-exposure estimator and Model Releases report: gate-specific failure codes, kept treated/control counts, tail counts and p05/p50/p95 score quantiles are available in the API and CSV. Existing overlap thresholds and the observational-only status are unchanged.
 - Added per-row diagnostics for missing pre-treatment team strength in teammate-exposure panels. Model Releases now distinguishes identity-match failures, absent pre-treatment team seasons, incompatible competition contexts, stale team data, and unavailable rating metrics; older persisted rows are explicitly flagged for refresh. This is diagnostic-only and does not relax causal support, overlap, or balance gates.

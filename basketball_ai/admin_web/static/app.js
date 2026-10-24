@@ -553,14 +553,14 @@ async function renderModelReleases(){
       const statuses=Object.entries(statusCounts).sort((a,b)=>b[1]-a[1]).map(([name,count])=>name+': '+count);
       if(statuses.length)lines.push('Esiti: '+statuses.join(' · '));
       const overlapReasonLabels={
-        'overlap_share_below_0.80':'meno dell’80% dei propensity score nel supporto comune',
+        'treated_overlap_share_below_0.80':'meno dell’80% dei trattati nel supporto comune',
         treated_overlap_below_20:'meno di 20 trattati nel supporto comune',
         control_overlap_below_20:'meno di 20 controlli nel supporto comune'
       };
       const overlapFailureCounts=s.overlap_failure_reason_counts||{};
       const overlapFailureSummary=Object.entries(overlapFailureCounts).sort((a,b)=>b[1]-a[1])
         .map(([reason,count])=>(overlapReasonLabels[reason]||reason)+': '+count+' gruppi');
-      if(overlapFailureSummary.length)lines.push('Dettaglio gate propensity overlap: '+overlapFailureSummary.join(' · '));
+      if(overlapFailureSummary.length)lines.push('Dettaglio gate di supporto ATT: '+overlapFailureSummary.join(' · '));
       const missingness=s.missingness_by_field||{};
       const missingnessLabels={
         missing_baseline_bb_rating_rows:'BB-Rating baseline',
@@ -612,7 +612,9 @@ async function renderModelReleases(){
           let detail=String(row.teammate_global_id||'ID sconosciuto')+' · '+String(row.league_key||'?')+'/'+String(row.competition||'?');
           detail+=' — stagioni '+(row.first_transition_season??'?')+'–'+(row.last_transition_season??'?')+' ('+(row.transition_seasons??0)+' in totale)';
           detail+=' — trattati '+(row.treated??0)+' / controlli '+(row.control??0)+' — '+String(row.status||'n/d');
-          if(row.propensity_overlap_share!==null&&row.propensity_overlap_share!==undefined)detail+=' — overlap '+(Number(row.propensity_overlap_share)*100).toFixed(1)+'%';
+          if(row.propensity_overlap_share!==null&&row.propensity_overlap_share!==undefined)detail+=' — overlap globale '+(Number(row.propensity_overlap_share)*100).toFixed(1)+'%';
+          if(row.overlap_treated_share!==null&&row.overlap_treated_share!==undefined)detail+=' — trattati nel supporto '+(Number(row.overlap_treated_share)*100).toFixed(1)+'%';
+          if(row.control_effective_sample_size!==null&&row.control_effective_sample_size!==undefined)detail+=' — ESS controlli ponderati '+Number(row.control_effective_sample_size).toFixed(1);
           if(row.overlap_treated_kept!==null&&row.overlap_treated_kept!==undefined&&row.overlap_control_kept!==null&&row.overlap_control_kept!==undefined){
             detail+=' — supporto comune: trattati '+row.overlap_treated_kept+'/'+(row.treated??'?')+', controlli '+row.overlap_control_kept+'/'+(row.control??'?');
           }

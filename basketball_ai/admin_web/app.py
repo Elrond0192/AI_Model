@@ -2560,7 +2560,7 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                 "status", "diagnostics_evaluated", "diagnostics_reason",
                 "propensity_overlap_share", "max_abs_smd_after",
                 "overlap_rows_kept", "overlap_treated_kept", "overlap_control_kept",
-                "overlap_treated_share", "overlap_control_share",
+                "overlap_treated_share", "overlap_control_share", "control_effective_sample_size",
                 "treated_ps_below_lower", "treated_ps_above_upper",
                 "control_ps_below_lower", "control_ps_above_upper",
                 "propensity_treated_p05", "propensity_treated_p50", "propensity_treated_p95",
@@ -2606,7 +2606,7 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
             report["max_abs_smd_after"] = pd.NA
             for column in (
                 "overlap_rows_kept", "overlap_treated_kept", "overlap_control_kept",
-                "overlap_treated_share", "overlap_control_share",
+                "overlap_treated_share", "overlap_control_share", "control_effective_sample_size",
                 "treated_ps_below_lower", "treated_ps_above_upper",
                 "control_ps_below_lower", "control_ps_above_upper",
                 "propensity_treated_p05", "propensity_treated_p50", "propensity_treated_p95",
@@ -2695,6 +2695,10 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                         if max_smd is not None:
                             report.at[index, "max_abs_smd_after"] = float(max_smd)
 
+                        if diagnostics.get("control_effective_sample_size") is not None:
+                            report.at[index, "control_effective_sample_size"] = float(
+                                diagnostics["control_effective_sample_size"]
+                            )
                         overlap_detail = diagnostics.get("propensity_overlap")
                         if isinstance(overlap_detail, dict):
                             report.at[index, "overlap_rows_kept"] = overlap_detail.get("rows_in_overlap", pd.NA)
@@ -2759,6 +2763,7 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                         "diagnostics_evaluated", "propensity_overlap_share", "max_abs_smd_after",
                         "diagnostics_reason", "overlap_rows_kept", "overlap_treated_kept",
                         "overlap_control_kept", "overlap_treated_share", "overlap_control_share",
+                        "control_effective_sample_size",
                         "treated_ps_below_lower", "treated_ps_above_upper",
                         "control_ps_below_lower", "control_ps_above_upper",
                         "propensity_treated_p05", "propensity_treated_p50", "propensity_treated_p95",
