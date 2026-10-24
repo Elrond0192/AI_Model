@@ -201,6 +201,13 @@ def test_att_overlap_gate_uses_treated_retention_and_still_checks_balance():
     # balance remains decisive for whether a numeric estimate is available.
     assert result["reason"] == "covariate_balance_failed"
     assert diagnostics["max_abs_smd_after"] > 0.25
+    assert diagnostics["max_abs_smd_covariate"] in diagnostics["standardized_mean_difference_after"]
+    assert diagnostics["standardized_mean_difference_before"]
+    assert diagnostics["standardized_mean_difference_common_support_unweighted"]
+    assert diagnostics["standardized_mean_difference_after"]
+    assert diagnostics["max_abs_smd_after"] == diagnostics["standardized_mean_difference_after"][
+        diagnostics["max_abs_smd_covariate"]
+    ]
 
 
 def test_att_overlap_gate_rejects_low_effective_control_sample_size(monkeypatch):

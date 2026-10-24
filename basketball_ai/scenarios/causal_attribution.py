@@ -241,12 +241,29 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
         ci = [round(effect - 1.96 * se, 3), round(effect + 1.96 * se, 3)]
 
         balance_before = {}
+        balance_common_support = {}
         balance_after = {}
+        treated_overlap_mask = (t_original == 1) & in_overlap
+        control_overlap_mask = (t_original == 0) & in_overlap
         for idx, name in enumerate(covariates):
-            balance_before[name] = round(_smd(x_original[t_original == 1, idx],
-                                               x_original[t_original == 0, idx]), 3)
-            balance_after[name] = round(_weighted_smd(x_scaled[t == 1, idx], x_scaled[t == 0, idx], np.ones(nt), control_weights), 3)
-        max_smd = max(balance_after.values()) if balance_after else math.inf
+            balance_before[name] = round(_smd(
+                x_original[t_original == 1, idx], x_original[t_original == 0, idx]
+            ), 3)
+            balance_common_support[name] = round(_smd(
+                x_original[treated_overlap_mask, idx], x_original[control_overlap_mask, idx]
+            ), 3)
+            balance_after[name] = round(_weighted_smd(
+                x_scaled[t == 1, idx], x_scaled[t == 0, idx], np.ones(nt), control_weights
+            ), 3)
+        max_smd_covariate = max(balance_after, key=balance_after.get) if balance_after else None
+        max_smd = balance_after[max_smd_covariate] if max_smd_covariate else math.inf
+        balance_diagnostics = {
+            "standardized_mean_difference_before": balance_before,
+            "standardized_mean_difference_common_support_unweighted": balance_common_support,
+            "standardized_mean_difference_after": balance_after,
+            "max_abs_smd_after": round(max_smd, 3),
+            "max_abs_smd_covariate": max_smd_covariate,
+        }
         if max_smd > 0.25:
             return _unavailable("covariate_balance_failed", rows=len(frame), treated=nt, control=nc) | {
                 "diagnostics": {
@@ -255,8 +272,7 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
                     "treated_overlap_share": round(treated_overlap_share, 3),
                     "control_effective_sample_size": round(control_effective_sample_size, 3),
                     "propensity_overlap": propensity_overlap_diagnostics,
-                    "standardized_mean_difference_after": balance_after,
-                    "max_abs_smd_after": round(max_smd, 3),
+                    **balance_diagnostics,
                 }
             }
 
@@ -275,9 +291,7 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
                 "treated_overlap_share": round(treated_overlap_share, 3),
                 "control_effective_sample_size": round(control_effective_sample_size, 3),
                 "propensity_overlap": propensity_overlap_diagnostics,
-                "standardized_mean_difference_before": balance_before,
-                "standardized_mean_difference_after": balance_after,
-                "max_abs_smd_after": round(max_smd, 3),
+                **balance_diagnostics,
             },
             "assumptions": [
                 "No unmeasured confounding after conditioning on recorded pre-treatment covariates.",

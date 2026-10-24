@@ -191,3 +191,14 @@ retention for the ATT target while keeping minimum per-arm counts, adding an
 effective sample-size guard for weighted controls, and retaining the strict
 weighted balance diagnostic. Existing out-of-time, placebo, calibration and
 sensitivity checks remain mandatory before causal capability promotion.
+
+
+### Covariate-balance failure diagnostics
+
+For evaluated cohorts, the estimator now returns per-covariate standardized mean
+differences before trimming, after restricting to propensity common support but
+before weighting, and after weighting controls. When the balance gate fails,
+the diagnostics preserve the full post-weighting SMD map and name the covariate
+with the highest post-weighting SMD. Model Releases displays the dominant
+covariate and top weighted SMD values, and the CSV retains all three maps.
+This is diagnostic-only; the maximum absolute SMD limit remains 0.25.
