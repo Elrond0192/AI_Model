@@ -48,7 +48,7 @@ def test_team_switch_att_returns_cohort_effect_only_with_support_and_balance():
         assert result["target_population"] == "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]"
         assert result["confidence_interval_95"][0] <= result["effect_bb_rating_points"] <= result["confidence_interval_95"][1]
         assert "No unmeasured confounding" in result["assumptions"][0]
-        assert "not an individual player's causal effect" in result["limitations"][0]
+        assert "not all switchers or an individual player's causal effect" in result["limitations"][0]
 
 
 def test_team_switch_att_rejects_missing_covariates():
