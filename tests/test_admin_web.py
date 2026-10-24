@@ -646,6 +646,9 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert "overlap_treated_kept" in js
     assert "propensity_treated_p05" in js
     assert "control_effective_sample_size" in js
+    assert "max_abs_smd_covariate" in js
+    assert "smd_after_weighted_by_covariate" in js
+    assert "SMD ponderati principali" in js
     assert "trattati nel supporto" in js
     assert "Dettaglio gate di supporto ATT" in js
 def test_teammate_support_gate_status_enforces_raw_support_and_identity_integrity():

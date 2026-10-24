@@ -626,7 +626,31 @@ async function renderModelReleases(){
           }
           const groupFailures=String(row.overlap_failure_reasons||'').split(';').filter(Boolean);
           if(groupFailures.length)detail+=' — motivo overlap: '+groupFailures.map(reason=>overlapReasonLabels[reason]||reason).join(', ');
-          if(row.max_abs_smd_after!==null&&row.max_abs_smd_after!==undefined)detail+=' — max |SMD| '+Number(row.max_abs_smd_after).toFixed(3);
+          if(row.max_abs_smd_after!==null&&row.max_abs_smd_after!==undefined){
+            detail+=' — max |SMD| '+Number(row.max_abs_smd_after).toFixed(3);
+            const worst=String(row.max_abs_smd_covariate||'');
+            const covariateLabels={
+              baseline_bb_rating:'BB-Rating precedente',
+              minutes_pre:'minuti precedenti',
+              usage_pre:'usage precedente',
+              age_pre:'età',
+              team_strength_pre:'forza squadra precedente',
+              transition_season:'stagione di transizione'
+            };
+            const worstLabel=covariateLabels[worst]||(worst.startsWith('role_')?'ruolo '+worst.slice(5):worst);
+            if(worstLabel)detail+=' ('+worstLabel+')';
+          }
+          const smdJson=String(row.smd_after_weighted_by_covariate||'');
+          if(smdJson){
+            try{
+              const smd=JSON.parse(smdJson);
+              const topSmd=Object.entries(smd)
+                .filter(([,value])=>value!==null&&value!==undefined&&Number.isFinite(Number(value)))
+                .sort((a,b)=>Number(b[1])-Number(a[1])).slice(0,3)
+                .map(([name,value])=>(name.replace(/_/g,' '))+': '+Number(value).toFixed(3));
+              if(topSmd.length)detail+=' — SMD ponderati principali: '+topSmd.join(', ');
+            }catch(_){}
+          }
           lines.push(detail);
         });
       }

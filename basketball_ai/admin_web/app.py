@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from zoneinfo import ZoneInfo
 import json
+import math
 import os
 import re
 import shutil
@@ -2558,7 +2559,9 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                 "missing_usage_pre_rows", "missing_age_pre_rows",
                 "missing_team_strength_pre_rows", "invalid_outcome_rows", "last_refresh",
                 "status", "diagnostics_evaluated", "diagnostics_reason",
-                "propensity_overlap_share", "max_abs_smd_after",
+                "propensity_overlap_share", "max_abs_smd_after", "max_abs_smd_covariate",
+                "smd_before_by_covariate", "smd_common_support_unweighted_by_covariate",
+                "smd_after_weighted_by_covariate",
                 "overlap_rows_kept", "overlap_treated_kept", "overlap_control_kept",
                 "overlap_treated_share", "overlap_control_share", "control_effective_sample_size",
                 "treated_ps_below_lower", "treated_ps_above_upper",
@@ -2604,6 +2607,12 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
             report["diagnostics_reason"] = ""
             report["propensity_overlap_share"] = pd.NA
             report["max_abs_smd_after"] = pd.NA
+            report["max_abs_smd_covariate"] = ""
+            for column in (
+                "smd_before_by_covariate", "smd_common_support_unweighted_by_covariate",
+                "smd_after_weighted_by_covariate",
+            ):
+                report[column] = ""
             for column in (
                 "overlap_rows_kept", "overlap_treated_kept", "overlap_control_kept",
                 "overlap_treated_share", "overlap_control_share", "control_effective_sample_size",
@@ -2694,6 +2703,26 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                             report.at[index, "propensity_overlap_share"] = float(overlap)
                         if max_smd is not None:
                             report.at[index, "max_abs_smd_after"] = float(max_smd)
+                        max_smd_covariate = diagnostics.get("max_abs_smd_covariate")
+                        if max_smd_covariate:
+                            report.at[index, "max_abs_smd_covariate"] = str(max_smd_covariate)
+                        for diagnostic_key, report_key in (
+                            ("standardized_mean_difference_before", "smd_before_by_covariate"),
+                            ("standardized_mean_difference_common_support_unweighted", "smd_common_support_unweighted_by_covariate"),
+                            ("standardized_mean_difference_after", "smd_after_weighted_by_covariate"),
+                        ):
+                            values = diagnostics.get(diagnostic_key)
+                            if isinstance(values, dict):
+                                safe_values = {}
+                                for covariate, value in values.items():
+                                    try:
+                                        numeric = float(value)
+                                        safe_values[str(covariate)] = numeric if math.isfinite(numeric) else None
+                                    except (TypeError, ValueError):
+                                        safe_values[str(covariate)] = None
+                                report.at[index, report_key] = json.dumps(
+                                    safe_values, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                                )
 
                         if diagnostics.get("control_effective_sample_size") is not None:
                             report.at[index, "control_effective_sample_size"] = float(
@@ -2761,6 +2790,8 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                         "transition_seasons", "first_transition_season", "last_transition_season",
                         "panel_rows", "eligible_rows", "treated", "control", "status",
                         "diagnostics_evaluated", "propensity_overlap_share", "max_abs_smd_after",
+                        "max_abs_smd_covariate", "smd_before_by_covariate",
+                        "smd_common_support_unweighted_by_covariate", "smd_after_weighted_by_covariate",
                         "diagnostics_reason", "overlap_rows_kept", "overlap_treated_kept",
                         "overlap_control_kept", "overlap_treated_share", "overlap_control_share",
                         "control_effective_sample_size",
