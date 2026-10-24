@@ -2613,7 +2613,6 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                 "propensity_control_p05", "propensity_control_p50", "propensity_control_p95",
             ):
                 report[column] = pd.NA
-            report["control_effective_sample_size"] = pd.NA
             report["overlap_failure_reasons"] = ""
             report["status"] = report.apply(
                 lambda row: _teammate_support_gate_status(row.to_dict()), axis=1
