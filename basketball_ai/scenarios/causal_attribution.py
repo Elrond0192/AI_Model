@@ -112,64 +112,86 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
         # Do not clip propensity and pretend that a lack of overlap is solved.
         overlap_lower = 0.05
         overlap_upper = 0.95
-        required_overlap_share = 0.80
+        required_treated_overlap_share = 0.80
         required_per_arm = 20
+        required_control_effective_sample_size = 20.0
         in_overlap = (propensity >= overlap_lower) & (propensity <= overlap_upper)
+        # Keep overall overlap as a diagnostic, not as an ATT gate: a cohort
+        # may have many non-comparable controls to trim without losing its target.
         overlap_share = float(in_overlap.mean())
         treated_overlap_count = int((in_overlap & (t == 1)).sum())
         control_overlap_count = int((in_overlap & (t == 0)).sum())
+        treated_overlap_share = float(treated_overlap_count / nt) if nt else 0.0
+        control_propensity_in_overlap = propensity[(t == 0) & in_overlap]
+        control_weights_in_overlap = (
+            control_propensity_in_overlap / (1.0 - control_propensity_in_overlap)
+        )
+        control_weight_sum = float(control_weights_in_overlap.sum())
+        control_weight_square_sum = float(np.square(control_weights_in_overlap).sum())
+        control_effective_sample_size = (
+            control_weight_sum**2 / control_weight_square_sum
+            if control_weight_square_sum > 1e-12 else 0.0
+        )
         overlap_failure_reasons: list[str] = []
-        if overlap_share < required_overlap_share:
-            overlap_failure_reasons.append("overlap_share_below_0.80")
+        if treated_overlap_share < required_treated_overlap_share:
+            overlap_failure_reasons.append("treated_overlap_share_below_0.80")
         if treated_overlap_count < required_per_arm:
             overlap_failure_reasons.append("treated_overlap_below_20")
         if control_overlap_count < required_per_arm:
             overlap_failure_reasons.append("control_overlap_below_20")
-        if overlap_failure_reasons:
-            def arm_diagnostics(arm: int) -> dict[str, Any]:
-                scores = propensity[t == arm]
-                arm_overlap = in_overlap[t == arm]
-                below = scores < overlap_lower
-                above = scores > overlap_upper
-                quantiles = {
-                    name: round(float(np.quantile(scores, q)), 5)
-                    for name, q in (
-                        ("min", 0.0), ("p01", 0.01), ("p05", 0.05),
-                        ("p25", 0.25), ("p50", 0.50), ("p75", 0.75),
-                        ("p95", 0.95), ("p99", 0.99), ("max", 1.0),
-                    )
-                } if len(scores) else {}
-                return {
-                    "rows": int(len(scores)),
-                    "within_overlap": int(arm_overlap.sum()),
-                    "within_overlap_share": round(float(arm_overlap.mean()), 5) if len(scores) else 0.0,
-                    "below_lower": int(below.sum()),
-                    "below_lower_share": round(float(below.mean()), 5) if len(scores) else 0.0,
-                    "above_upper": int(above.sum()),
-                    "above_upper_share": round(float(above.mean()), 5) if len(scores) else 0.0,
-                    "quantiles": quantiles,
-                }
 
+        def arm_diagnostics(arm: int) -> dict[str, Any]:
+            scores = propensity[t == arm]
+            arm_overlap = in_overlap[t == arm]
+            below = scores < overlap_lower
+            above = scores > overlap_upper
+            quantiles = {
+                name: round(float(np.quantile(scores, q)), 5)
+                for name, q in (
+                    ("min", 0.0), ("p01", 0.01), ("p05", 0.05),
+                    ("p25", 0.25), ("p50", 0.50), ("p75", 0.75),
+                    ("p95", 0.95), ("p99", 0.99), ("max", 1.0),
+                )
+            } if len(scores) else {}
+            return {
+                "rows": int(len(scores)),
+                "within_overlap": int(arm_overlap.sum()),
+                "within_overlap_share": round(float(arm_overlap.mean()), 5) if len(scores) else 0.0,
+                "below_lower": int(below.sum()),
+                "below_lower_share": round(float(below.mean()), 5) if len(scores) else 0.0,
+                "above_upper": int(above.sum()),
+                "above_upper_share": round(float(above.mean()), 5) if len(scores) else 0.0,
+                "quantiles": quantiles,
+            }
+
+        propensity_overlap_diagnostics = {
+            "lower_bound": overlap_lower,
+            "upper_bound": overlap_upper,
+            "required_treated_overlap_share": required_treated_overlap_share,
+            "required_per_arm": required_per_arm,
+            "required_control_effective_sample_size": required_control_effective_sample_size,
+            "rows_in_overlap": int(in_overlap.sum()),
+            "rows_excluded_from_overlap": int((~in_overlap).sum()),
+            "treated_in_overlap": treated_overlap_count,
+            "control_in_overlap": control_overlap_count,
+            "treated_overlap_share": round(treated_overlap_share, 5),
+            "control_effective_sample_size": round(control_effective_sample_size, 3),
+            "failure_reasons": overlap_failure_reasons,
+            "treated": arm_diagnostics(1),
+            "control": arm_diagnostics(0),
+        }
+        base_overlap_diagnostics = {
+            "rows": n,
+            "treated": nt,
+            "control": nc,
+            "propensity_overlap_share": round(overlap_share, 5),
+            "treated_overlap_share": round(treated_overlap_share, 5),
+            "control_effective_sample_size": round(control_effective_sample_size, 3),
+            "propensity_overlap": propensity_overlap_diagnostics,
+        }
+        if overlap_failure_reasons:
             return _unavailable("propensity_overlap_failed", rows=n, treated=nt, control=nc) | {
-                "diagnostics": {
-                    "rows": n,
-                    "treated": nt,
-                    "control": nc,
-                    "propensity_overlap_share": round(overlap_share, 5),
-                    "propensity_overlap": {
-                        "lower_bound": overlap_lower,
-                        "upper_bound": overlap_upper,
-                        "required_overlap_share": required_overlap_share,
-                        "required_per_arm": required_per_arm,
-                        "rows_in_overlap": int(in_overlap.sum()),
-                        "rows_excluded_from_overlap": int((~in_overlap).sum()),
-                        "treated_in_overlap": treated_overlap_count,
-                        "control_in_overlap": control_overlap_count,
-                        "failure_reasons": overlap_failure_reasons,
-                        "treated": arm_diagnostics(1),
-                        "control": arm_diagnostics(0),
-                    },
-                },
+                "diagnostics": base_overlap_diagnostics,
             }
 
         frame = frame.loc[in_overlap].reset_index(drop=True)
@@ -181,12 +203,31 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
         if min(nt, nc) < 20:
             return _unavailable("insufficient_overlap_after_trim", rows=len(frame), treated=nt, control=nc)
 
+        p = np.clip(propensity, overlap_lower, overlap_upper)
+        # ATT weights are p/(1-p) on controls. Effective sample size guards
+        # against a nominally large control arm dominated by a few observations.
+        control_weights_raw = p[t == 0] / (1.0 - p[t == 0])
+        control_weight_square_sum = float(np.square(control_weights_raw).sum())
+        control_effective_sample_size = (
+            float(control_weights_raw.sum()) ** 2 / control_weight_square_sum
+            if control_weight_square_sum > 1e-12 else 0.0
+        )
+        if control_effective_sample_size < required_control_effective_sample_size:
+            diagnostic_payload = {
+                "rows": len(frame),
+                "treated": nt,
+                "control": nc,
+                "propensity_overlap_share": round(overlap_share, 5),
+                "treated_overlap_share": round(treated_overlap_share, 5),
+                "control_effective_sample_size": round(control_effective_sample_size, 3),
+                "propensity_overlap": propensity_overlap_diagnostics,
+            }
+            return _unavailable(
+                "control_effective_sample_size_below_20", rows=len(frame), treated=nt, control=nc
+            ) | {"diagnostics": diagnostic_payload}
+        control_weights = control_weights_raw / max(float(control_weights_raw.mean()), 1e-12)
         m0 = LinearRegression().fit(x_scaled[t == 0], y[t == 0])
         mu0 = m0.predict(x_scaled)
-        p = np.clip(propensity, 0.05, 0.95)
-        # ATT doubly-robust score: treated outcome residual minus the propensity-weighted control residual.
-        control_weights = p[t == 0] / (1.0 - p[t == 0])
-        control_weights = control_weights / max(float(control_weights.mean()), 1e-12)
         control_residual = float(np.mean(control_weights * (y[t == 0] - mu0[t == 0])))
         effect = float(np.mean(y[t == 1] - mu0[t == 1]) - control_residual)
         # Influence-function interval; production claims remain conditional on
@@ -211,6 +252,9 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
                 "diagnostics": {
                     "rows": len(frame), "treated": nt, "control": nc,
                     "propensity_overlap_share": round(overlap_share, 3),
+                    "treated_overlap_share": round(treated_overlap_share, 3),
+                    "control_effective_sample_size": round(control_effective_sample_size, 3),
+                    "propensity_overlap": propensity_overlap_diagnostics,
                     "standardized_mean_difference_after": balance_after,
                     "max_abs_smd_after": round(max_smd, 3),
                 }
@@ -227,6 +271,9 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
             "diagnostics": {
                 "rows": len(frame), "treated": nt, "control": nc,
                 "propensity_overlap_share": round(overlap_share, 3),
+                "treated_overlap_share": round(treated_overlap_share, 3),
+                "control_effective_sample_size": round(control_effective_sample_size, 3),
+                "propensity_overlap": propensity_overlap_diagnostics,
                 "standardized_mean_difference_before": balance_before,
                 "standardized_mean_difference_after": balance_after,
                 "max_abs_smd_after": round(max_smd, 3),

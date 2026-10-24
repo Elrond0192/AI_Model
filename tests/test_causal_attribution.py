@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 
+import basketball_ai.scenarios.causal_attribution as causal_attribution
 from basketball_ai.scenarios.causal_attribution import (
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
@@ -138,14 +139,89 @@ def test_team_switch_overlap_failure_reports_arm_specific_propensity_diagnostics
     assert result["available"] is False
     assert result["reason"] == "propensity_overlap_failed"
     overlap = result["diagnostics"]["propensity_overlap"]
-    assert overlap["required_overlap_share"] == 0.80
+    assert overlap["required_treated_overlap_share"] == 0.80
     assert overlap["lower_bound"] == 0.05
     assert overlap["upper_bound"] == 0.95
     assert overlap["rows_in_overlap"] < 0.80 * len(panel)
     assert overlap["treated"]["rows"] == n_per_arm
     assert overlap["control"]["rows"] == n_per_arm
+    assert "treated_overlap_share_below_0.80" in overlap["failure_reasons"]
     assert {"p05", "p50", "p95"}.issubset(overlap["treated"]["quantiles"])
     assert {"p05", "p50", "p95"}.issubset(overlap["control"]["quantiles"])
-    assert "overlap_share_below_0.80" in overlap["failure_reasons"]
     assert "treated_overlap_below_20" in overlap["failure_reasons"]
     assert "control_overlap_below_20" in overlap["failure_reasons"]
+
+
+
+def test_att_overlap_gate_uses_treated_retention_and_still_checks_balance():
+    rng = np.random.default_rng(2026)
+    treated_count, low_controls, comparable_controls = 24, 250, 163
+    n = treated_count + low_controls + comparable_controls
+
+    def draw(mean, sd, count):
+        return rng.normal(mean, sd, count)
+
+    panel = _panel(n, seed=2026)
+    panel["treatment"] = np.r_[
+        np.ones(treated_count, dtype=int),
+        np.zeros(low_controls + comparable_controls, dtype=int),
+    ]
+    panel["baseline_bb_rating"] = np.r_[
+        draw(64, 5, treated_count), draw(45, 5, low_controls), draw(64, 5, comparable_controls)
+    ]
+    panel["minutes_pre"] = np.r_[
+        draw(29, 4, treated_count), draw(14, 4, low_controls), draw(29, 4, comparable_controls)
+    ]
+    panel["usage_pre"] = np.r_[
+        draw(.23, .04, treated_count), draw(.12, .03, low_controls), draw(.23, .04, comparable_controls)
+    ]
+    panel["age_pre"] = draw(27, 4, n)
+    panel["team_strength_pre"] = np.r_[
+        draw(.5, .7, treated_count), draw(-.7, .7, low_controls), draw(.5, .7, comparable_controls)
+    ]
+    panel["transition_season"] = np.r_[
+        rng.integers(2018, 2026, treated_count),
+        rng.integers(2018, 2026, low_controls),
+        rng.integers(2018, 2026, comparable_controls),
+    ]
+    panel["role_pre"] = np.r_[
+        rng.choice(["G", "F", "C"], treated_count),
+        rng.choice(["G", "F", "C"], low_controls),
+        rng.choice(["G", "F", "C"], comparable_controls),
+    ]
+
+    result = estimate_team_switch_att(panel)
+    diagnostics = result["diagnostics"]
+
+    assert diagnostics["propensity_overlap_share"] < 0.80
+    assert diagnostics["treated_overlap_share"] >= 0.80
+    assert diagnostics["control_effective_sample_size"] >= 20
+    # A low all-row retention percentage must not itself reject ATT, but weighted
+    # balance remains decisive for whether a numeric estimate is available.
+    assert result["reason"] == "covariate_balance_failed"
+    assert diagnostics["max_abs_smd_after"] > 0.25
+
+
+def test_att_overlap_gate_rejects_low_effective_control_sample_size(monkeypatch):
+    class FakePropensityModel:
+        def __init__(self, **kwargs):
+            pass
+
+        def fit(self, x, treatment):
+            return self
+
+        def predict_proba(self, x):
+            scores = np.r_[np.full(40, 0.5), np.full(39, 0.05), 0.95]
+            return np.column_stack([1.0 - scores, scores])
+
+    panel = _panel(80, seed=81)
+    panel["treatment"] = np.r_[np.ones(40, dtype=int), np.zeros(40, dtype=int)]
+    monkeypatch.setattr(causal_attribution, "LogisticRegression", FakePropensityModel)
+
+    result = estimate_team_switch_att(panel)
+
+    assert result["available"] is False
+    assert result["reason"] == "control_effective_sample_size_below_20"
+    assert result["diagnostics"]["propensity_overlap_share"] == 1.0
+    assert result["diagnostics"]["treated_overlap_share"] == 1.0
+    assert result["diagnostics"]["control_effective_sample_size"] < 20

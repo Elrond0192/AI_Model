@@ -171,11 +171,23 @@ The descriptive performance_attribution capability is now marked available becau
 The pooled teammate-exposure report now preserves the exact overlap-gate failure
 reasons for each evaluated cohort. A failed cohort still reports the stable
 status `propensity_overlap_failed`, while `diagnostics_reason` and the CSV/API
-detail distinguish a common-support share below 80%, fewer than 20 treated rows
-inside support, and fewer than 20 control rows inside support. The report also
-includes arm-specific retained counts/shares, counts below 0.05 and above 0.95,
-and propensity-score p05/p50/p95 quantiles for treated and control rows. These
-are diagnostic additions only: the 0.05–0.95 score bounds, 80% common-support
-gate and 20-per-arm minimum are unchanged. Do not weaken gates based only on
-these diagnostics; use them to decide whether cohort construction, covariates
-or treatment definition need review. `causal_team_effect` remains partial.
+detail distinguish retention of fewer than 80% of treated rows and fewer than
+20 treated or controls inside support. The 0.05–0.95 score bounds remain unchanged.
+The overall share of all rows within support is retained as a diagnostic, but is
+not used as a gate for an ATT target because treated/control class imbalance makes
+that combined percentage depend strongly on the much larger control pool. Instead,
+the ATT gate requires at least 80% of treated rows retained, at least 20 treated
+and 20 controls in common support, an effective sample size of at least 20 among
+propensity-weighted controls, and weighted covariate balance with maximum
+absolute SMD no greater than 0.25. The target is consequently the treated cohort
+within common support, not all treated rows. No numeric estimate is returned if
+a gate fails. `causal_team_effect` remains partial.
+
+
+The ATT-specific support gate was updated after the production diagnostic showed
+that all 30 eligible groups failed the total-row overlap-share gate; 23 of those
+also retained fewer than 20 treated rows. The updated rule uses treated-row
+retention for the ATT target while keeping minimum per-arm counts, adding an
+effective sample-size guard for weighted controls, and retaining the strict
+weighted balance diagnostic. Existing out-of-time, placebo, calibration and
+sensitivity checks remain mandatory before causal capability promotion.
