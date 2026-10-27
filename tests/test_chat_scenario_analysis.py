@@ -630,16 +630,26 @@ def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     prior_rows = data["player_stats"][
         data["player_stats"]["season"].astype(int) == 2023
     ].copy()
-    prior_rows["season"] = 2022
-    prior_rows["rating"] = pd.to_numeric(prior_rows["rating"], errors="coerce") - 0.1
-    data["player_stats"] = pd.concat([data["player_stats"], prior_rows], ignore_index=True)
+    prior_rows_2022 = prior_rows.copy()
+    prior_rows_2022["season"] = 2022
+    prior_rows_2022["rating"] = pd.to_numeric(prior_rows_2022["rating"], errors="coerce") - 0.1
+    prior_rows_2021 = prior_rows.copy()
+    prior_rows_2021["season"] = 2021
+    prior_rows_2021["rating"] = pd.to_numeric(prior_rows_2021["rating"], errors="coerce") - 0.2
+    data["player_stats"] = pd.concat(
+        [data["player_stats"], prior_rows_2022, prior_rows_2021], ignore_index=True
+    )
 
     panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
     assert not panel.empty
-    assert {"pretrend_delta_bb_rating", "team_pre_id", "team_post_id"}.issubset(panel.columns)
+    assert {
+        "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
+        "team_pre_id", "team_post_id",
+    }.issubset(panel.columns)
     assert panel["team_pre_id"].notna().all()
     assert panel["team_post_id"].notna().all()
     assert panel["pretrend_delta_bb_rating"].notna().any()
+    assert panel["pretrend_placebo_delta_bb_rating"].notna().any()
 
 
 def test_teammate_exposure_resolves_team_strength_by_global_identity():
