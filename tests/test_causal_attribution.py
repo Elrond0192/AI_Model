@@ -97,7 +97,10 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     )
     assert context_result["available"] is True, context_result
     assert context_result["estimand"] == "average_treatment_effect_on_treated_team_context_decliners"
-    assert context_result["treatment"] == "same_team_context_score_decline_at_least_0.10"
+    assert context_result["treatment"] == "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10"
+    context_focus = context_result["focus_player_counterfactual"]
+    assert context_focus["baseline_season"] == context_focus["transition_season"] - 2
+    assert context_focus["counterfactual_label"] == "without_material_team_context_decline"
     assert context_result["focus_player_counterfactual"]["counterfactual_label"] == (
         "without_material_team_context_decline"
     )
