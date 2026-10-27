@@ -167,12 +167,15 @@ def estimate_team_switch_att(
     frame["team_strength_pre"] = frame["team_strength_pre"].fillna(float(team_strength_median))
 
     if require_pretrend_validation:
-        if "pretrend_delta_bb_rating" not in frame.columns:
+        if not {"pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating"}.issubset(frame.columns):
             return _unavailable("pretrend_history_unavailable", rows=len(frame))
         frame["pretrend_delta_bb_rating"] = pd.to_numeric(
             frame["pretrend_delta_bb_rating"], errors="coerce"
         ).replace([np.inf, -np.inf], np.nan)
-        if not frame["pretrend_delta_bb_rating"].notna().any():
+        frame["pretrend_placebo_delta_bb_rating"] = pd.to_numeric(
+            frame["pretrend_placebo_delta_bb_rating"], errors="coerce"
+        ).replace([np.inf, -np.inf], np.nan)
+        if not frame["pretrend_placebo_delta_bb_rating"].notna().any():
             return _unavailable("pretrend_history_unavailable", rows=len(frame))
         if not {"team_pre_id", "team_post_id"}.issubset(frame.columns):
             return _unavailable("team_cluster_ids_unavailable_for_strict_causal_estimate", rows=len(frame))
@@ -180,13 +183,17 @@ def estimate_team_switch_att(
             return _unavailable("team_cluster_ids_incomplete_for_strict_causal_estimate", rows=len(frame))
         if frame["team_pre_id"].nunique() < 10 or frame["team_post_id"].nunique() < 10:
             return _unavailable("team_cluster_support_insufficient", rows=len(frame))
-        frame["pretrend_history_missing"] = frame["pretrend_delta_bb_rating"].isna().astype(float)
-        pretrend_median = frame["pretrend_delta_bb_rating"].median(skipna=True)
-        frame["pretrend_delta_bb_rating"] = frame["pretrend_delta_bb_rating"].fillna(float(pretrend_median))
+        frame["pretrend_covariate_missing"] = frame["pretrend_delta_bb_rating"].isna().astype(float)
+        pretrend_covariate_median = frame["pretrend_delta_bb_rating"].median(skipna=True)
+        if pd.isna(pretrend_covariate_median):
+            return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
+        frame["pretrend_delta_bb_rating"] = frame["pretrend_delta_bb_rating"].fillna(
+            float(pretrend_covariate_median)
+        )
         numeric_covariates = [
             "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
             "team_strength_pre", "team_strength_pre_missing", "transition_season",
-            "pretrend_delta_bb_rating", "pretrend_history_missing",
+            "pretrend_delta_bb_rating", "pretrend_covariate_missing",
         ]
     else:
         numeric_covariates = [
@@ -392,9 +399,12 @@ def estimate_team_switch_att(
 
         pretrend_payload = None
         if require_pretrend_validation:
-            pre_valid = frame["pretrend_history_missing"].to_numpy(dtype=float) < 0.5
+            # Use a distinct pre-treatment placebo outcome (t-2 to t-1).
+            # The propensity model uses the earlier t-3 to t-2 trend, avoiding
+            # a tautological test of a variable that was just balanced by design.
+            pre_valid = frame["pretrend_placebo_delta_bb_rating"].notna().to_numpy()
             pre_t = t[pre_valid]
-            pre_y = frame.loc[pre_valid, "pretrend_delta_bb_rating"].to_numpy(dtype=float)
+            pre_y = frame.loc[pre_valid, "pretrend_placebo_delta_bb_rating"].to_numpy(dtype=float)
             pre_p = propensity[pre_valid]
             pre_nt = int(pre_t.sum())
             pre_nc = int(len(pre_t) - pre_nt)
@@ -407,7 +417,9 @@ def estimate_team_switch_att(
                     **balance_diagnostics,
                     "pretrend_placebo": {
                         "status": "insufficient_support",
-                        "observed_rows": int(len(pre_t)), "treated": pre_nt, "control": pre_nc,
+                        "observed_rows": int(len(pre_t)),
+                        "treated": pre_nt,
+                        "control": pre_nc,
                     },
                 }}
             pre_odds_control = pre_p[pre_t == 0] / (1.0 - pre_p[pre_t == 0])
@@ -436,7 +448,9 @@ def estimate_team_switch_att(
                 "equivalence_margin_bb_rating_points": 2.0,
                 "pretrend_smd_after_weighting": round(pretrend_smd, 3),
                 "required_max_pretrend_smd": 0.10,
-                "observed_rows": int(len(pre_t)), "treated": pre_nt, "control": pre_nc,
+                "observed_rows": int(len(pre_t)),
+                "treated": pre_nt,
+                "control": pre_nc,
                 "control_effective_sample_size": round(pre_control_ess, 3),
                 "cluster_count": pre_cluster_count,
                 "uncertainty_method": pre_uncertainty_method,
@@ -457,59 +471,14 @@ def estimate_team_switch_att(
                 return _unavailable(
                     "pretrend_placebo_" + str(pretrend_payload["status"]),
                     rows=len(frame), treated=nt, control=nc,
-                ) | {"diagnostics": {
-                    **base_overlap_diagnostics,
-                    **balance_diagnostics,
-                    "missing_team_strength_rows_before_imputation": source_team_strength_missing_rows,
-                    "pretrend_placebo": pretrend_payload,
-                }}
-
-        focus_case = None
-        if focus_global_id:
-            focus_mask = frame["global_id"].astype(str).str.strip().str.casefold().eq(
-                str(focus_global_id).strip().casefold()
-            )
-            focus_indices = np.flatnonzero(focus_mask.to_numpy())
-            if not len(focus_indices):
-                focus_case = {
-                    "status": "unavailable",
-                    "reason": "player_not_in_supported_switch_cohort",
-                    "global_id": str(focus_global_id),
+                ) | {
+                    "diagnostics": {
+                        **base_overlap_diagnostics,
+                        **balance_diagnostics,
+                        "missing_team_strength_rows_before_imputation": source_team_strength_missing_rows,
+                        "pretrend_placebo": pretrend_payload,
+                    }
                 }
-            else:
-                focus_idx = int(focus_indices[-1])
-                focus_treatment = int(t[focus_idx])
-                if focus_treatment != 1:
-                    focus_case = {
-                        "status": "not_applicable",
-                        "reason": "player_is_not_a_team_switcher_in_selected_transition",
-                        "global_id": str(focus_global_id),
-                    }
-                elif require_pretrend_validation and float(
-                    frame.iloc[focus_idx].get("pretrend_history_missing", 1.0)
-                ) >= 0.5:
-                    focus_case = {
-                        "status": "unavailable",
-                        "reason": "player_pretrend_history_missing",
-                        "global_id": str(focus_global_id),
-                    }
-                else:
-                    observed_delta = float(y[focus_idx])
-                    counterfactual_delta = float(mu0[focus_idx])
-                    focus_case = {
-                        "status": "modelled_counterfactual",
-                        "global_id": str(focus_global_id),
-                        "transition_season": int(frame.iloc[focus_idx]["transition_season"]),
-                        "observed_bb_rating_change_points": round(observed_delta, 3),
-                        "predicted_change_without_team_switch_points": round(counterfactual_delta, 3),
-                        "observed_minus_no_switch_counterfactual_points": round(
-                            observed_delta - counterfactual_delta, 3
-                        ),
-                        "interpretation": (
-                            "Individual-level modelled contrast, not an observed personal causal effect; "
-                            "interpret only with the cohort gates and stated assumptions."
-                        ),
-                    }
 
         return {
             "available": True,
@@ -658,7 +627,10 @@ def persist_causal_panel(
         return {"status": "not_written", "rows": 0, "reason": "duplicate_player_transition"}
     frame["source_type"] = source_type.strip()
     frame["next_outcome"] = frame["outcome"].astype(float)
-    for optional_column in ("pretrend_delta_bb_rating", "team_pre_id", "team_post_id"):
+    for optional_column in (
+        "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
+        "team_pre_id", "team_post_id",
+    ):
         if optional_column not in frame.columns:
             frame[optional_column] = None
     for identity_column in ("team_pre_id", "team_post_id"):
@@ -696,7 +668,8 @@ def persist_causal_panel(
     columns = [
         "treatment", "next_outcome", "source_type", "details", "global_id",
         "teammate_global_id", "league_key", "competition", "baseline_bb_rating",
-        "pretrend_delta_bb_rating", "team_pre_id", "team_post_id",
+        "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
+        "team_pre_id", "team_post_id",
         "minutes_pre", "usage_pre", "age_pre", "team_strength_pre",
         "transition_season", "role_pre", "refreshed_at",
     ]
