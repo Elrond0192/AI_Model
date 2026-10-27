@@ -1298,6 +1298,49 @@ class ChatScenarioEngine:
             defense = _finite(team.get("defensive_rating"), np.nan)
             return off - defense if math.isfinite(off) and math.isfinite(defense) else np.nan
 
+        # Reuse the same in-league/team-season context index as the single-player
+        # attribution path. The index is relative to peers in each season, not a
+        # BB-Rating value and not an independently causal team-strength measure.
+        context_metrics = (
+            "offensive_rating", "defensive_rating", "assists_per_game",
+            "three_point_attempt_rate", "pace",
+        )
+        context_by_team_year = {}
+        for context_year, peers in team_stats.groupby("_year", sort=True):
+            for _, team_row in peers.iterrows():
+                values = {metric: _finite(team_row.get(metric), np.nan) for metric in context_metrics}
+                if all(not math.isfinite(value) for value in values.values()):
+                    continue
+
+                def peer_percentile(metric, value):
+                    peer_values = pd.to_numeric(peers.get(metric), errors="coerce").dropna()
+                    if peer_values.empty or not math.isfinite(value):
+                        return 0.5
+                    return float((peer_values <= value).mean())
+
+                offense = peer_percentile("offensive_rating", values["offensive_rating"])
+                defense = 1.0 - peer_percentile("defensive_rating", values["defensive_rating"])
+                creation = peer_percentile("assists_per_game", values["assists_per_game"])
+                spacing = peer_percentile("three_point_attempt_rate", values["three_point_attempt_rate"])
+                pace_values = pd.to_numeric(peers.get("pace"), errors="coerce").dropna()
+                pace_fit = 0.5
+                if not pace_values.empty and math.isfinite(values["pace"]):
+                    scale = float(pace_values.std(ddof=0)) or 1.0
+                    pace_fit = float(np.clip(
+                        1.0 - abs(values["pace"] - float(pace_values.median())) / (2.0 * scale),
+                        0.0, 1.0,
+                    ))
+                context_by_team_year[(
+                    _nullable_int(team_row.get("_team_int")), int(context_year)
+                )] = float(np.clip(
+                    offense * 0.30 + defense * 0.30 + creation * 0.15
+                    + spacing * 0.15 + pace_fit * 0.10,
+                    0.0, 1.0,
+                ))
+
+        def team_context(team_id, year):
+            return context_by_team_year.get((_nullable_int(team_id), int(year)), np.nan)
+
         def player_age(row, player_id, year):
             direct = _finite(row.get("age"), np.nan)
             if math.isfinite(direct) and 15 <= direct <= 60:
@@ -1404,6 +1447,15 @@ class ChatScenarioEngine:
                 "usage_pre": usage,
                 "age_pre": player_age(before, _nullable_int(before.get("player_id")), year_before),
                 "team_strength_pre": team_strength(team_before, year_before),
+                "team_context_pre": team_context(team_before, year_before),
+                "team_context_post": team_context(team_after, year_after),
+                "team_context_delta": (
+                    team_context(team_after, year_after) - team_context(team_before, year_before)
+                    if math.isfinite(_finite(team_context(team_before, year_before), np.nan))
+                    and math.isfinite(_finite(team_context(team_after, year_after), np.nan))
+                    else np.nan
+                ),
+                "team_changed": bool(team_before != team_after),
                 "role_pre": role_value,
             })
         if not records:
