@@ -2235,30 +2235,51 @@ class ChatScenarioEngine:
                     focus_counterfactual["observed_minus_no_switch_counterfactual_points"]
                 )
                 ci = cohort_switch_estimate.get("confidence_interval_95") or [None, None]
+                individual_ci = focus_counterfactual.get(
+                    "observed_minus_no_switch_counterfactual_interval_95"
+                ) or [None, None]
                 cohort_ci_excludes_zero = (
                     len(ci) == 2
                     and ci[0] is not None
                     and ci[1] is not None
                     and (float(ci[1]) < 0.0 or float(ci[0]) > 0.0)
                 )
-                if excess < 0 and cohort_ci_excludes_zero and float(ci[1]) < 0:
+                individual_ci_excludes_negative_zero = (
+                    len(individual_ci) == 2
+                    and individual_ci[0] is not None
+                    and individual_ci[1] is not None
+                    and float(individual_ci[1]) < 0.0
+                )
+                individual_ci_excludes_positive_zero = (
+                    len(individual_ci) == 2
+                    and individual_ci[0] is not None
+                    and individual_ci[1] is not None
+                    and float(individual_ci[0]) > 0.0
+                )
+                if excess < 0 and individual_ci_excludes_negative_zero and cohort_ci_excludes_zero and float(ci[1]) < 0:
                     assessment = "team_switch_consistent_with_contributing_to_decline"
                     interpretation = (
                         "Il rendimento è peggiorato più di quanto il modello stimi in assenza del trasferimento; "
                         "anche la stima media dei giocatori comparabili che cambiano squadra è negativa. "
                         "Il contesto squadra può aver contribuito, ma il risultato non prova causalità individuale."
                     )
-                elif excess < 0:
+                elif individual_ci_excludes_negative_zero:
                     assessment = "possible_team_contribution_not_confirmed"
                     interpretation = (
-                        "Il peggioramento supera quello previsto senza trasferimento, ma l'evidenza disponibile "
-                        "non è sufficiente per attribuire con sicurezza la differenza alla squadra."
+                        "Per questo giocatore la variazione osservata è peggiore della previsione senza trasferimento, "
+                        "ma l'effetto medio della coorte non è sufficientemente conclusivo per attribuire la differenza alla squadra."
                     )
-                else:
+                elif individual_ci_excludes_positive_zero:
                     assessment = "no_additional_decline_detected_vs_counterfactual"
                     interpretation = (
-                        "Il modello non rileva un peggioramento aggiuntivo rispetto alla traiettoria prevista "
-                        "senza trasferimento. Questo non dimostra che la squadra non abbia avuto alcun effetto."
+                        "La variazione osservata non è peggiore della previsione senza trasferimento. "
+                        "Questo non dimostra che la squadra non abbia avuto alcun effetto."
+                    )
+                else:
+                    assessment = "individual_counterfactual_inconclusive"
+                    interpretation = (
+                        "L'intervallo del controfattuale individuale comprende sia un peggioramento aggiuntivo "
+                        "sia l'assenza di un effetto distinguibile: non è possibile separare con sicurezza squadra e componente individuale."
                     )
                 player_specific_team_attribution = {
                     "status": "modelled_counterfactual",
@@ -2270,6 +2291,10 @@ class ChatScenarioEngine:
                         "predicted_change_without_team_switch_points"
                     ),
                     "estimated_excess_change_associated_with_switch_points": round(excess, 3),
+                    "individual_excess_change_interval_95": individual_ci,
+                    "predicted_change_without_team_switch_interval_95": focus_counterfactual.get(
+                        "predicted_change_without_team_switch_interval_95"
+                    ),
                     "cohort_team_switch_ATT_points": cohort_switch_estimate.get(
                         "effect_bb_rating_points"
                     ),
