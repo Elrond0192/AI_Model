@@ -627,6 +627,9 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
 def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     engine = _engine()
     data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
     prior_rows = data["player_stats"][
         data["player_stats"]["season"].astype(int) == 2023
     ].copy()
