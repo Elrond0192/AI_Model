@@ -83,7 +83,9 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     focus = result["focus_player_counterfactual"]
     assert focus["status"] == "modelled_counterfactual"
     assert focus["global_id"] == "p0"
-    assert focus["observed_minus_no_switch_counterfactual_points"] < 0.0
+    assert focus["observed_minus_no_switch_counterfactual_points"] > 0.0
+    assert len(focus["predicted_change_without_team_switch_interval_95"]) == 2
+    assert len(focus["observed_minus_no_switch_counterfactual_interval_95"]) == 2
 
 
 def test_team_switch_att_withholds_estimate_when_pretrend_placebo_is_not_equivalent():
