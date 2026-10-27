@@ -571,6 +571,12 @@ def estimate_team_switch_att(
                         "status": "modelled_counterfactual",
                         "global_id": str(focus_global_id),
                         "transition_season": int(frame.iloc[focus_idx]["transition_season"]),
+                        "baseline_season": int(
+                            frame.iloc[focus_idx].get(
+                                "context_baseline_season",
+                                int(frame.iloc[focus_idx]["transition_season"]) - 1,
+                            )
+                        ),
                         "observed_bb_rating_change_points": round(observed_delta, 3),
                         "counterfactual_label": (
                             "without_team_switch"
@@ -608,11 +614,20 @@ def estimate_team_switch_att(
                 else "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]"
             ),
             "treatment": (
-                "same_team_context_score_decline_at_least_0.10"
+                "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10"
                 if treatment_label == "team_context_decline"
                 else "team_switch_between_consecutive_completed_seasons"
             ),
-            "outcome": "change_in_next_observed_season_canonical_bb_rating_points",
+            "outcome": (
+                "cumulative_canonical_bb_rating_change_from_t_minus_2_to_t"
+                if treatment_label == "team_context_decline"
+                else "change_in_next_observed_season_canonical_bb_rating_points"
+            ),
+            "outcome_window": (
+                "t_minus_2_to_t_inclusive_of_the_team_context_decline_period"
+                if treatment_label == "team_context_decline"
+                else "t_minus_1_to_t"
+            ),
             "estimator": "doubly_robust_ATT_on_BB_Rating_change",
             "effect_bb_rating_points": round(effect, 3),
             "confidence_interval_95": ci,
