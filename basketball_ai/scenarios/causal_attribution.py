@@ -89,7 +89,49 @@ def _att_influence_standard_error(
         - (1 - t) * odds * residual
     ) / treated_share
 
-    cluster_values = pd.Series(clusters).reset_index(drop=True) if clusters is not None else None
+    # A team-switch assignment links both the departure and destination
+    # clubs. Use a two-way cluster sandwich for the primary ATT when both IDs
+    # are available; same-team context treatments naturally collapse to one-way
+    # clustering because pre/post team IDs are identical.
+    if isinstance(clusters, pd.DataFrame) and clusters.shape[1] >= 2 and len(clusters) == n:
+        cluster_frame = clusters.iloc[:, :2].copy().reset_index(drop=True)
+        cluster_frame.columns = ["team_pre", "team_post"]
+        cluster_frame["influence"] = influence
+        if cluster_frame[["team_pre", "team_post"]].notna().all(axis=None):
+            cluster_frame["team_pre"] = cluster_frame["team_pre"].astype(str)
+            cluster_frame["team_post"] = cluster_frame["team_post"].astype(str)
+
+            def cluster_variance(keys: list[str]) -> tuple[float, int]:
+                grouped = cluster_frame.groupby(keys, sort=False, dropna=False)["influence"].sum()
+                count = int(len(grouped))
+                correction = count / (count - 1) if count > 1 else 1.0
+                variance = (
+                    correction
+                    * float(np.square(grouped.to_numpy(dtype=float)).sum())
+                    / (n * n)
+                )
+                return variance, count
+
+            var_pre, n_pre = cluster_variance(["team_pre"])
+            var_post, n_post = cluster_variance(["team_post"])
+            var_intersection, n_intersection = cluster_variance(["team_pre", "team_post"])
+            cluster_count = min(n_pre, n_post)
+            if cluster_count >= 10:
+                variance = max(var_pre + var_post - var_intersection, 0.0)
+                return (
+                    math.sqrt(variance),
+                    "two_way_team_cluster_robust_influence_function",
+                    cluster_count,
+                )
+            return (
+                math.sqrt(max(float(np.var(influence, ddof=1)) / n, 0.0)),
+                "influence_function_iid_fallback_fewer_than_10_clusters",
+                cluster_count,
+            )
+
+    cluster_values = pd.Series(clusters).reset_index(drop=True) if clusters is not None and not isinstance(
+        clusters, pd.DataFrame
+    ) else None
     if cluster_values is not None and len(cluster_values) == n and cluster_values.notna().all():
         grouped = pd.DataFrame({
             "cluster": cluster_values.astype(str),
@@ -379,7 +421,11 @@ def estimate_team_switch_att(
             np.mean(treated_residual)
             - np.sum(control_weights_raw * control_residual) / max(nt, 1)
         )
-        team_clusters = frame["team_post_id"] if "team_post_id" in frame.columns else None
+        team_clusters = (
+            frame[["team_pre_id", "team_post_id"]]
+            if {"team_pre_id", "team_post_id"}.issubset(frame.columns)
+            else None
+        )
         se, uncertainty_method, team_cluster_count = _att_influence_standard_error(
             y, mu0, t, propensity, effect, clusters=team_clusters
         )
