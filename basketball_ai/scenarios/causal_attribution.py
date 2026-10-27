@@ -480,6 +480,52 @@ def estimate_team_switch_att(
                     }
                 }
 
+        focus_case = None
+        if focus_global_id:
+            focus_mask = frame["global_id"].astype(str).str.strip().str.casefold().eq(
+                str(focus_global_id).strip().casefold()
+            )
+            focus_indices = np.flatnonzero(focus_mask.to_numpy())
+            if not len(focus_indices):
+                focus_case = {
+                    "status": "unavailable",
+                    "reason": "player_not_in_supported_switch_cohort",
+                    "global_id": str(focus_global_id),
+                }
+            else:
+                focus_idx = int(focus_indices[-1])
+                if int(t[focus_idx]) != 1:
+                    focus_case = {
+                        "status": "not_applicable",
+                        "reason": "player_is_not_a_team_switcher_in_selected_transition",
+                        "global_id": str(focus_global_id),
+                    }
+                elif require_pretrend_validation and pd.isna(
+                    frame.iloc[focus_idx].get("pretrend_placebo_delta_bb_rating")
+                ):
+                    focus_case = {
+                        "status": "unavailable",
+                        "reason": "player_pretrend_placebo_history_missing",
+                        "global_id": str(focus_global_id),
+                    }
+                else:
+                    observed_delta = float(y[focus_idx])
+                    counterfactual_delta = float(mu0[focus_idx])
+                    focus_case = {
+                        "status": "modelled_counterfactual",
+                        "global_id": str(focus_global_id),
+                        "transition_season": int(frame.iloc[focus_idx]["transition_season"]),
+                        "observed_bb_rating_change_points": round(observed_delta, 3),
+                        "predicted_change_without_team_switch_points": round(counterfactual_delta, 3),
+                        "observed_minus_no_switch_counterfactual_points": round(
+                            observed_delta - counterfactual_delta, 3
+                        ),
+                        "interpretation": (
+                            "Individual-level modelled contrast, not an observed personal causal effect; "
+                            "interpret only with the cohort gates and stated assumptions."
+                        ),
+                    }
+
         return {
             "available": True,
             "estimand": "average_treatment_effect_on_treated_team_switchers",
