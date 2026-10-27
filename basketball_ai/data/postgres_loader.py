@@ -90,6 +90,7 @@ _OPTIONAL_COLUMNS = {
     "causal_panel": (
         "treatment", "next_outcome", "source_type", "details", "global_id",
         "teammate_global_id", "league_key", "competition", "baseline_bb_rating",
+        "pretrend_delta_bb_rating", "team_pre_id", "team_post_id",
         "minutes_pre", "usage_pre", "age_pre", "team_strength_pre",
         "transition_season", "role_pre", "refreshed_at",
     ),
