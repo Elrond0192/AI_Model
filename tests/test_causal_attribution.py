@@ -55,6 +55,7 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     rng = np.random.default_rng(20261027)
     panel = _panel(600, seed=20261027)
     panel["treatment"] = rng.binomial(1, 0.45, len(panel))
+    panel.loc[panel.index[0], "treatment"] = 1
     panel["outcome"] = panel["baseline_bb_rating"] + (
         0.12 * panel["minutes_pre"]
         + 8.0 * panel["treatment"]
@@ -65,7 +66,9 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     panel["team_pre_id"] = np.arange(len(panel)) % 31
     panel["team_post_id"] = np.arange(len(panel)) % 37
 
-    result = estimate_team_switch_att(panel, require_pretrend_validation=True)
+    result = estimate_team_switch_att(
+        panel, require_pretrend_validation=True, focus_global_id="p0"
+    )
 
     assert result["available"] is True, result
     assert result["estimator"] == "doubly_robust_ATT_on_BB_Rating_change"
@@ -76,6 +79,10 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     assert result["pretrend_placebo"]["pretrend_smd_after_weighting"] == 0.0
     assert result["uncertainty_method"] == "team_cluster_robust_influence_function"
     assert result["team_cluster_count"] == 37
+    focus = result["focus_player_counterfactual"]
+    assert focus["status"] == "modelled_counterfactual"
+    assert focus["global_id"] == "p0"
+    assert focus["observed_minus_no_switch_counterfactual_points"] < 0.0
 
 
 def test_team_switch_att_withholds_estimate_when_pretrend_placebo_is_not_equivalent():
