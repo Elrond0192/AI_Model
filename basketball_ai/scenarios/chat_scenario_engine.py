@@ -1256,6 +1256,40 @@ class ChatScenarioEngine:
         if frame.empty:
             return empty
 
+        def normalize_team_global(value):
+            if value is None or pd.isna(value):
+                return ""
+            normalized = str(value).strip().casefold()
+            return "" if normalized in {"", "nan", "none", "null", "<na>"} else normalized
+
+        team_registry = self.data.get("teams", pd.DataFrame())
+        team_global_by_local = {}
+        if isinstance(team_registry, pd.DataFrame) and {"id", "global_id"}.issubset(team_registry.columns):
+            for team_row in team_registry[["id", "global_id"]].to_dict("records"):
+                local_id = _nullable_int(team_row.get("id"))
+                global_id_value = normalize_team_global(team_row.get("global_id"))
+                if local_id is not None and global_id_value:
+                    team_global_by_local[local_id] = global_id_value
+
+        direct_team_global = (
+            frame["team_global_id"].map(normalize_team_global)
+            if "team_global_id" in frame.columns
+            else pd.Series("", index=frame.index, dtype=object)
+        )
+        frame["_team_global_id"] = direct_team_global.where(
+            direct_team_global.ne(""),
+            frame["_team_int"].map(team_global_by_local).fillna(""),
+        )
+        frame["_team_key"] = "local:" + frame["_team_int"].astype("Int64").astype(str)
+        has_global_team = frame["_team_global_id"].ne("")
+        frame.loc[has_global_team, "_team_key"] = (
+            "global:" + frame.loc[has_global_team, "_team_global_id"].astype(str)
+        )
+        frame.loc[frame["_team_int"].isna() & ~has_global_team, "_team_key"] = ""
+        frame = frame[frame["_team_key"].astype(str).str.strip().ne("")].copy()
+        if frame.empty:
+            return empty
+
         # Collapse legacy/canonical duplicate IDs and multi-row duplicates to one
         # observed player-season, preferring the row with the greatest minutes.
         if "minutes_per_game" in frame.columns:
@@ -1272,9 +1306,27 @@ class ChatScenarioEngine:
         team_stats["_team_int"] = team_stats["team_id"].map(_nullable_int)
         team_stats["_league_int"] = team_stats["league_id"].map(_nullable_int)
         team_stats["_comp"] = team_stats["competition"].map(normalize_competition)
+        team_identity = pd.Series("", index=team_stats.index, dtype=object)
+        for identity_column in ("global_id", "team_global_id"):
+            if identity_column in team_stats.columns:
+                candidate_identity = team_stats[identity_column].map(normalize_team_global)
+                team_identity = team_identity.where(team_identity.ne(""), candidate_identity)
+        team_stats["_team_global_id"] = team_identity.where(
+            team_identity.ne(""),
+            team_stats["_team_int"].map(team_global_by_local).fillna(""),
+        )
+        team_stats["_team_key"] = "local:" + team_stats["_team_int"].astype("Int64").astype(str)
+        has_global_team_stats = team_stats["_team_global_id"].ne("")
+        team_stats.loc[has_global_team_stats, "_team_key"] = (
+            "global:" + team_stats.loc[has_global_team_stats, "_team_global_id"].astype(str)
+        )
+        team_stats.loc[
+            team_stats["_team_int"].isna() & ~has_global_team_stats, "_team_key"
+        ] = ""
         team_stats = team_stats[
-            team_stats["_year"].notna() & team_stats["_team_int"].notna()
+            team_stats["_year"].notna()
             & team_stats["_league_int"].notna()
+            & team_stats["_team_key"].astype(str).str.strip().ne("")
         ].copy()
         if team_stats.empty:
             return empty
@@ -1284,9 +1336,10 @@ class ChatScenarioEngine:
             & (team_stats["_year"] <= completed_cutoff)
         ].copy()
 
-        def team_strength(team_id, year):
+        def team_strength(team_key, year):
             candidates = team_stats[
-                (team_stats["_team_int"] == team_id) & (team_stats["_year"] == year)
+                (team_stats["_team_key"].astype(str) == str(team_key))
+                & (team_stats["_year"] == year)
             ]
             if candidates.empty:
                 return np.nan
@@ -1331,15 +1384,15 @@ class ChatScenarioEngine:
                         0.0, 1.0,
                     ))
                 context_by_team_year[(
-                    _nullable_int(team_row.get("_team_int")), int(context_year)
+                    str(team_row.get("_team_key", "")), int(context_year)
                 )] = float(np.clip(
                     offense * 0.30 + defense * 0.30 + creation * 0.15
                     + spacing * 0.15 + pace_fit * 0.10,
                     0.0, 1.0,
                 ))
 
-        def team_context(team_id, year):
-            return context_by_team_year.get((_nullable_int(team_id), int(year)), np.nan)
+        def team_context(team_key, year):
+            return context_by_team_year.get((str(team_key), int(year)), np.nan)
 
         def player_age(row, player_id, year):
             direct = _finite(row.get("age"), np.nan)
@@ -1380,11 +1433,15 @@ class ChatScenarioEngine:
                     and year_after == year_before + 1
                 ):
                     continue
-                team_earlier = _nullable_int(earlier.get("_team_int"))
-                team_pre = _nullable_int(pre_before.get("_team_int"))
-                team_before, team_after = _nullable_int(before.get("_team_int")), _nullable_int(after.get("_team_int"))
-                if team_earlier is None or team_pre is None or team_before is None or team_after is None:
+                team_earlier = str(earlier.get("_team_key", "")).strip()
+                team_pre = str(pre_before.get("_team_key", "")).strip()
+                team_before = str(before.get("_team_key", "")).strip()
+                team_after = str(after.get("_team_key", "")).strip()
+                if not all((team_earlier, team_pre, team_before, team_after)):
                     continue
+                # Local numeric IDs can change across source tables or seasons.
+                # Canonical team identity takes precedence so ID drift is not
+                # misclassified as a transfer or a break in the stable-team period.
                 if not (team_earlier == team_pre == team_before):
                     continue
                 candidate_pairs.append((
@@ -1967,6 +2024,31 @@ class ChatScenarioEngine:
         team_stats["_team_int"] = team_stats["team_id"].map(_to_int)
         team_stats["_league_int"] = team_stats["league_id"].map(_to_int)
         team_stats["_comp"] = team_stats["competition"].map(normalize_competition)
+
+        def normalize_team_global(value):
+            if value is None or pd.isna(value):
+                return ""
+            normalized = str(value).strip().casefold()
+            return "" if normalized in {"", "nan", "none", "null", "<na>"} else normalized
+
+        team_registry = self.data.get("teams", pd.DataFrame())
+        team_global_by_local = {}
+        if isinstance(team_registry, pd.DataFrame) and {"id", "global_id"}.issubset(team_registry.columns):
+            for team_row in team_registry[["id", "global_id"]].to_dict("records"):
+                local_id = _to_int(team_row.get("id"))
+                global_id_value = normalize_team_global(team_row.get("global_id"))
+                if local_id is not None and global_id_value:
+                    team_global_by_local[local_id] = global_id_value
+
+        team_identity = pd.Series("", index=team_stats.index, dtype=object)
+        for identity_column in ("global_id", "team_global_id"):
+            if identity_column in team_stats.columns:
+                candidate_identity = team_stats[identity_column].map(normalize_team_global)
+                team_identity = team_identity.where(team_identity.ne(""), candidate_identity)
+        team_stats["_team_global_id"] = team_identity.where(
+            team_identity.ne(""),
+            team_stats["_team_int"].map(team_global_by_local).fillna(""),
+        )
         team_stats = team_stats[
             (team_stats["_league_int"] == _to_int(source_league))
             & (team_stats["_comp"] == competition)
@@ -1985,12 +2067,19 @@ class ChatScenarioEngine:
         for row in player_rows.to_dict("records"):
             year = int(row["_year"])
             team_id = _to_int(row.get("team_id"))
-            if team_id is None:
+            row_team_global_id = normalize_team_global(row.get("team_global_id"))
+            if team_id is None and not row_team_global_id:
                 continue
-            candidates = team_stats[
-                (team_stats["_team_int"] == team_id)
-                & (team_stats["_year"] == year)
-            ]
+            if row_team_global_id:
+                candidates = team_stats[
+                    (team_stats["_team_global_id"] == row_team_global_id)
+                    & (team_stats["_year"] == year)
+                ]
+            else:
+                candidates = team_stats[
+                    (team_stats["_team_int"] == team_id)
+                    & (team_stats["_year"] == year)
+                ]
             if candidates.empty:
                 continue
             team = candidates.iloc[-1]
@@ -2055,7 +2144,11 @@ class ChatScenarioEngine:
             records.append({
                 "season": year,
                 "team_id": team_id,
-                "team": self._team_name(team_id),
+                "team_key": (
+                    "global:" + row_team_global_id
+                    if row_team_global_id else "local:" + str(team_id)
+                ),
+                "team": self._team_name(team_id) if team_id is not None else row_team_global_id,
                 "bb_rating": int(bb_rating),
                 "team_context_score": context_score,
                 "minutes_per_game": minutes if math.isfinite(minutes) else np.nan,
@@ -2135,7 +2228,7 @@ class ChatScenarioEngine:
         switches = []
         previous = None
         for row in history.sort_values("season").to_dict("records"):
-            if previous is not None and row["team_id"] != previous["team_id"]:
+            if previous is not None and row["team_key"] != previous["team_key"]:
                 minutes_before = previous.get("minutes_per_game")
                 minutes_after = row.get("minutes_per_game")
                 usage_before = previous.get("usg_pct")
@@ -2433,7 +2526,7 @@ class ChatScenarioEngine:
                 and math.isfinite(_finite(previous.get("usg_pct"), np.nan))
                 else None
             ),
-            "team_changed": bool(latest["team_id"] != previous["team_id"]) if previous is not None else None,
+            "team_changed": bool(latest["team_key"] != previous["team_key"]) if previous is not None else None,
             "role_changed": bool(str(latest["role"]) != str(previous["role"])) if previous is not None else None,
             "from_season": int(previous["season"]) if previous is not None else None,
             "to_season": int(latest["season"]) if previous is not None else None,
@@ -2610,6 +2703,13 @@ class ChatScenarioEngine:
             limitations.append(
                 "Ci sono pochi cambi di squadra osservati per distinguere con affidabilità il contesto dalla variabilità individuale."
             )
+        causal_completed_cutoff = min(int(season), int(pd.Timestamp.utcnow().year) - 1)
+        if int(season) > causal_completed_cutoff:
+            limitations.append(
+                f"La stagione {int(season)} è in corso o non ancora considerata completa: "
+                f"il pannello causale termina alla stagione {causal_completed_cutoff}. "
+                "La variazione osservata nella stagione richiesta non è attribuibile con questo controfattuale storico."
+            )
         if unavailable_bb_rating_seasons:
             limitations.append(
                 "BB-Rating canonico non disponibile per alcune stagioni: "
@@ -2623,6 +2723,17 @@ class ChatScenarioEngine:
                 "league": self._league_name(source_league),
                 "competition": competition,
                 "through_season": season,
+                "causal_temporal_scope": {
+                    "requested_season": int(season),
+                    "causal_outcome_season_cutoff": int(causal_completed_cutoff),
+                    "requested_season_excluded_from_causal_estimation": bool(
+                        int(season) > causal_completed_cutoff
+                    ),
+                    "interpretation": (
+                        "The causal counterfactual uses completed-season transitions only; "
+                        "an in-progress requested season is descriptive and is not causally attributed."
+                    ),
+                },
                 "causal_identification": "unavailable",
                 "causal_effect": None,
                 "team_switch_cohort_att": cohort_switch_estimate,
