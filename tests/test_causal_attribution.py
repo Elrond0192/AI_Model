@@ -51,6 +51,55 @@ def test_team_switch_att_returns_cohort_effect_only_with_support_and_balance():
         assert "not all switchers or an individual player's causal effect" in result["limitations"][0]
 
 
+def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_strict_mode():
+    rng = np.random.default_rng(20261027)
+    panel = _panel(600, seed=20261027)
+    panel["treatment"] = rng.binomial(1, 0.45, len(panel))
+    panel["outcome"] = panel["baseline_bb_rating"] + (
+        0.12 * panel["minutes_pre"]
+        + 8.0 * panel["treatment"]
+        + 0.8 * panel["team_strength_pre"]
+        + rng.normal(0, 1.0, len(panel))
+    )
+    panel["pretrend_delta_bb_rating"] = 0.0
+    panel["team_pre_id"] = np.arange(len(panel)) % 31
+    panel["team_post_id"] = np.arange(len(panel)) % 37
+
+    result = estimate_team_switch_att(panel, require_pretrend_validation=True)
+
+    assert result["available"] is True, result
+    assert result["estimator"] == "doubly_robust_ATT_on_BB_Rating_change"
+    assert abs(result["effect_bb_rating_points"] - 8.0) < 1.0
+    assert result["outcome"] == "change_in_next_observed_season_canonical_bb_rating_points"
+    assert result["pretrend_placebo"]["status"] == "passed"
+    assert result["pretrend_placebo"]["placebo_att_bb_rating_points"] == 0.0
+    assert result["pretrend_placebo"]["pretrend_smd_after_weighting"] == 0.0
+    assert result["uncertainty_method"] == "team_cluster_robust_influence_function"
+    assert result["team_cluster_count"] == 37
+
+
+def test_team_switch_att_withholds_estimate_when_pretrend_placebo_is_not_equivalent():
+    rng = np.random.default_rng(20261028)
+    panel = _panel(600, seed=20261028)
+    panel["treatment"] = rng.binomial(1, 0.45, len(panel))
+    panel["outcome"] = panel["baseline_bb_rating"] + (
+        2.0 * panel["treatment"] + rng.normal(0, 1.0, len(panel))
+    )
+    panel["pretrend_delta_bb_rating"] = (
+        panel["treatment"].astype(float) * 5.0 + rng.normal(0, 0.2, len(panel))
+    )
+    panel["team_pre_id"] = np.arange(len(panel)) % 31
+    panel["team_post_id"] = np.arange(len(panel)) % 37
+
+    result = estimate_team_switch_att(panel, require_pretrend_validation=True)
+
+    assert result["available"] is False
+    assert result["reason"] in {
+        "propensity_overlap_failed", "pretrend_placebo_failed",
+        "pretrend_placebo_inconclusive", "covariate_balance_failed",
+    }
+
+
 def test_team_switch_att_rejects_missing_covariates():
     result = estimate_team_switch_att(pd.DataFrame({"treatment": [0, 1], "outcome": [50, 60]}))
     assert result["available"] is False
