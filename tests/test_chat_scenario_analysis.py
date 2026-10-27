@@ -624,6 +624,57 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
     assert result["diagnostics"]["control"] == 40
 
 
+def test_historical_bb_rating_helper_preserves_missing_context_reason():
+    from basketball_ai.bb_rating.engine import BBRatingEngine
+
+    data = _analysis_data()
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    data["player_stats"]["league_key"] = "A"
+    rating_engine = BBRatingEngine(
+        data["player_stats"], data["players"], data["leagues"]
+    )
+    engine = ChatScenarioEngine(SimpleNamespace(), data, bb_rating_engine=rating_engine)
+
+    detail, diagnostic = engine._bb_rating_detail_for_season_with_diagnostic(
+        "PLAYER-1", 10, 2022, "RS"
+    )
+    assert detail is None
+    assert diagnostic["status"] == "rating_context_missing"
+    assert diagnostic["reason"] == "no_canonical_bb_rating_rows_for_A_2022_RS"
+    assert diagnostic["canonical_context_rows"] == 0
+
+
+def test_causal_team_effect_exposes_historical_rating_failure_reasons():
+    engine = _engine()
+
+    class MissingHistoricalBBRating:
+        def rate_player(self, global_id, *, league, season, phase):
+            raise ValueError(
+                f"No BB-Rating context for league={league} season={season} phase={phase}"
+            )
+
+    engine.bb_rating_engine = MissingHistoricalBBRating()
+    result = engine.evaluate(
+        {"scenario": "causal_team_effect", "season": 2024, "competition": "RS"},
+        [1], [], 10, None,
+    )
+    payload = result["result"]
+
+    assert payload["causal_identification"] == "unavailable"
+    assert payload["observations"] == 0
+    assert payload["historical_coverage"]["player_source_seasons"] == [2023, 2024]
+    assert payload["historical_coverage"]["canonical_bb_rating_seasons"] == []
+    assert [item["season"] for item in payload["historical_coverage"]["season_diagnostics"]] == [2023, 2024]
+    assert all(
+        "No BB-Rating context for league=A" in item["bb_rating_reason"]
+        for item in payload["historical_coverage"]["season_diagnostics"]
+    )
+    assert "2023:" in payload["player_specific_team_attribution"]["reason"]
+    assert "2024:" in payload["player_specific_team_attribution"]["reason"]
+
+
 def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     engine = _engine()
     data = engine.data
