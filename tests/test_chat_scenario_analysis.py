@@ -766,6 +766,71 @@ def test_causal_team_effect_joins_descriptive_history_by_canonical_team_identity
     assert any("La stagione 2026 è in corso" in item for item in result["limitations"])
 
 
+def test_causal_team_effect_routes_stayers_to_same_team_context_path():
+    engine = _engine()
+    data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    canonical_teams = {101: "TEAM-RED", 102: "TEAM-BLUE"}
+    data["teams"]["global_id"] = data["teams"]["id"].map(canonical_teams)
+    data["player_stats"]["team_global_id"] = data["player_stats"]["team_id"].map(
+        canonical_teams
+    )
+
+    # Extend the player's timeline to four consecutive seasons.
+    prior_rows = data["player_stats"][
+        data["player_stats"]["season"].astype(int) == 2023
+    ].copy()
+    prior_2022 = prior_rows.copy()
+    prior_2022["season"] = 2022
+    prior_2021 = prior_rows.copy()
+    prior_2021["season"] = 2021
+    data["player_stats"] = pd.concat(
+        [data["player_stats"], prior_2022, prior_2021], ignore_index=True
+    )
+
+    data["team_season_stats"]["global_id"] = data["team_season_stats"]["team_id"].map(
+        canonical_teams
+    )
+    prior_team_rows = data["team_season_stats"][
+        (data["team_season_stats"]["season"].astype(int) == 2023)
+        & (data["team_season_stats"]["competition"].astype(str).str.upper() == "RS")
+    ].copy()
+    prior_team_2022 = prior_team_rows.copy()
+    prior_team_2022["season"] = 2022
+    # Red has a strong relative context in t-2 and a materially worse one in t-1.
+    red = prior_team_2022["global_id"].astype(str).str.upper().eq("TEAM-RED")
+    prior_team_2022.loc[red, ["offensive_rating", "defensive_rating", "assists_per_game", "three_point_attempt_rate", "pace"]] = [
+        125.0, 95.0, 27.0, 0.50, 72.0
+    ]
+    prior_team_2022.loc[~red, ["offensive_rating", "defensive_rating", "assists_per_game", "three_point_attempt_rate", "pace"]] = [
+        95.0, 125.0, 15.0, 0.25, 78.0
+    ]
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], prior_team_2022], ignore_index=True
+    )
+
+    # Different local IDs must not change the exposure classification.
+    current_rows = data["player_stats"]["season"].astype(int) == 2024
+    data["player_stats"].loc[current_rows, "team_id"] += 10000
+    data["team_season_stats"]["team_id"] = (
+        data["team_season_stats"]["team_id"].astype(int) + 20000
+    )
+
+    result = engine.evaluate(
+        {"scenario": "causal_team_effect", "season": 2026, "competition": "RS"},
+        [1], [], 10, None,
+    )
+    attribution = result["result"]["player_specific_team_attribution"]
+    assert attribution["exposure"] == "team_context_decline"
+    assert attribution["status"] == "inconclusive"
+    assert attribution.get("team_context_change_before_outcome") is not None
+    # With only four fixture players, support/cluster gates must still withhold
+    # an individual counterfactual rather than manufacturing a numeric effect.
+    assert attribution.get("reason")
+
+
 def test_teammate_exposure_resolves_team_strength_by_global_identity():
     engine = _engine()
     data = engine.data
