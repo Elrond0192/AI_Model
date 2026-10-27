@@ -78,7 +78,7 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     assert result["pretrend_placebo"]["status"] == "passed"
     assert result["pretrend_placebo"]["placebo_att_bb_rating_points"] == 0.0
     assert result["pretrend_placebo"]["pretrend_smd_after_weighting"] == 0.0
-    assert result["uncertainty_method"] == "team_cluster_robust_influence_function"
+    assert result["uncertainty_method"] == "two_way_team_cluster_robust_influence_function"
     assert result["team_cluster_count"] == 37
     focus = result["focus_player_counterfactual"]
     assert focus["status"] == "modelled_counterfactual"
