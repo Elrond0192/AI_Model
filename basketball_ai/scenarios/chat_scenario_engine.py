@@ -2118,7 +2118,9 @@ class ChatScenarioEngine:
                     source_league, competition, season
                 )
                 cohort_switch_estimate = estimate_team_switch_att(
-                    causal_panel, require_pretrend_validation=True
+                    causal_panel,
+                    require_pretrend_validation=True,
+                    focus_global_id=global_id,
                 )
             except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
                 cohort_switch_estimate = {
@@ -2194,6 +2196,81 @@ class ChatScenarioEngine:
                 "Descrive fattori osservati che cambiano insieme al BB-Rating; non assegna quote causali né percentuali di responsabilità."
             ),
         }
+        player_specific_team_attribution = {
+            "status": "inconclusive",
+            "observed_bb_rating_change_points": (
+                observed_change_decomposition["bb_rating_change_points"]
+            ),
+            "interpretation": (
+                "Non è ancora possibile separare in modo difendibile il contributo del cambio di squadra "
+                "dal cambiamento individuale con il supporto disponibile."
+            ),
+            "reason": cohort_switch_estimate.get("reason", "counterfactual_not_available"),
+        }
+        focus_counterfactual = cohort_switch_estimate.get("focus_player_counterfactual")
+        if cohort_switch_estimate.get("available") and isinstance(focus_counterfactual, dict):
+            if focus_counterfactual.get("status") == "modelled_counterfactual":
+                excess = float(
+                    focus_counterfactual["observed_minus_no_switch_counterfactual_points"]
+                )
+                ci = cohort_switch_estimate.get("confidence_interval_95") or [None, None]
+                cohort_ci_excludes_zero = (
+                    len(ci) == 2
+                    and ci[0] is not None
+                    and ci[1] is not None
+                    and (float(ci[1]) < 0.0 or float(ci[0]) > 0.0)
+                )
+                if excess < 0 and cohort_ci_excludes_zero and float(ci[1]) < 0:
+                    assessment = "team_switch_consistent_with_contributing_to_decline"
+                    interpretation = (
+                        "Il rendimento è peggiorato più di quanto il modello stimi in assenza del trasferimento; "
+                        "anche la stima media dei giocatori comparabili che cambiano squadra è negativa. "
+                        "Il contesto squadra può aver contribuito, ma il risultato non prova causalità individuale."
+                    )
+                elif excess < 0:
+                    assessment = "possible_team_contribution_not_confirmed"
+                    interpretation = (
+                        "Il peggioramento supera quello previsto senza trasferimento, ma l'evidenza disponibile "
+                        "non è sufficiente per attribuire con sicurezza la differenza alla squadra."
+                    )
+                else:
+                    assessment = "no_additional_decline_detected_vs_counterfactual"
+                    interpretation = (
+                        "Il modello non rileva un peggioramento aggiuntivo rispetto alla traiettoria prevista "
+                        "senza trasferimento. Questo non dimostra che la squadra non abbia avuto alcun effetto."
+                    )
+                player_specific_team_attribution = {
+                    "status": "modelled_counterfactual",
+                    "assessment": assessment,
+                    "observed_bb_rating_change_points": focus_counterfactual.get(
+                        "observed_bb_rating_change_points"
+                    ),
+                    "predicted_change_without_team_switch_points": focus_counterfactual.get(
+                        "predicted_change_without_team_switch_points"
+                    ),
+                    "estimated_excess_change_associated_with_switch_points": round(excess, 3),
+                    "cohort_team_switch_ATT_points": cohort_switch_estimate.get(
+                        "effect_bb_rating_points"
+                    ),
+                    "cohort_team_switch_ATT_CI_95": ci,
+                    "team_effect_confidence_excludes_zero": cohort_ci_excludes_zero,
+                    "interpretation": interpretation,
+                    "individual_causal_effect_proven": False,
+                    "limitations": [
+                        "Il controfattuale individuale è una previsione condizionata al modello, non un esito osservabile.",
+                        "L'intervallo riportato riguarda l'ATT medio della coorte, non l'effetto individuale di questo giocatore.",
+                        "La componente residua comprende fattori individuali e confondenti non misurati; non equivale a colpa individuale.",
+                    ],
+                }
+            else:
+                player_specific_team_attribution["reason"] = focus_counterfactual.get(
+                    "reason", focus_counterfactual.get("status", "counterfactual_not_available")
+                )
+        elif not cohort_switch_estimate.get("available"):
+            player_specific_team_attribution["reason"] = cohort_switch_estimate.get(
+                "reason", "causal_cohort_estimate_unavailable"
+            )
+
         if correlation is None:
             association_label = "insufficient_evidence"
         elif correlation >= 0.35:
@@ -2241,6 +2318,7 @@ class ChatScenarioEngine:
                 "causal_identification": "unavailable",
                 "causal_effect": None,
                 "team_switch_cohort_att": cohort_switch_estimate,
+                "player_specific_team_attribution": player_specific_team_attribution,
                 "teammate_exposure_cohort_att": teammate_exposure_estimate,
                 "association": {
                     "label": association_label,
