@@ -148,8 +148,9 @@ t-3, t-2 and t-1, then the observed stay/switch in t-1 to t. The t-3 to t-2
 BB-Rating change is the pre-treatment adjustment covariate; the distinct t-2 to
 t-1 change is reserved for the placebo test, so the same trend is not used both
 to construct and validate the adjustment. Source/destination team IDs are
-preserved for clustered uncertainty. The strict Chat V3 path includes the
-earlier trend in the nuisance models and withholds the cohort estimate unless:
+preserved for two-way clustered uncertainty over departure and destination
+teams. The strict Chat V3 path includes the earlier trend in the nuisance models
+and withholds the cohort estimate unless:
 - treated/control common-support and weighted-covariate gates pass;
 - at least 20 treated and 20 controls have an observed pretrend;
 - the weighted pretrend SMD is at most 0.10;
