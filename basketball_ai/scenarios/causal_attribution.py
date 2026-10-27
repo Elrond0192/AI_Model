@@ -120,6 +120,7 @@ def estimate_team_switch_att(
     *,
     require_pretrend_validation: bool = False,
     focus_global_id: str | None = None,
+    treatment_label: str = "team_switch",
 ) -> dict[str, Any]:
     """Estimate a doubly robust ATT on next-season BB-Rating change.
 
@@ -127,8 +128,16 @@ def estimate_team_switch_att(
     be balanced after weighting and have a 95% CI fully inside +/-2 BB-Rating
     points. Team-clustered uncertainty is required for a strict result.
     """
+    if treatment_label not in {"team_switch", "team_context_decline"}:
+        return _unavailable("unsupported_team_attribution_treatment")
     if not isinstance(panel, pd.DataFrame) or panel.empty:
-        return _unavailable("causal_panel_empty")
+        result = _unavailable("causal_panel_empty")
+        result["estimand"] = (
+            "average_treatment_effect_on_treated_team_context_decliners"
+            if treatment_label == "team_context_decline"
+            else "average_treatment_effect_on_treated_team_switchers"
+        )
+        return result
     missing = sorted(_REQUIRED - set(panel.columns))
     if missing:
         return _unavailable("causal_panel_missing_columns:" + ",".join(missing), rows=len(panel))
@@ -552,6 +561,17 @@ def estimate_team_switch_att(
                         "global_id": str(focus_global_id),
                         "transition_season": int(frame.iloc[focus_idx]["transition_season"]),
                         "observed_bb_rating_change_points": round(observed_delta, 3),
+                        "counterfactual_label": (
+                            "without_team_switch"
+                            if treatment_label == "team_switch"
+                            else "without_material_team_context_decline"
+                        ),
+                        "predicted_change_without_treatment_points": round(counterfactual_delta, 3),
+                        "predicted_change_without_treatment_interval_95": no_switch_prediction_interval,
+                        "observed_minus_counterfactual_points": round(
+                            observed_delta - counterfactual_delta, 3
+                        ),
+                        "observed_minus_counterfactual_interval_95": excess_change_interval,
                         "predicted_change_without_team_switch_points": round(counterfactual_delta, 3),
                         "predicted_change_without_team_switch_interval_95": no_switch_prediction_interval,
                         "observed_minus_no_switch_counterfactual_points": round(
@@ -566,9 +586,21 @@ def estimate_team_switch_att(
 
         return {
             "available": True,
-            "estimand": "average_treatment_effect_on_treated_team_switchers",
-            "target_population": "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]",
-            "treatment": "team_switch_between_consecutive_completed_seasons",
+            "estimand": (
+                "average_treatment_effect_on_treated_team_context_decliners"
+                if treatment_label == "team_context_decline"
+                else "average_treatment_effect_on_treated_team_switchers"
+            ),
+            "target_population": (
+                "stayers_with_material_team_context_decline_retained_within_common_support_[0.05,0.95]"
+                if treatment_label == "team_context_decline"
+                else "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]"
+            ),
+            "treatment": (
+                "same_team_context_score_decline_at_least_0.10"
+                if treatment_label == "team_context_decline"
+                else "team_switch_between_consecutive_completed_seasons"
+            ),
             "outcome": "change_in_next_observed_season_canonical_bb_rating_points",
             "estimator": "doubly_robust_ATT_on_BB_Rating_change",
             "effect_bb_rating_points": round(effect, 3),
