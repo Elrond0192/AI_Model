@@ -133,6 +133,7 @@ def test_causal_panel_has_longitudinal_and_audit_contract():
     for column in (
         "global_id text", "teammate_global_id text", "league_key text",
         "competition text", "baseline_bb_rating double precision",
+        "pretrend_delta_bb_rating double precision", "team_pre_id bigint", "team_post_id bigint",
         "minutes_pre double precision", "usage_pre double precision",
         "age_pre double precision", "team_strength_pre double precision",
         "transition_season integer", "role_pre text", "refreshed_at timestamptz",
