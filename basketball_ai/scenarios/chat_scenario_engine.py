@@ -2064,28 +2064,82 @@ class ChatScenarioEngine:
         )
         records = []
         unavailable_bb_rating_seasons = []
+        season_diagnostics = []
         for row in player_rows.to_dict("records"):
             year = int(row["_year"])
             team_id = _to_int(row.get("team_id"))
             row_team_global_id = normalize_team_global(row.get("team_global_id"))
+            season_diag = {
+                "season": year,
+                "source_row_present": True,
+                "team_local_id": team_id,
+                "team_global_id": row_team_global_id or None,
+            }
+            # Rate the canonical player-season independently of whether team
+            # aggregate data are joinable, so coverage can distinguish the two.
+            bb_rating_detail, bb_rating_diagnostic = self._bb_rating_detail_for_season_with_diagnostic(
+                global_id, source_league, year, competition
+            )
+            if bb_rating_detail is None:
+                unavailable_bb_rating_seasons.append(year)
+                season_diag.update({
+                    "bb_rating_status": bb_rating_diagnostic.get("status"),
+                    "bb_rating_reason": bb_rating_diagnostic.get("reason"),
+                    "bb_rating_diagnostic": bb_rating_diagnostic,
+                })
+            else:
+                bb_rating = int(bb_rating_detail["score"])
+                season_diag.update({
+                    "bb_rating_status": "available",
+                    "bb_rating": bb_rating,
+                })
             if team_id is None and not row_team_global_id:
+                season_diag.update({
+                    "status": "team_identity_missing",
+                    "team_context_status": "unavailable",
+                    "reason": "player_season_row_has_no_canonical_or_local_team_identity",
+                })
+                season_diagnostics.append(season_diag)
                 continue
             if row_team_global_id:
                 candidates = team_stats[
                     (team_stats["_team_global_id"] == row_team_global_id)
                     & (team_stats["_year"] == year)
                 ]
+                match_method = "team_global_id"
             else:
                 candidates = team_stats[
                     (team_stats["_team_int"] == team_id)
                     & (team_stats["_year"] == year)
                 ]
+                match_method = "team_id_fallback"
             if candidates.empty:
+                season_diag.update({
+                    "status": "team_context_missing",
+                    "team_context_status": "unavailable",
+                    "team_context_match_method": match_method,
+                    "reason": "no_team_competition_stats_for_canonical_team_and_season",
+                })
+                season_diagnostics.append(season_diag)
                 continue
             team = candidates.iloc[-1]
             values = {metric: _finite(team.get(metric), np.nan) for metric in context_metrics}
             if all(not math.isfinite(value) for value in values.values()):
+                season_diag.update({
+                    "status": "team_context_metrics_missing",
+                    "team_context_status": "unavailable",
+                    "team_context_match_method": match_method,
+                    "reason": "matching_team_season_row_has_no_usable_context_metrics",
+                    "unavailable_metrics": [
+                        metric for metric, value in values.items() if not math.isfinite(value)
+                    ],
+                })
+                season_diagnostics.append(season_diag)
                 continue
+            season_diag.update({
+                "team_context_status": "available",
+                "team_context_match_method": match_method,
+            })
 
             # Relative team style/performance index, measured among teams in the
             # same league and season. It is an association feature, not a causal
@@ -2115,14 +2169,11 @@ class ChatScenarioEngine:
                 0.0, 1.0,
             ))
 
-            # Never use the native source-statistics "rating" here. Every
-            # player outcome in this analysis must come from the canonical
-            # contextual BB-Rating engine on its public 1-100 scale.
-            bb_rating = self._bb_rating_for_season(
-                global_id, source_league, year, competition
-            )
-            if bb_rating is None:
-                unavailable_bb_rating_seasons.append(year)
+            # Never use the native source-statistics "rating" here. The
+            # canonical rating has already been diagnosed independently above.
+            if bb_rating_detail is None:
+                season_diag.update({"status": "bb_rating_unavailable"})
+                season_diagnostics.append(season_diag)
                 continue
 
             minutes = _finite(row.get("minutes_per_game"), np.nan)
@@ -2156,10 +2207,111 @@ class ChatScenarioEngine:
                 "role": role,
             })
 
+        source_history_seasons = sorted({
+            int(value) for value in player_rows["_year"].dropna().tolist()
+        })
+        season_diagnostics = sorted(
+            season_diagnostics,
+            key=lambda item: (int(item.get("season", 0)), str(item.get("status", ""))),
+        )
+        team_context_seasons = sorted({
+            int(item["season"]) for item in season_diagnostics
+            if item.get("team_context_status") == "available"
+        })
+        canonical_bb_rating_seasons = sorted({
+            int(item["season"]) for item in season_diagnostics
+            if item.get("bb_rating_status") == "available"
+        })
+        historical_coverage = {
+            "player_source_seasons": source_history_seasons,
+            "team_context_seasons": team_context_seasons,
+            "canonical_bb_rating_seasons": canonical_bb_rating_seasons,
+            "seasons_missing_canonical_bb_rating": sorted(set(unavailable_bb_rating_seasons)),
+            "season_diagnostics": season_diagnostics,
+        }
+
         if not records:
-            raise ValueError(
-                "Canonical BB-Rating and matching team context are unavailable for the player's observed history"
+            season_reasons = []
+            for item in season_diagnostics:
+                reasons_for_season = []
+                if item.get("team_context_status") == "unavailable":
+                    reasons_for_season.append(
+                        "contesto squadra: "
+                        + str(item.get("reason") or item.get("status"))
+                    )
+                if item.get("bb_rating_status") not in {None, "available"}:
+                    reasons_for_season.append(
+                        "BB-Rating: "
+                        + str(item.get("bb_rating_reason") or item.get("bb_rating_status"))
+                    )
+                if not reasons_for_season and item.get("status") != "available":
+                    reasons_for_season.append(str(item.get("status")))
+                if reasons_for_season:
+                    season_reasons.append(
+                        f"{item['season']}: " + "; ".join(reasons_for_season)
+                    )
+            reason = (
+                "Nessuna stagione dispone sia del BB-Rating canonico sia del contesto squadra richiesto."
+                if not season_reasons
+                else "Storico non valutabile: " + "; ".join(season_reasons[:8])
             )
+            causal_completed_cutoff = min(int(season), int(pd.Timestamp.utcnow().year) - 1)
+            return {
+                "result": {
+                    "player": self._player_name(player_id),
+                    "league": self._league_name(source_league),
+                    "competition": competition,
+                    "through_season": season,
+                    "causal_temporal_scope": {
+                        "requested_season": int(season),
+                        "causal_outcome_season_cutoff": int(causal_completed_cutoff),
+                        "requested_season_excluded_from_causal_estimation": bool(
+                            int(season) > causal_completed_cutoff
+                        ),
+                    },
+                    "causal_identification": "unavailable",
+                    "causal_effect": None,
+                    "player_specific_team_attribution": {
+                        "status": "unavailable",
+                        "exposure": "undetermined",
+                        "reason": reason,
+                        "interpretation": (
+                            "Non è possibile stimare il controfattuale individuale perché manca "
+                            "una storia con BB-Rating canonico e contesto squadra abbinato."
+                        ),
+                    },
+                    "historical_coverage": historical_coverage,
+                    "association": {
+                        "label": "insufficient_evidence",
+                        "bb_rating_vs_team_context_correlation": None,
+                        "observations": 0,
+                        "adjusted": {
+                            "status": "insufficient_history",
+                            "label": "insufficient_evidence",
+                            "partial_correlation": None,
+                            "observations": 0,
+                        },
+                    },
+                    "observations": 0,
+                    "excluded_seasons_without_canonical_bb_rating": sorted(
+                        set(unavailable_bb_rating_seasons)
+                    ),
+                },
+                "evidence": [
+                    {"type": "player_source_history_seasons", "count": len(source_history_seasons)},
+                    {"type": "team_context_history_seasons", "count": len(team_context_seasons)},
+                    {"type": "canonical_bb_rating_history_seasons", "count": len(canonical_bb_rating_seasons)},
+                ],
+                "support": {
+                    "method": "within_player_observational_bb_rating_team_context",
+                    "samples": 0,
+                    "confidence": "low",
+                },
+                "limitations": [
+                    reason,
+                    "Nessuna stima causale è stata prodotta; non sono stati allentati i gate statistici.",
+                ],
+            }
 
         history = pd.DataFrame(records).sort_values(["season", "team_id"]).reset_index(drop=True)
         correlation = None
@@ -2716,6 +2868,28 @@ class ChatScenarioEngine:
                 + ", ".join(str(year) for year in sorted(set(unavailable_bb_rating_seasons)))
                 + ". Queste stagioni sono state escluse, senza ripiegare sul rating statistico sorgente."
             )
+            diagnostic_reasons = [
+                f"{item['season']}: {item.get('bb_rating_reason') or item.get('reason') or item.get('status')}"
+                for item in season_diagnostics
+                if item.get("bb_rating_status") not in {None, "available"}
+            ]
+            if diagnostic_reasons:
+                limitations.append(
+                    "Motivi di esclusione dal BB-Rating canonico: "
+                    + "; ".join(diagnostic_reasons[:8])
+                    + "."
+                )
+        missing_team_context = [
+            f"{item['season']}: {item.get('reason') or item.get('status')}"
+            for item in season_diagnostics
+            if item.get("team_context_status") == "unavailable"
+        ]
+        if missing_team_context:
+            limitations.append(
+                "Stagioni escluse per contesto squadra non abbinato: "
+                + "; ".join(missing_team_context[:8])
+                + "."
+            )
 
         return {
             "result": {
@@ -2766,6 +2940,7 @@ class ChatScenarioEngine:
                 "lineup_context_association": lineup_context_association,
                 "observations": int(len(history)),
                 "excluded_seasons_without_canonical_bb_rating": sorted(set(unavailable_bb_rating_seasons)),
+                "historical_coverage": historical_coverage,
             },
             "evidence": [
                 {"type": "within_player_team_seasons", "count": int(len(history))},
@@ -3824,20 +3999,77 @@ class ChatScenarioEngine:
         }
 
 
-    def _bb_rating_detail_for_season(
+    def _bb_rating_detail_for_season_with_diagnostic(
         self, global_id: str, league_id: int | None, season: int, competition: str
-    ) -> dict[str, Any] | None:
-        if self.bb_rating_engine is None or not global_id or league_id is None:
-            return None
-        league_key = self._league_key(league_id)
-        if not league_key:
-            return None
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """Rate one historical context and preserve the concrete failure reason."""
+        phase = normalize_competition(competition)
+        diagnostic = {
+            "season": int(season),
+            "league": self._league_key(league_id) if league_id is not None else "",
+            "competition": phase,
+        }
+        if self.bb_rating_engine is None:
+            return None, {
+                **diagnostic,
+                "status": "engine_unavailable",
+                "reason": "canonical_bb_rating_engine_unavailable",
+            }
+        if not global_id:
+            return None, {
+                **diagnostic,
+                "status": "player_identity_unavailable",
+                "reason": "canonical_player_global_id_missing",
+            }
+        if league_id is None or not diagnostic["league"]:
+            return None, {
+                **diagnostic,
+                "status": "league_context_unavailable",
+                "reason": "canonical_league_context_missing",
+            }
+
+        # Inspect the engine's canonical frame before calling it. The old helper
+        # swallowed ValueError and made a missing historical context look like
+        # a generic absence of player history.
+        engine_frame = getattr(self.bb_rating_engine, "frame", None)
+        if isinstance(engine_frame, pd.DataFrame) and not engine_frame.empty:
+            required_context = {"league_key", "season", "competition"}
+            if required_context.issubset(engine_frame.columns):
+                context_mask = (
+                    engine_frame["league_key"].astype(str).str.strip().str.upper().eq(diagnostic["league"])
+                    & pd.to_numeric(engine_frame["season"], errors="coerce").eq(int(season))
+                    & engine_frame["competition"].map(normalize_competition).eq(phase)
+                )
+                context = engine_frame.loc[context_mask]
+                diagnostic["canonical_context_rows"] = int(len(context))
+                if context.empty:
+                    return None, {
+                        **diagnostic,
+                        "status": "rating_context_missing",
+                        "reason": (
+                            f"no_canonical_bb_rating_rows_for_{diagnostic['league']}_"
+                            f"{int(season)}_{phase}"
+                        ),
+                    }
+                if "player_global_id" in context.columns:
+                    player_matches = context["player_global_id"].astype(str).str.strip().eq(str(global_id).strip())
+                    diagnostic["canonical_player_context_rows"] = int(player_matches.sum())
+                    if not player_matches.any():
+                        return None, {
+                            **diagnostic,
+                            "status": "player_missing_from_rating_context",
+                            "reason": (
+                                f"canonical_player_global_id_not_in_{diagnostic['league']}_"
+                                f"{int(season)}_{phase}_context"
+                            ),
+                        }
+
         try:
             rated = self.bb_rating_engine.rate_player(
                 global_id,
-                league=league_key,
+                league=diagnostic["league"],
                 season=int(season),
-                phase=normalize_competition(competition),
+                phase=phase,
             )
             payload = rated if isinstance(rated, dict) else {}
             if isinstance(rated, dict):
@@ -3850,16 +4082,40 @@ class ChatScenarioEngine:
                     if isinstance(serialized, dict):
                         payload = serialized
             if score is None or not math.isfinite(float(score)):
-                return None
-            return {
+                return None, {
+                    **diagnostic,
+                    "status": "invalid_rating_result",
+                    "reason": "canonical_bb_rating_result_missing_or_non_finite",
+                }
+            result = {
                 "score": int(round(float(score))),
                 "rating_composition": payload.get("rating_composition"),
                 "dimensions": payload.get("dimensions", {}),
                 "peer_group": payload.get("peer_group", {}),
                 "quality": payload.get("quality"),
             }
-        except (ValueError, RuntimeError, KeyError, TypeError, AttributeError):
-            return None
+            return result, {
+                **diagnostic,
+                "status": "available",
+                "score": result["score"],
+            }
+        except Exception as exc:
+            # Return a bounded, user-safe diagnostic rather than silently
+            # converting all historical failures to None.
+            message = " ".join(str(exc).split())[:220]
+            return None, {
+                **diagnostic,
+                "status": "rating_failed",
+                "reason": f"{type(exc).__name__}: {message or 'no error detail'}",
+            }
+
+    def _bb_rating_detail_for_season(
+        self, global_id: str, league_id: int | None, season: int, competition: str
+    ) -> dict[str, Any] | None:
+        detail, _diagnostic = self._bb_rating_detail_for_season_with_diagnostic(
+            global_id, league_id, season, competition
+        )
+        return detail
 
     def _bb_rating_for_season(
         self, global_id: str, league_id: int | None, season: int, competition: str

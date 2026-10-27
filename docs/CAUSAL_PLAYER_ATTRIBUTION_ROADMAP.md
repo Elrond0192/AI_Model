@@ -132,6 +132,7 @@ A capability can be operationally available while a specific player's result is 
 - `performance_attribution` now includes an explicit adjacent-season descriptive decomposition: BB-Rating point change, team-context score change, minutes and usage changes, team switch and role change. It labels this as non-causal and does not assign percentages of responsibility to individual/team factors.
 - The estimator suppresses the estimate when treated/control counts, propensity overlap or weighted covariate balance fail. It returns diagnostics and an interval only when the gates pass. The estimate is explicitly cohort-level and conditional on observational assumptions.
 - This is an initial guarded estimator, not proof of causality and not a player-specific estimate. Its uncertainty calculation, calibration comparability, residual confounding and out-of-time/placebo performance still require validation against production data.
+- Historical coverage diagnostics must distinguish missing player-season source rows, unmatched team-season context, missing canonical BB-Rating context, player identity absent from a rating context, and a rating-engine error. Do not silently collapse these states into a generic "no data" response.
 
 ### Primary team-switch estimator: change score and pretrend falsification
 
