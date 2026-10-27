@@ -156,16 +156,27 @@ earlier trend in the nuisance models and withholds the cohort estimate unless:
 - the weighted placebo ATT's 95% interval is fully inside +/-2 BB-Rating points;
 - at least ten team clusters are available for the uncertainty calculation.
 
-For the player requested in chat, the estimator also returns the observed
-BB-Rating change, the modelled change had the player not switched teams, and
-the difference between them. It reports an approximate individual prediction
-interval alongside the cohort ATT interval. The player-specific contrast is
-not itself identified from observed data: it remains a model-based
-counterfactual, and the cohort confidence interval must not be presented as an
-individual confidence interval. Chat classifies a team contribution as
+For the player requested in chat, the model selects the exposure that
+matches the observed history:
+- If the player changed teams, estimate the team-switch ATT against comparable
+  stayers and predict the player's BB-Rating change under no switch.
+- If the player stayed with the same team, estimate a separate ATT for a
+  material decline in the relative team-context index. The initial operational
+  definition is a drop of at least 0.10 points on the 0–1 context index; controls
+  have a drop no larger than 0.05. Changes between those thresholds are left
+  unclassified rather than forced into either arm. The index summarizes team
+  offense, defense, creation, spacing and pace fit relative to same-season
+  peers; it is not the player's BB-Rating and not a direct causal measure.
+
+For either exposure, the estimator returns the observed BB-Rating change, the
+modelled change without that exposure, their difference, and an approximate
+individual prediction interval alongside the cohort ATT interval. The
+player-specific contrast remains a model-based counterfactual, not a directly
+observed personal causal effect. The cohort confidence interval is never
+presented as an individual interval. Chat describes a team contribution as
 supported only when the individual contrast interval is below zero and the
 validated cohort ATT is also negative; otherwise it states that the result is
-unconfirmed or inconclusive.
+possible but unconfirmed, or inconclusive.
 
 A passed pretrend placebo is a necessary falsification check, not proof of
 parallel trends or causality. causal_team_effect remains partial until
