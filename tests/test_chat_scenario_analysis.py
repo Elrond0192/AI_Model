@@ -626,6 +626,14 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
 
 def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     engine = _engine()
+    data = engine.data
+    prior_rows = data["player_stats"][
+        data["player_stats"]["season"].astype(int) == 2023
+    ].copy()
+    prior_rows["season"] = 2022
+    prior_rows["rating"] = pd.to_numeric(prior_rows["rating"], errors="coerce") - 0.1
+    data["player_stats"] = pd.concat([data["player_stats"], prior_rows], ignore_index=True)
+
     panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
     assert not panel.empty
     assert {"pretrend_delta_bb_rating", "team_pre_id", "team_post_id"}.issubset(panel.columns)
