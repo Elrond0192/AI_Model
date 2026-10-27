@@ -2075,6 +2075,24 @@ class ChatScenarioEngine:
                 "team_local_id": team_id,
                 "team_global_id": row_team_global_id or None,
             }
+            # Rate the canonical player-season independently of whether team
+            # aggregate data are joinable, so coverage can distinguish the two.
+            bb_rating_detail, bb_rating_diagnostic = self._bb_rating_detail_for_season_with_diagnostic(
+                global_id, source_league, year, competition
+            )
+            if bb_rating_detail is None:
+                unavailable_bb_rating_seasons.append(year)
+                season_diag.update({
+                    "bb_rating_status": bb_rating_diagnostic.get("status"),
+                    "bb_rating_reason": bb_rating_diagnostic.get("reason"),
+                    "bb_rating_diagnostic": bb_rating_diagnostic,
+                })
+            else:
+                bb_rating = int(bb_rating_detail["score"])
+                season_diag.update({
+                    "bb_rating_status": "available",
+                    "bb_rating": bb_rating,
+                })
             if team_id is None and not row_team_global_id:
                 season_diag.update({
                     "status": "team_identity_missing",
@@ -2151,28 +2169,12 @@ class ChatScenarioEngine:
                 0.0, 1.0,
             ))
 
-            # Never use the native source-statistics "rating" here. Every
-            # player outcome in this analysis must come from the canonical
-            # contextual BB-Rating engine on its public 1-100 scale.
-            bb_rating_detail, bb_rating_diagnostic = self._bb_rating_detail_for_season_with_diagnostic(
-                global_id, source_league, year, competition
-            )
+            # Never use the native source-statistics "rating" here. The
+            # canonical rating has already been diagnosed independently above.
             if bb_rating_detail is None:
-                unavailable_bb_rating_seasons.append(year)
-                season_diag.update({
-                    "status": "bb_rating_unavailable",
-                    "bb_rating_status": bb_rating_diagnostic.get("status"),
-                    "bb_rating_reason": bb_rating_diagnostic.get("reason"),
-                    "bb_rating_diagnostic": bb_rating_diagnostic,
-                })
+                season_diag.update({"status": "bb_rating_unavailable"})
                 season_diagnostics.append(season_diag)
                 continue
-            bb_rating = int(bb_rating_detail["score"])
-            season_diag.update({
-                "status": "available",
-                "bb_rating_status": "available",
-                "bb_rating": bb_rating,
-            })
 
             minutes = _finite(row.get("minutes_per_game"), np.nan)
             usage = _ratio(row.get("usg_pct"), np.nan)
@@ -2229,11 +2231,25 @@ class ChatScenarioEngine:
         }
 
         if not records:
-            season_reasons = [
-                f"{item['season']}: {item.get('reason') or item.get('bb_rating_reason') or item.get('status')}"
-                for item in season_diagnostics
-                if item.get("status") != "available"
-            ]
+            season_reasons = []
+            for item in season_diagnostics:
+                reasons_for_season = []
+                if item.get("team_context_status") == "unavailable":
+                    reasons_for_season.append(
+                        "contesto squadra: "
+                        + str(item.get("reason") or item.get("status"))
+                    )
+                if item.get("bb_rating_status") not in {None, "available"}:
+                    reasons_for_season.append(
+                        "BB-Rating: "
+                        + str(item.get("bb_rating_reason") or item.get("bb_rating_status"))
+                    )
+                if not reasons_for_season and item.get("status") != "available":
+                    reasons_for_season.append(str(item.get("status")))
+                if reasons_for_season:
+                    season_reasons.append(
+                        f"{item['season']}: " + "; ".join(reasons_for_season)
+                    )
             reason = (
                 "Nessuna stagione dispone sia del BB-Rating canonico sia del contesto squadra richiesto."
                 if not season_reasons
