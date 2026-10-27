@@ -156,6 +156,17 @@ earlier trend in the nuisance models and withholds the cohort estimate unless:
 - the weighted placebo ATT's 95% interval is fully inside +/-2 BB-Rating points;
 - at least ten team clusters are available for the uncertainty calculation.
 
+For the player requested in chat, the estimator also returns the observed
+BB-Rating change, the modelled change had the player not switched teams, and
+the difference between them. It reports an approximate individual prediction
+interval alongside the cohort ATT interval. The player-specific contrast is
+not itself identified from observed data: it remains a model-based
+counterfactual, and the cohort confidence interval must not be presented as an
+individual confidence interval. Chat classifies a team contribution as
+supported only when the individual contrast interval is below zero and the
+validated cohort ATT is also negative; otherwise it states that the result is
+unconfirmed or inconclusive.
+
 A passed pretrend placebo is a necessary falsification check, not proof of
 parallel trends or causality. causal_team_effect remains partial until
 rolling-origin evaluation, alternative specifications, leave-one-team/season-
