@@ -87,6 +87,21 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     assert len(focus["predicted_change_without_team_switch_interval_95"]) == 2
     assert len(focus["observed_minus_no_switch_counterfactual_interval_95"]) == 2
 
+    context_panel = panel.copy()
+    context_panel["team_post_id"] = context_panel["team_pre_id"]
+    context_result = estimate_team_switch_att(
+        context_panel,
+        require_pretrend_validation=True,
+        focus_global_id="p0",
+        treatment_label="team_context_decline",
+    )
+    assert context_result["available"] is True, context_result
+    assert context_result["estimand"] == "average_treatment_effect_on_treated_team_context_decliners"
+    assert context_result["treatment"] == "same_team_context_score_decline_at_least_0.10"
+    assert context_result["focus_player_counterfactual"]["counterfactual_label"] == (
+        "without_material_team_context_decline"
+    )
+
 
 def test_team_switch_att_withholds_estimate_when_pretrend_placebo_is_not_equivalent():
     rng = np.random.default_rng(20261028)
