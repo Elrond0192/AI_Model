@@ -1464,6 +1464,32 @@ def test_causal_panel_builders_skip_nullable_ids_and_seasons():
         lambda value: f"PLAYER-{int(value)}"
     )
 
+    # The strict team-switch design needs t-3, t-2, t-1, t consecutive
+    # observations so it can separate an adjustment trend from a distinct
+    # pre-treatment placebo period.
+    prior_player_rows = engine.data["player_stats"][
+        engine.data["player_stats"]["season"].astype(int) == 2023
+    ].copy()
+    player_rows_2022 = prior_player_rows.copy()
+    player_rows_2022["season"] = 2022
+    player_rows_2021 = prior_player_rows.copy()
+    player_rows_2021["season"] = 2021
+    engine.data["player_stats"] = pd.concat(
+        [engine.data["player_stats"], player_rows_2022, player_rows_2021],
+        ignore_index=True,
+    )
+    prior_team_rows = engine.data["team_season_stats"][
+        engine.data["team_season_stats"]["season"].astype(int) == 2023
+    ].copy()
+    team_rows_2022 = prior_team_rows.copy()
+    team_rows_2022["season"] = 2022
+    team_rows_2021 = prior_team_rows.copy()
+    team_rows_2021["season"] = 2021
+    engine.data["team_season_stats"] = pd.concat(
+        [engine.data["team_season_stats"], team_rows_2022, team_rows_2021],
+        ignore_index=True,
+    )
+
     invalid_player = engine.data["player_stats"].iloc[0].copy()
     invalid_player["player_id"] = pd.NA
     invalid_player["season"] = 2025
