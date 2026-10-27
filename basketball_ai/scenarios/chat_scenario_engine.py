@@ -1455,7 +1455,38 @@ class ChatScenarioEngine:
                     and math.isfinite(_finite(team_context(team_after, year_after), np.nan))
                     else np.nan
                 ),
+                # Context-treatment exposure is measured before the outcome
+                # window: the relative team-context change from t-2 to t-1.
+                "team_context_change_before_outcome": (
+                    team_context(team_before, year_before) - team_context(team_pre, year_pre)
+                    if math.isfinite(_finite(team_context(team_pre, year_pre), np.nan))
+                    and math.isfinite(_finite(team_context(team_before, year_before), np.nan))
+                    else np.nan
+                ),
                 "team_changed": bool(team_before != team_after),
+                "context_baseline_bb_rating": (
+                    float(prior_pre_bb) if prior_pre_bb is not None else np.nan
+                ),
+                "context_outcome": float(bb_after),
+                "context_minutes_pre": _finite(pre_before.get("minutes_per_game"), np.nan),
+                "context_usage_pre": _ratio(pre_before.get("usg_pct"), np.nan),
+                "context_age_pre": player_age(pre_before, _nullable_int(pre_before.get("player_id")), year_pre),
+                "context_team_strength_pre": team_strength(team_pre, year_pre),
+                "context_pretrend_placebo_delta_bb_rating": (
+                    float(prior_pre_bb) - float(prior_older_bb)
+                    if prior_pre_bb is not None and prior_older_bb is not None else np.nan
+                ),
+                "context_team_pre_id": team_pre,
+                "context_team_post_id": team_before,
+                "context_role_pre": next((
+                    str(value).strip()
+                    for value in (
+                        pre_before.get("ruolo_combinato"), pre_before.get("role"),
+                        pre_before.get("position"),
+                        meta_by_id.get(_nullable_int(pre_before.get("player_id")), {}).get("position"),
+                    )
+                    if value is not None and not pd.isna(value) and str(value).strip()
+                ), "unknown"),
                 "role_pre": role_value,
             })
         if not records:
