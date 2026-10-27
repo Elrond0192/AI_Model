@@ -342,6 +342,15 @@ def estimate_team_switch_att(
             y, mu0, t, propensity, effect, clusters=team_clusters
         )
         ci = [round(effect - 1.96 * se, 3), round(effect + 1.96 * se, 3)]
+        if require_pretrend_validation and team_cluster_count < 10:
+            return _unavailable(
+                "team_cluster_support_insufficient_after_overlap",
+                rows=len(frame), treated=nt, control=nc,
+            ) | {"diagnostics": {
+                **base_overlap_diagnostics,
+                "team_cluster_count_after_overlap": team_cluster_count,
+                "missing_team_strength_rows_before_imputation": source_team_strength_missing_rows,
+            }}
 
         balance_before = {}
         balance_common_support = {}
@@ -431,7 +440,10 @@ def estimate_team_switch_att(
                 "cluster_count": pre_cluster_count,
                 "uncertainty_method": pre_uncertainty_method,
             }
-            if pre_control_ess < 20:
+            if pre_cluster_count < 10:
+                pretrend_payload["status"] = "failed"
+                pretrend_payload["reason"] = "pretrend_team_cluster_support_below_10"
+            elif pre_control_ess < 20:
                 pretrend_payload["status"] = "failed"
                 pretrend_payload["reason"] = "pretrend_control_effective_sample_size_below_20"
             elif pretrend_smd > 0.10:
