@@ -2725,7 +2725,7 @@ class ChatScenarioEngine:
                 "through_season": season,
                 "causal_temporal_scope": {
                     "requested_season": int(season),
-                    "latest_completed_causal_season": int(causal_completed_cutoff),
+                    "causal_outcome_season_cutoff": int(causal_completed_cutoff),
                     "requested_season_excluded_from_causal_estimation": bool(
                         int(season) > causal_completed_cutoff
                     ),
