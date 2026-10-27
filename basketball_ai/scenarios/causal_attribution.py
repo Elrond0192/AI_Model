@@ -339,6 +339,20 @@ def estimate_team_switch_att(
         control_weights = control_weights_raw * (nt / max(float(control_weights_raw.sum()), 1e-12))
         m0 = LinearRegression().fit(x_scaled[t == 0], y[t == 0])
         mu0 = m0.predict(x_scaled)
+        # Approximate individual counterfactual prediction intervals from the
+        # control outcome model. They include residual outcome variance and the
+        # leverage of the requested player's pre-treatment covariates.
+        control_x = x_scaled[t == 0]
+        control_y = y[t == 0]
+        control_mu = mu0[t == 0]
+        control_design = np.column_stack([np.ones(len(control_x)), control_x])
+        control_rank = int(np.linalg.matrix_rank(control_design))
+        residual_df = max(int(len(control_y) - control_rank), 1)
+        residual_variance = float(np.square(control_y - control_mu).sum()) / residual_df
+        try:
+            control_design_inverse = np.linalg.pinv(control_design.T @ control_design)
+        except np.linalg.LinAlgError:
+            control_design_inverse = None
         treated_residual = y[t == 1] - mu0[t == 1]
         control_residual = y[t == 0] - mu0[t == 0]
         effect = float(
@@ -511,15 +525,39 @@ def estimate_team_switch_att(
                 else:
                     observed_delta = float(y[focus_idx])
                     counterfactual_delta = float(mu0[focus_idx])
+                    prediction_se = None
+                    if control_design_inverse is not None and math.isfinite(residual_variance):
+                        focus_design = np.concatenate([[1.0], x_scaled[focus_idx]])
+                        leverage = float(focus_design @ control_design_inverse @ focus_design)
+                        if math.isfinite(leverage) and leverage >= -1e-9:
+                            prediction_se = math.sqrt(
+                                max(residual_variance * (1.0 + max(leverage, 0.0)), 0.0)
+                            )
+                    no_switch_prediction_interval = (
+                        [
+                            round(counterfactual_delta - 1.96 * prediction_se, 3),
+                            round(counterfactual_delta + 1.96 * prediction_se, 3),
+                        ]
+                        if prediction_se is not None else None
+                    )
+                    excess_change_interval = (
+                        [
+                            round(observed_delta - no_switch_prediction_interval[1], 3),
+                            round(observed_delta - no_switch_prediction_interval[0], 3),
+                        ]
+                        if no_switch_prediction_interval is not None else None
+                    )
                     focus_case = {
                         "status": "modelled_counterfactual",
                         "global_id": str(focus_global_id),
                         "transition_season": int(frame.iloc[focus_idx]["transition_season"]),
                         "observed_bb_rating_change_points": round(observed_delta, 3),
                         "predicted_change_without_team_switch_points": round(counterfactual_delta, 3),
+                        "predicted_change_without_team_switch_interval_95": no_switch_prediction_interval,
                         "observed_minus_no_switch_counterfactual_points": round(
                             observed_delta - counterfactual_delta, 3
                         ),
+                        "observed_minus_no_switch_counterfactual_interval_95": excess_change_interval,
                         "interpretation": (
                             "Individual-level modelled contrast, not an observed personal causal effect; "
                             "interpret only with the cohort gates and stated assumptions."
