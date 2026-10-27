@@ -624,6 +624,16 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
     assert result["diagnostics"]["control"] == 40
 
 
+def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
+    engine = _engine()
+    panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    assert not panel.empty
+    assert {"pretrend_delta_bb_rating", "team_pre_id", "team_post_id"}.issubset(panel.columns)
+    assert panel["team_pre_id"].notna().all()
+    assert panel["team_post_id"].notna().all()
+    assert panel["pretrend_delta_bb_rating"].notna().any()
+
+
 def test_teammate_exposure_resolves_team_strength_by_global_identity():
     engine = _engine()
     data = engine.data
