@@ -671,6 +671,101 @@ def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     assert panel["context_pretrend_placebo_delta_bb_rating"].notna().any()
 
 
+def test_team_switch_panel_uses_canonical_team_identity_when_local_ids_drift():
+    engine = _engine()
+    data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    canonical_teams = {101: "TEAM-RED", 102: "TEAM-BLUE"}
+    data["teams"]["global_id"] = data["teams"]["id"].map(canonical_teams)
+    data["player_stats"]["team_global_id"] = data["player_stats"]["team_id"].map(
+        canonical_teams
+    )
+
+    # Supply four consecutive completed seasons for the strict causal design.
+    prior_rows = data["player_stats"][
+        data["player_stats"]["season"].astype(int) == 2023
+    ].copy()
+    prior_2022 = prior_rows.copy()
+    prior_2022["season"] = 2022
+    prior_2021 = prior_rows.copy()
+    prior_2021["season"] = 2021
+    data["player_stats"] = pd.concat(
+        [data["player_stats"], prior_2022, prior_2021], ignore_index=True
+    )
+
+    data["team_season_stats"]["global_id"] = data["team_season_stats"]["team_id"].map(
+        canonical_teams
+    )
+    prior_team_rows = data["team_season_stats"][
+        (data["team_season_stats"]["season"].astype(int) == 2023)
+        & (data["team_season_stats"]["competition"].astype(str).str.upper() == "RS")
+    ].copy()
+    prior_team_2022 = prior_team_rows.copy()
+    prior_team_2022["season"] = 2022
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], prior_team_2022], ignore_index=True
+    )
+
+    # The local player-stat IDs change in 2024, and team-stat IDs differ from
+    # player-stat IDs throughout. The canonical team identity remains stable.
+    current_rows = data["player_stats"]["season"].astype(int) == 2024
+    data["player_stats"].loc[current_rows, "team_id"] += 10000
+    data["player_stats"].loc[current_rows, "team_global_id"] = (
+        data["player_stats"].loc[current_rows, "team_global_id"]
+        .map(lambda value: str(value).strip().casefold())
+    )
+    data["team_season_stats"]["team_id"] = (
+        data["team_season_stats"]["team_id"].astype(int) + 20000
+    )
+
+    panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    focal = panel[panel["global_id"] == "PLAYER-1"]
+    assert not focal.empty
+    row = focal.iloc[0]
+    assert row["team_changed"] is False
+    assert row["team_pre_id"] == row["team_post_id"] == "global:team-red"
+    assert pd.notna(row["team_context_pre"])
+    assert pd.notna(row["team_context_post"])
+    assert pd.notna(row["team_context_change_before_outcome"])
+
+
+def test_causal_team_effect_joins_descriptive_history_by_canonical_team_identity():
+    engine = _engine()
+    data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    canonical_teams = {101: "TEAM-RED", 102: "TEAM-BLUE"}
+    data["teams"]["global_id"] = data["teams"]["id"].map(canonical_teams)
+    data["player_stats"]["team_global_id"] = data["player_stats"]["team_id"].map(
+        canonical_teams
+    )
+    data["team_season_stats"]["global_id"] = data["team_season_stats"]["team_id"].map(
+        canonical_teams
+    )
+    data["player_stats"].loc[
+        data["player_stats"]["season"].astype(int) == 2024, "team_id"
+    ] += 10000
+    data["team_season_stats"]["team_id"] = (
+        data["team_season_stats"]["team_id"].astype(int) + 20000
+    )
+
+    result = engine.evaluate(
+        {"scenario": "causal_team_effect", "season": 2026, "competition": "RS"},
+        [1], [], 10, None,
+    )
+    payload = result["result"]
+    assert payload["observations"] == 2
+    assert payload["current_context"]["team_context_score"] is not None
+    assert payload["observed_change_decomposition"]["team_changed"] is False
+    assert payload["causal_temporal_scope"]["requested_season"] == 2026
+    assert payload["causal_temporal_scope"]["latest_completed_causal_season"] == 2025
+    assert payload["causal_temporal_scope"]["requested_season_excluded_from_causal_estimation"] is True
+    assert any("La stagione 2026 è in corso" in item for item in result["limitations"])
+
+
 def test_teammate_exposure_resolves_team_strength_by_global_identity():
     engine = _engine()
     data = engine.data
