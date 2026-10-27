@@ -1338,6 +1338,13 @@ class ChatScenarioEngine:
             bb_after = self._bb_rating_for_season(str(global_id), source_league, year_after, competition)
             if bb_before is None or bb_after is None:
                 continue
+            prior_bb = self._bb_rating_for_season(
+                str(global_id), source_league, year_before - 1, competition
+            ) if year_before - 1 >= 1900 else None
+            pretrend_delta = (
+                float(bb_before) - float(prior_bb)
+                if prior_bb is not None else np.nan
+            )
             minutes = _finite(before.get("minutes_per_game"), np.nan)
             usage = _ratio(before.get("usg_pct"), np.nan)
             meta = meta_by_id.get(_nullable_int(before.get("player_id")), {}) if isinstance(meta_by_id, dict) else {}
@@ -1359,6 +1366,9 @@ class ChatScenarioEngine:
                 "treatment": int(team_before != team_after),
                 "outcome": float(bb_after),
                 "baseline_bb_rating": float(bb_before),
+                "pretrend_delta_bb_rating": pretrend_delta,
+                "team_pre_id": team_before,
+                "team_post_id": team_after,
                 "minutes_pre": minutes,
                 "usage_pre": usage,
                 "age_pre": player_age(before, _nullable_int(before.get("player_id")), year_before),
@@ -1674,6 +1684,13 @@ class ChatScenarioEngine:
                 before_year,
                 before.get("_team_global_id"),
             )
+            prior_bb_rating = self._bb_rating_for_season(
+                focal_global_id, source_league, before_year - 1, competition
+            ) if before_year - 1 >= 1900 else None
+            pretrend_delta = (
+                float(baseline) - float(prior_bb_rating)
+                if prior_bb_rating is not None else np.nan
+            )
             common = {
                 "global_id": focal_global_id,
                 "league_key": str(self._league_key(source_league) or "").upper(),
@@ -1681,6 +1698,9 @@ class ChatScenarioEngine:
                 "transition_season": after_year,
                 "outcome": float(outcome),
                 "baseline_bb_rating": float(baseline),
+                "pretrend_delta_bb_rating": pretrend_delta,
+                "team_pre_id": _nullable_int(before.get("_team_int")),
+                "team_post_id": team_after,
                 "minutes_pre": _finite(before.get("minutes_per_game"), np.nan),
                 "usage_pre": _ratio(before.get("usg_pct"), np.nan),
                 "age_pre": age,
@@ -2087,7 +2107,9 @@ class ChatScenarioEngine:
                 causal_panel = self._build_team_switch_causal_panel(
                     source_league, competition, season
                 )
-                cohort_switch_estimate = estimate_team_switch_att(causal_panel)
+                cohort_switch_estimate = estimate_team_switch_att(
+                    causal_panel, require_pretrend_validation=True
+                )
             except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
                 cohort_switch_estimate = {
                     "available": False,
