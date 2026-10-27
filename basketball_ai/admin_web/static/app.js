@@ -649,7 +649,10 @@ async function renderModelReleases(){
               usage_pre:'usage precedente',
               age_pre:'età',
               team_strength_pre:'forza squadra precedente',
-              transition_season:'stagione di transizione'
+              transition_season:'stagione di transizione',
+              team_strength_pre_missing:'forza squadra precedente non disponibile',
+              pretrend_delta_bb_rating:'variazione BB-Rating pre-trattamento',
+              pretrend_history_missing:'storico di pretrend non disponibile'
             };
             const worstLabel=covariateLabels[worst]||(worst.startsWith('role_')?'ruolo '+worst.slice(5):worst);
             if(worstLabel)detail+=' ('+worstLabel+')';
