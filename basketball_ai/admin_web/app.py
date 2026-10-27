@@ -2461,7 +2461,38 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                             NULLIF(details->'team_strength_pre_diagnostic'->>'match_method', ''),
                             'unknown'
                         ) AS match_method,
-                        COUNT(*) AS rows
+                        COUNT(*) AS rows,
+                        MIN(NULLIF(details->'team_strength_pre_diagnostic'->>'baseline_year', '')::integer)
+                            AS baseline_year_min,
+                        MAX(NULLIF(details->'team_strength_pre_diagnostic'->>'baseline_year', '')::integer)
+                            AS baseline_year_max,
+                        MIN(NULLIF(details->'team_strength_pre_diagnostic'->>'matched_source_min_year', '')::integer)
+                            AS earliest_matched_source_year,
+                        MAX(NULLIF(details->'team_strength_pre_diagnostic'->>'matched_source_max_year', '')::integer)
+                            AS latest_matched_source_year,
+                        COUNT(*) FILTER (
+                            WHERE COALESCE(NULLIF(
+                                details->'team_strength_pre_diagnostic'->>'identity_matched_source_rows', ''
+                            )::integer, 0) > 0
+                        ) AS rows_with_identity_match,
+                        COUNT(*) FILTER (
+                            WHERE COALESCE(NULLIF(
+                                details->'team_strength_pre_diagnostic'->>'identity_matched_source_rows', ''
+                            )::integer, 0) > 0
+                              AND COALESCE(NULLIF(
+                                details->'team_strength_pre_diagnostic'->>'source_rows_after_baseline', ''
+                            )::integer, 0) > 0
+                              AND COALESCE(NULLIF(
+                                details->'team_strength_pre_diagnostic'->>'source_rows_after_baseline', ''
+                            )::integer, 0) = COALESCE(NULLIF(
+                                details->'team_strength_pre_diagnostic'->>'identity_matched_source_rows', ''
+                            )::integer, 0)
+                        ) AS rows_with_only_post_baseline_sources,
+                        COUNT(*) FILTER (
+                            WHERE COALESCE(NULLIF(
+                                details->'team_strength_pre_diagnostic'->>'source_rows_without_valid_year', ''
+                            )::integer, 0) > 0
+                        ) AS rows_with_unparseable_source_season
                     FROM "AI_Source"."SimulationCausalPanel"
                     WHERE source_type = 'teammate_exposure'
                       AND team_strength_pre IS NULL
@@ -2828,6 +2859,29 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                             "reason": str(row.get("reason") or "unknown"),
                             "match_method": str(row.get("match_method") or "unknown"),
                             "rows": int(row.get("rows", 0) or 0),
+                            "baseline_year_min": (
+                                int(row["baseline_year_min"])
+                                if row.get("baseline_year_min") is not None else None
+                            ),
+                            "baseline_year_max": (
+                                int(row["baseline_year_max"])
+                                if row.get("baseline_year_max") is not None else None
+                            ),
+                            "earliest_matched_source_year": (
+                                int(row["earliest_matched_source_year"])
+                                if row.get("earliest_matched_source_year") is not None else None
+                            ),
+                            "latest_matched_source_year": (
+                                int(row["latest_matched_source_year"])
+                                if row.get("latest_matched_source_year") is not None else None
+                            ),
+                            "rows_with_identity_match": int(row.get("rows_with_identity_match", 0) or 0),
+                            "rows_with_only_post_baseline_sources": int(
+                                row.get("rows_with_only_post_baseline_sources", 0) or 0
+                            ),
+                            "rows_with_unparseable_source_season": int(
+                                row.get("rows_with_unparseable_source_season", 0) or 0
+                            ),
                             "percent_of_missing": round(
                                 100.0 * int(row.get("rows", 0) or 0)
                                 / max(int(missingness_row.get("missing_team_strength_pre_rows", 0) or 0), 1),
