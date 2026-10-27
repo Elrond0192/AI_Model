@@ -176,11 +176,8 @@ def estimate_team_switch_att(
     frame["team_strength_pre"] = frame["team_strength_pre"].fillna(float(team_strength_median))
 
     if require_pretrend_validation:
-        if not {"pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating"}.issubset(frame.columns):
+        if "pretrend_placebo_delta_bb_rating" not in frame.columns:
             return _unavailable("pretrend_history_unavailable", rows=len(frame))
-        frame["pretrend_delta_bb_rating"] = pd.to_numeric(
-            frame["pretrend_delta_bb_rating"], errors="coerce"
-        ).replace([np.inf, -np.inf], np.nan)
         frame["pretrend_placebo_delta_bb_rating"] = pd.to_numeric(
             frame["pretrend_placebo_delta_bb_rating"], errors="coerce"
         ).replace([np.inf, -np.inf], np.nan)
@@ -192,18 +189,32 @@ def estimate_team_switch_att(
             return _unavailable("team_cluster_ids_incomplete_for_strict_causal_estimate", rows=len(frame))
         if frame["team_pre_id"].nunique() < 10 or frame["team_post_id"].nunique() < 10:
             return _unavailable("team_cluster_support_insufficient", rows=len(frame))
-        frame["pretrend_covariate_missing"] = frame["pretrend_delta_bb_rating"].isna().astype(float)
-        pretrend_covariate_median = frame["pretrend_delta_bb_rating"].median(skipna=True)
-        if pd.isna(pretrend_covariate_median):
-            return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
-        frame["pretrend_delta_bb_rating"] = frame["pretrend_delta_bb_rating"].fillna(
-            float(pretrend_covariate_median)
-        )
-        numeric_covariates = [
+
+        base_numeric_covariates = [
             "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
             "team_strength_pre", "team_strength_pre_missing", "transition_season",
-            "pretrend_delta_bb_rating", "pretrend_covariate_missing",
         ]
+        if treatment_label == "team_switch":
+            if "pretrend_delta_bb_rating" not in frame.columns:
+                return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
+            frame["pretrend_delta_bb_rating"] = pd.to_numeric(
+                frame["pretrend_delta_bb_rating"], errors="coerce"
+            ).replace([np.inf, -np.inf], np.nan)
+            frame["pretrend_covariate_missing"] = frame["pretrend_delta_bb_rating"].isna().astype(float)
+            pretrend_covariate_median = frame["pretrend_delta_bb_rating"].median(skipna=True)
+            if pd.isna(pretrend_covariate_median):
+                return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
+            frame["pretrend_delta_bb_rating"] = frame["pretrend_delta_bb_rating"].fillna(
+                float(pretrend_covariate_median)
+            )
+            numeric_covariates = base_numeric_covariates + [
+                "pretrend_delta_bb_rating", "pretrend_covariate_missing",
+            ]
+        else:
+            # For same-team context decline, the placebo is BB-Rating change
+            # before the context treatment. Do not include that same delta in
+            # the propensity covariates, otherwise the falsification is tautological.
+            numeric_covariates = base_numeric_covariates
     else:
         numeric_covariates = [
             "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
