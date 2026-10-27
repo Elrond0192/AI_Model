@@ -89,6 +89,7 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
 
     context_panel = panel.copy()
     context_panel["team_post_id"] = context_panel["team_pre_id"]
+    context_panel["context_baseline_season"] = context_panel["transition_season"] - 2
     context_result = estimate_team_switch_att(
         context_panel,
         require_pretrend_validation=True,
