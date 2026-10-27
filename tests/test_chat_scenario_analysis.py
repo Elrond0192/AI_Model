@@ -639,13 +639,22 @@ def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     data["player_stats"] = pd.concat(
         [data["player_stats"], prior_rows_2022, prior_rows_2021], ignore_index=True
     )
+    prior_team_rows = data["team_season_stats"][
+        data["team_season_stats"]["season"].astype(int) == 2023
+    ].copy()
+    prior_team_rows["season"] = 2022
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], prior_team_rows], ignore_index=True
+    )
 
     panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
     assert not panel.empty
     assert {
         "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
         "team_pre_id", "team_post_id", "team_context_pre",
-        "team_context_post", "team_context_delta", "team_changed",
+        "team_context_post", "team_context_delta", "team_context_change_before_outcome",
+        "context_baseline_bb_rating", "context_outcome", "context_pretrend_placebo_delta_bb_rating",
+        "context_team_pre_id", "context_team_post_id", "team_changed",
     }.issubset(panel.columns)
     assert panel["team_pre_id"].notna().all()
     assert panel["team_post_id"].notna().all()
@@ -653,6 +662,10 @@ def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     assert panel["pretrend_placebo_delta_bb_rating"].notna().any()
     assert panel["team_context_pre"].notna().any()
     assert panel["team_context_post"].notna().any()
+    assert panel["team_context_change_before_outcome"].notna().any()
+    assert panel["context_baseline_bb_rating"].notna().any()
+    assert panel["context_outcome"].notna().any()
+    assert panel["context_pretrend_placebo_delta_bb_rating"].notna().any()
 
 
 def test_teammate_exposure_resolves_team_strength_by_global_identity():
