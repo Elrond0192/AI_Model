@@ -161,12 +161,14 @@ matches the observed history:
 - If the player changed teams, estimate the team-switch ATT against comparable
   stayers and predict the player's BB-Rating change under no switch.
 - If the player stayed with the same team, estimate a separate ATT for a
-  material decline in the relative team-context index. The initial operational
-  definition is a drop of at least 0.10 points on the 0–1 context index; controls
-  have a drop no larger than 0.05. Changes between those thresholds are left
-  unclassified rather than forced into either arm. The index summarizes team
-  offense, defense, creation, spacing and pace fit relative to same-season
-  peers; it is not the player's BB-Rating and not a direct causal measure.
+  material decline in the relative team-context index. Treatment is measured
+  before the outcome: the index falls by at least 0.10 between t-2 and t-1;
+  controls have a fall no larger than 0.05 over the same interval. Changes
+  between those thresholds are left unclassified. Baseline is BB-Rating at t-2,
+  outcome is BB-Rating at t, and the placebo is the prior BB-Rating change from
+  t-3 to t-2. The index summarizes team offense, defense, creation, spacing and
+  pace fit relative to same-season peers; it is not the player's BB-Rating and
+  not a direct causal measure.
 
 For either exposure, the estimator returns the observed BB-Rating change, the
 modelled change without that exposure, their difference, and an approximate
