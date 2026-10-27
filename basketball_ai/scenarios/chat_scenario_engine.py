@@ -1464,6 +1464,8 @@ class ChatScenarioEngine:
                     else np.nan
                 ),
                 "team_changed": bool(team_before != team_after),
+                "context_baseline_season": int(year_pre),
+                "context_outcome_season": int(year_after),
                 "context_baseline_bb_rating": (
                     float(prior_pre_bb) if prior_pre_bb is not None else np.nan
                 ),
@@ -2265,7 +2267,9 @@ class ChatScenarioEngine:
                     else None
                 )
                 if focus_transition is not None and focus_changed_team is False:
-                    context_delta = _finite(focus_transition.get("team_context_delta"), np.nan)
+                    context_delta = _finite(
+                        focus_transition.get("team_context_change_before_outcome"), np.nan
+                    )
                     if not math.isfinite(context_delta):
                         team_context_decline_estimate["reason"] = "team_context_history_unavailable"
                         player_attribution_estimate = team_context_decline_estimate
@@ -2273,7 +2277,7 @@ class ChatScenarioEngine:
                     elif context_delta <= -0.10:
                         context_panel = causal_panel.copy()
                         context_delta_values = pd.to_numeric(
-                            context_panel["team_context_delta"], errors="coerce"
+                            context_panel["team_context_change_before_outcome"], errors="coerce"
                         )
                         stayers = ~context_panel["team_changed"].fillna(True).astype(bool)
                         context_eligible = (
@@ -2282,9 +2286,36 @@ class ChatScenarioEngine:
                         )
                         context_panel = context_panel.loc[context_eligible].copy()
                         context_delta_values = pd.to_numeric(
-                            context_panel["team_context_delta"], errors="coerce"
+                            context_panel["team_context_change_before_outcome"], errors="coerce"
                         )
                         context_panel["treatment"] = (context_delta_values <= -0.10).astype(int)
+                        # Exposure is t-2 -> t-1; covariates are anchored at t-2
+                        # and the outcome ends in t, preserving treatment ordering.
+                        context_panel["baseline_bb_rating"] = pd.to_numeric(
+                            context_panel["context_baseline_bb_rating"], errors="coerce"
+                        )
+                        context_panel["outcome"] = pd.to_numeric(
+                            context_panel["context_outcome"], errors="coerce"
+                        )
+                        context_panel["minutes_pre"] = pd.to_numeric(
+                            context_panel["context_minutes_pre"], errors="coerce"
+                        )
+                        context_panel["usage_pre"] = pd.to_numeric(
+                            context_panel["context_usage_pre"], errors="coerce"
+                        )
+                        context_panel["age_pre"] = pd.to_numeric(
+                            context_panel["context_age_pre"], errors="coerce"
+                        )
+                        context_panel["team_strength_pre"] = pd.to_numeric(
+                            context_panel["context_team_strength_pre"], errors="coerce"
+                        )
+                        context_panel["role_pre"] = context_panel["context_role_pre"].fillna("unknown")
+                        context_panel["team_pre_id"] = context_panel["context_team_pre_id"]
+                        context_panel["team_post_id"] = context_panel["context_team_post_id"]
+                        context_panel["pretrend_placebo_delta_bb_rating"] = pd.to_numeric(
+                            context_panel["context_pretrend_placebo_delta_bb_rating"],
+                            errors="coerce",
+                        )
                         try:
                             team_context_decline_estimate = estimate_team_switch_att(
                                 context_panel,
