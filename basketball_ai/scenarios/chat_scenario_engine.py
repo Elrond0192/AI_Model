@@ -1552,9 +1552,33 @@ class ChatScenarioEngine:
                     else "team_identity_unavailable"
                 )
 
-            rows = rows[rows["_year"].notna() & (rows["_year"] <= year)]
-            if rows.empty:
-                return unavailable("no_pre_treatment_team_season")
+            # Preserve identity matches before applying temporal eligibility. A
+            # no-pre-treatment-season result can mean this ID exists only in
+            # later seasons, which differs from an outright identity mismatch.
+            identity_rows = rows.copy()
+            matched_source_seasons = sorted({
+                int(value) for value in identity_rows["_year"].dropna().tolist()
+            })
+            baseline_rows = identity_rows[
+                identity_rows["_year"].notna() & (identity_rows["_year"] <= year)
+            ].copy()
+            if baseline_rows.empty:
+                source_rows_after_baseline = int(
+                    (identity_rows["_year"].notna() & (identity_rows["_year"] > year)).sum()
+                )
+                return unavailable(
+                    "no_pre_treatment_team_season",
+                    baseline_year=int(year),
+                    source_team_id=team_id,
+                    source_team_global_id=normalized_global or None,
+                    identity_matched_source_rows=int(len(identity_rows)),
+                    matched_source_seasons=matched_source_seasons,
+                    matched_source_min_year=min(matched_source_seasons) if matched_source_seasons else None,
+                    matched_source_max_year=max(matched_source_seasons) if matched_source_seasons else None,
+                    source_rows_after_baseline=source_rows_after_baseline,
+                    source_rows_without_valid_year=int(identity_rows["_year"].isna().sum()),
+                )
+            rows = baseline_rows
 
             competition_key = normalize_competition(competition)
             preference = list(dict.fromkeys([competition_key, "TOT", "RS"]))

@@ -647,6 +647,10 @@ def test_teammate_exposure_uses_aggregate_team_context_without_future_leakage():
     engine = _engine()
     data = engine.data
     data["players"]["global_id"] = data["players"]["id"].map(lambda value: f"PLAYER-{int(value)}")
+    data["teams"]["global_id"] = data["teams"]["id"].map(lambda value: f"TEAM-{int(value)}")
+    data["team_season_stats"]["global_id"] = data["team_season_stats"]["team_id"].map(
+        lambda value: f"TEAM-{int(value)}"
+    )
     data["team_season_stats"]["competition"] = "TOT"
     original_team_stats = data["team_season_stats"].copy()
 
@@ -661,6 +665,15 @@ def test_teammate_exposure_uses_aggregate_team_context_without_future_leakage():
     no_prior_strength = engine._build_teammate_exposure_causal_panel(10, "RS", 2024, None)
     assert not no_prior_strength.empty
     assert no_prior_strength["team_strength_pre"].isna().all()
+    history_diagnostic = no_prior_strength.iloc[0]["_team_strength_diagnostic"]
+    assert history_diagnostic["reason"] == "no_pre_treatment_team_season"
+    assert history_diagnostic["baseline_year"] == 2023
+    assert history_diagnostic["identity_matched_source_rows"] > 0
+    assert history_diagnostic["source_rows_after_baseline"] == history_diagnostic[
+        "identity_matched_source_rows"
+    ]
+    assert history_diagnostic["matched_source_seasons"]
+    assert min(history_diagnostic["matched_source_seasons"]) > history_diagnostic["baseline_year"]
 
     # A team-stat value more than one season old is also too stale to impute.
     data["team_season_stats"] = original_team_stats[

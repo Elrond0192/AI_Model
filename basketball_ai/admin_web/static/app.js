@@ -601,8 +601,22 @@ async function renderModelReleases(){
         strengthReasons.slice(0,8).forEach(item=>{
           const label=reasonLabels[item.reason]||String(item.reason||'motivo sconosciuto');
           const method=String(item.match_method||'metodo ignoto');
-          lines.push('• '+label+' ['+method+']: '+Number(item.rows||0).toLocaleString('it-IT')+
-            ' ('+Number(item.percent_of_missing||0).toFixed(2)+'% dei mancanti)');
+          let detail='• '+label+' ['+method+']: '+Number(item.rows||0).toLocaleString('it-IT')+
+            ' ('+Number(item.percent_of_missing||0).toFixed(2)+'% dei mancanti)';
+          const identityMatches=Number(item.rows_with_identity_match||0);
+          const futureOnly=Number(item.rows_with_only_post_baseline_sources||0);
+          const invalidSeasons=Number(item.rows_with_unparseable_source_season||0);
+          if(identityMatches>0)detail+='; identità squadra trovata: '+identityMatches.toLocaleString('it-IT');
+          if(futureOnly>0)detail+='; fonti trovate solo dopo il baseline: '+futureOnly.toLocaleString('it-IT');
+          if(invalidSeasons>0)detail+='; fonti con stagione non valida: '+invalidSeasons.toLocaleString('it-IT');
+          const baselineMin=Number(item.baseline_year_min);
+          const baselineMax=Number(item.baseline_year_max);
+          const sourceMin=Number(item.earliest_matched_source_year);
+          const sourceMax=Number(item.latest_matched_source_year);
+          if(Number.isFinite(baselineMin)&&Number.isFinite(baselineMax)&&Number.isFinite(sourceMin)&&Number.isFinite(sourceMax)){
+            detail+='; baseline '+baselineMin+'–'+baselineMax+', stagioni sorgente abbinate '+sourceMin+'–'+sourceMax;
+          }
+          lines.push(detail);
         });
       }
       const best=s.best_supported_groups||[];

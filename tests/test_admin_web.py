@@ -639,6 +639,9 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert "missingness_by_field" in js
     assert "team_strength_missing_reasons" in js
     assert "Motivi delle righe senza forza squadra pre-trattamento" in js
+    assert "rows_with_identity_match" in js
+    assert "rows_with_only_post_baseline_sources" in js
+    assert "stagioni sorgente abbinate" in js
     assert "first_transition_season" in js
     assert "aggregando le transizioni per compagno/lega/competizione" in js
     assert "Valori mancanti/non validi per campo" in js
