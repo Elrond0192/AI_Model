@@ -2228,6 +2228,7 @@ class ChatScenarioEngine:
         }
         player_attribution_estimate = cohort_switch_estimate
         player_attribution_exposure = "team_switch"
+        player_context_change_before_outcome = None
         if causal_estimate_requested:
             causal_panel = pd.DataFrame()
             try:
@@ -2269,6 +2270,9 @@ class ChatScenarioEngine:
                 if focus_transition is not None and focus_changed_team is False:
                     context_delta = _finite(
                         focus_transition.get("team_context_change_before_outcome"), np.nan
+                    )
+                    player_context_change_before_outcome = (
+                        context_delta if math.isfinite(context_delta) else None
                     )
                     if not math.isfinite(context_delta):
                         team_context_decline_estimate["reason"] = "team_context_history_unavailable"
@@ -2338,7 +2342,7 @@ class ChatScenarioEngine:
                         team_context_decline_estimate["exposure_thresholds"] = {
                             "treated_context_score_change_at_most": -0.10,
                             "control_context_score_change_at_least": -0.05,
-                            "interpretation": "relative team-context index points, not BB-Rating points",
+                            "interpretation": "relative team-context index change from t-2 to t-1, not BB-Rating points",
                         }
                         player_attribution_estimate = team_context_decline_estimate
                         player_attribution_exposure = "team_context_decline"
@@ -2437,6 +2441,10 @@ class ChatScenarioEngine:
                 observed_change_decomposition["bb_rating_change_points"]
             ),
             "team_context_score_change": observed_change_decomposition["team_context_score_change"],
+            "team_context_change_before_outcome": (
+                round(player_context_change_before_outcome, 4)
+                if player_context_change_before_outcome is not None else None
+            ),
             "interpretation": (
                 "Non è ancora possibile separare in modo difendibile il contributo della squadra "
                 "dal cambiamento individuale con il supporto disponibile."
@@ -2536,6 +2544,8 @@ class ChatScenarioEngine:
                     "observed_bb_rating_change_points": focus_counterfactual.get(
                         "observed_bb_rating_change_points"
                     ),
+                    "counterfactual_baseline_season": focus_counterfactual.get("baseline_season"),
+                    "counterfactual_outcome_season": focus_counterfactual.get("transition_season"),
                     "predicted_change_without_exposure_points": focus_counterfactual.get(
                         "predicted_change_without_treatment_points",
                         focus_counterfactual.get("predicted_change_without_team_switch_points"),
