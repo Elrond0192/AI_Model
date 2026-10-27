@@ -1318,42 +1318,62 @@ class ChatScenarioEngine:
         for global_id, group in frame.groupby("_global_id", sort=False):
             group = group.sort_values("_year", kind="stable").reset_index(drop=True)
             candidate_pairs = []
-            # Use a clean pre-treatment window: the player's team must be
-            # stable from t-2 to t-1 before evaluating a switch/stay in t-1 to t.
-            # This excludes recent switchers from the control cohort and makes
-            # the pretrend placebo a genuinely pre-treatment change.
-            for idx in range(2, len(group)):
+            # Require four consecutive completed seasons t-3,t-2,t-1,t.
+            # The team must be stable through t-1. The t-3 -> t-2 BB-Rating
+            # delta is the pre-treatment adjustment covariate; the distinct
+            # t-2 -> t-1 delta is reserved for the placebo falsification test.
+            for idx in range(3, len(group)):
+                earlier = group.iloc[idx - 3]
                 pre_before = group.iloc[idx - 2]
                 before = group.iloc[idx - 1]
                 after = group.iloc[idx]
-                year_pre, year_before, year_after = (
-                    int(pre_before["_year"]), int(before["_year"]), int(after["_year"])
+                year_earlier, year_pre, year_before, year_after = (
+                    int(earlier["_year"]), int(pre_before["_year"]),
+                    int(before["_year"]), int(after["_year"])
                 )
-                if year_pre != year_before - 1 or year_after != year_before + 1:
+                if not (
+                    year_pre == year_earlier + 1
+                    and year_before == year_pre + 1
+                    and year_after == year_before + 1
+                ):
                     continue
+                team_earlier = _nullable_int(earlier.get("_team_int"))
                 team_pre = _nullable_int(pre_before.get("_team_int"))
                 team_before, team_after = _nullable_int(before.get("_team_int")), _nullable_int(after.get("_team_int"))
-                if team_pre is None or team_before is None or team_after is None:
+                if team_earlier is None or team_pre is None or team_before is None or team_after is None:
                     continue
-                if team_pre != team_before:
+                if not (team_earlier == team_pre == team_before):
                     continue
-                candidate_pairs.append((before, after, year_before, year_after, team_before, team_after))
+                candidate_pairs.append((
+                    before, after, year_before, year_after, team_before, team_after,
+                    year_earlier, year_pre, earlier, pre_before,
+                ))
             if not candidate_pairs:
                 continue
             # Only score the latest valid transition for each player. Calling
             # the canonical rating engine for every historical pair would repeat
             # expensive work while the estimator accepts one row per identity.
-            before, after, year_before, year_after, team_before, team_after = candidate_pairs[-1]
+            (
+                before, after, year_before, year_after, team_before, team_after,
+                year_earlier, year_pre, earlier, pre_before,
+            ) = candidate_pairs[-1]
             bb_before = self._bb_rating_for_season(str(global_id), source_league, year_before, competition)
             bb_after = self._bb_rating_for_season(str(global_id), source_league, year_after, competition)
             if bb_before is None or bb_after is None:
                 continue
-            prior_bb = self._bb_rating_for_season(
-                str(global_id), source_league, year_before - 1, competition
-            ) if year_before - 1 >= 1900 else None
+            prior_older_bb = self._bb_rating_for_season(
+                str(global_id), source_league, year_earlier, competition
+            )
+            prior_pre_bb = self._bb_rating_for_season(
+                str(global_id), source_league, year_pre, competition
+            )
             pretrend_delta = (
-                float(bb_before) - float(prior_bb)
-                if prior_bb is not None else np.nan
+                float(prior_pre_bb) - float(prior_older_bb)
+                if prior_pre_bb is not None and prior_older_bb is not None else np.nan
+            )
+            pretrend_placebo_delta = (
+                float(bb_before) - float(prior_pre_bb)
+                if prior_pre_bb is not None else np.nan
             )
             minutes = _finite(before.get("minutes_per_game"), np.nan)
             usage = _ratio(before.get("usg_pct"), np.nan)
@@ -1377,6 +1397,7 @@ class ChatScenarioEngine:
                 "outcome": float(bb_after),
                 "baseline_bb_rating": float(bb_before),
                 "pretrend_delta_bb_rating": pretrend_delta,
+                "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
                 "team_pre_id": team_before,
                 "team_post_id": team_after,
                 "minutes_pre": minutes,
