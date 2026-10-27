@@ -202,3 +202,16 @@ the diagnostics preserve the full post-weighting SMD map and name the covariate
 with the highest post-weighting SMD. Model Releases displays the dominant
 covariate and top weighted SMD values, and the CSV retains all three maps.
 This is diagnostic-only; the maximum absolute SMD limit remains 0.25.
+
+
+### Missing pre-treatment team-season history diagnostics
+
+When a canonical team identity matches rows in TeamCompetitionStats but none
+of those rows is eligible at or before the player's baseline season, the panel
+now preserves the baseline year, matched source-season range, count of identity
+matches, count of post-baseline rows and count of rows with an invalid season.
+Model Releases summarizes how often a missing-strength row has a matching team
+identity but only later team seasons. This distinguishes source-history coverage
+gaps from outright identity mismatches. The estimator still refuses to use
+future team statistics; after deployment, refresh the persisted teammate panel
+before interpreting the new fields.
