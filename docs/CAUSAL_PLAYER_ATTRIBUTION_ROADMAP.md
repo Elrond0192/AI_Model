@@ -133,6 +133,31 @@ A capability can be operationally available while a specific player's result is 
 - The estimator suppresses the estimate when treated/control counts, propensity overlap or weighted covariate balance fail. It returns diagnostics and an interval only when the gates pass. The estimate is explicitly cohort-level and conditional on observational assumptions.
 - This is an initial guarded estimator, not proof of causality and not a player-specific estimate. Its uncertainty calculation, calibration comparability, residual confounding and out-of-time/placebo performance still require validation against production data.
 
+### Primary team-switch estimator: change score and pretrend falsification
+
+The primary cohort estimate is an ATT on the change in canonical BB-Rating
+between the pre-treatment season and the next completed season. It uses a
+doubly robust ATT score on propensity-weighted controls and a control outcome
+model; the control residual correction is scaled by the treated count. Missing
+pre-treatment team strength is median-imputed within the evaluated context only
+with an explicit missingness indicator; an entirely absent strength history
+still blocks the estimate.
+
+The team-switch panel now includes the prior BB-Rating change (from t-2 to t-1)
+and source/destination team IDs. The strict Chat V3 path includes the prior
+change in the nuisance models and withholds the cohort estimate unless:
+- treated/control common-support and weighted-covariate gates pass;
+- at least 20 treated and 20 controls have an observed pretrend;
+- the weighted pretrend SMD is at most 0.10;
+- the weighted placebo ATT's 95% interval is fully inside +/-2 BB-Rating points;
+- at least ten team clusters are available for the uncertainty calculation.
+
+A passed pretrend placebo is a necessary falsification check, not proof of
+parallel trends or causality. causal_team_effect remains partial until
+rolling-origin evaluation, alternative specifications, leave-one-team/season-
+out checks, and sensitivity to unobserved confounding pass on production data.
+
+
 ## Remaining validation sequence
 
 1. On the deployment database, apply/verify the incremental `SimulationCausalPanel`
