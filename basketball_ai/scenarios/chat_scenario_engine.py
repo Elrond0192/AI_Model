@@ -2249,6 +2249,13 @@ class ChatScenarioEngine:
                     "identification": "unavailable",
                     "reason": "causal_panel_build_failed:" + str(exc)[:180],
                 }
+            # The default exposure is the switch ATT; a stayer below may
+            # replace it with the separately defined same-team context estimand.
+            # Assign after the estimate has been computed (not from the initial
+            # placeholder dict created before the try block).
+            player_attribution_estimate = cohort_switch_estimate
+            player_attribution_exposure = "team_switch"
+
             # If the selected player stayed with the same club, estimate a
             # separate exposure: a material deterioration in the team's relative
             # context score. This does not mix team movers with same-team declines.
