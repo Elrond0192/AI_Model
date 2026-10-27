@@ -63,6 +63,7 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
         + rng.normal(0, 1.0, len(panel))
     )
     panel["pretrend_delta_bb_rating"] = 0.0
+    panel["pretrend_placebo_delta_bb_rating"] = 0.0
     panel["team_pre_id"] = np.arange(len(panel)) % 31
     panel["team_post_id"] = np.arange(len(panel)) % 37
 
@@ -92,7 +93,8 @@ def test_team_switch_att_withholds_estimate_when_pretrend_placebo_is_not_equival
     panel["outcome"] = panel["baseline_bb_rating"] + (
         2.0 * panel["treatment"] + rng.normal(0, 1.0, len(panel))
     )
-    panel["pretrend_delta_bb_rating"] = (
+    panel["pretrend_delta_bb_rating"] = rng.normal(0, 0.2, len(panel))
+    panel["pretrend_placebo_delta_bb_rating"] = (
         panel["treatment"].astype(float) * 5.0 + rng.normal(0, 0.2, len(panel))
     )
     panel["team_pre_id"] = np.arange(len(panel)) % 31
