@@ -724,7 +724,7 @@ def test_team_switch_panel_uses_canonical_team_identity_when_local_ids_drift():
     focal = panel[panel["global_id"] == "PLAYER-1"]
     assert not focal.empty
     row = focal.iloc[0]
-    assert row["team_changed"] is False
+    assert not bool(row["team_changed"])
     assert row["team_pre_id"] == row["team_post_id"] == "global:team-red"
     assert pd.notna(row["team_context_pre"])
     assert pd.notna(row["team_context_post"])
@@ -761,7 +761,7 @@ def test_causal_team_effect_joins_descriptive_history_by_canonical_team_identity
     assert payload["current_context"]["team_context_score"] is not None
     assert payload["observed_change_decomposition"]["team_changed"] is False
     assert payload["causal_temporal_scope"]["requested_season"] == 2026
-    assert payload["causal_temporal_scope"]["latest_completed_causal_season"] == 2025
+    assert payload["causal_temporal_scope"]["causal_outcome_season_cutoff"] == 2025
     assert payload["causal_temporal_scope"]["requested_season_excluded_from_causal_estimation"] is True
     assert any("La stagione 2026 è in corso" in item for item in result["limitations"])
 
