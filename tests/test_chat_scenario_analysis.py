@@ -644,12 +644,15 @@ def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     assert not panel.empty
     assert {
         "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
-        "team_pre_id", "team_post_id",
+        "team_pre_id", "team_post_id", "team_context_pre",
+        "team_context_post", "team_context_delta", "team_changed",
     }.issubset(panel.columns)
     assert panel["team_pre_id"].notna().all()
     assert panel["team_post_id"].notna().all()
     assert panel["pretrend_delta_bb_rating"].notna().any()
     assert panel["pretrend_placebo_delta_bb_rating"].notna().any()
+    assert panel["team_context_pre"].notna().any()
+    assert panel["team_context_post"].notna().any()
 
 
 def test_teammate_exposure_resolves_team_strength_by_global_identity():
