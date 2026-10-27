@@ -1318,14 +1318,24 @@ class ChatScenarioEngine:
         for global_id, group in frame.groupby("_global_id", sort=False):
             group = group.sort_values("_year", kind="stable").reset_index(drop=True)
             candidate_pairs = []
-            for idx in range(1, len(group)):
+            # Use a clean pre-treatment window: the player's team must be
+            # stable from t-2 to t-1 before evaluating a switch/stay in t-1 to t.
+            # This excludes recent switchers from the control cohort and makes
+            # the pretrend placebo a genuinely pre-treatment change.
+            for idx in range(2, len(group)):
+                pre_before = group.iloc[idx - 2]
                 before = group.iloc[idx - 1]
                 after = group.iloc[idx]
-                year_before, year_after = int(before["_year"]), int(after["_year"])
-                if year_after != year_before + 1:
+                year_pre, year_before, year_after = (
+                    int(pre_before["_year"]), int(before["_year"]), int(after["_year"])
+                )
+                if year_pre != year_before - 1 or year_after != year_before + 1:
                     continue
+                team_pre = _nullable_int(pre_before.get("_team_int"))
                 team_before, team_after = _nullable_int(before.get("_team_int")), _nullable_int(after.get("_team_int"))
-                if team_before is None or team_after is None:
+                if team_pre is None or team_before is None or team_after is None:
+                    continue
+                if team_pre != team_before:
                     continue
                 candidate_pairs.append((before, after, year_before, year_after, team_before, team_after))
             if not candidate_pairs:
