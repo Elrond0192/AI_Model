@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import BigInteger, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.preprocessing import StandardScaler
@@ -64,13 +64,122 @@ def _weighted_smd(x_t: np.ndarray, x_c: np.ndarray, w_t: np.ndarray, w_c: np.nda
     return delta / pooled if pooled > 1e-9 else (0.0 if delta < 1e-9 else 999.0)
 
 
-def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
-    """Estimate a cohort-level team-switch ATT using propensity and outcome
-    nuisance models on a single transition per canonical player. Strict support gates
-    prevent a numeric estimate when overlap or balance is inadequate.
+def _att_influence_standard_error(
+    outcome: np.ndarray,
+    outcome_model: np.ndarray,
+    treatment: np.ndarray,
+    propensity: np.ndarray,
+    effect: float,
+    clusters: Any = None,
+) -> tuple[float, str, int]:
+    """Influence-function SE for an ATT, clustered when enough assignment groups exist."""
+    n = int(len(outcome))
+    t = np.asarray(treatment, dtype=int)
+    treated_count = int(t.sum())
+    if n < 2 or treated_count < 1 or treated_count >= n:
+        return math.inf, "unavailable", 0
+    residual = np.asarray(outcome, dtype=float) - np.asarray(outcome_model, dtype=float)
+    p = np.clip(np.asarray(propensity, dtype=float), 0.001, 0.999)
+    odds = np.zeros(n, dtype=float)
+    controls = t == 0
+    odds[controls] = p[controls] / (1.0 - p[controls])
+    treated_share = treated_count / n
+    influence = (
+        t * (residual - float(effect))
+        - (1 - t) * odds * residual
+    ) / treated_share
+
+    # A team-switch assignment links both the departure and destination
+    # clubs. Use a two-way cluster sandwich for the primary ATT when both IDs
+    # are available; same-team context treatments naturally collapse to one-way
+    # clustering because pre/post team IDs are identical.
+    if isinstance(clusters, pd.DataFrame) and clusters.shape[1] >= 2 and len(clusters) == n:
+        cluster_frame = clusters.iloc[:, :2].copy().reset_index(drop=True)
+        cluster_frame.columns = ["team_pre", "team_post"]
+        cluster_frame["influence"] = influence
+        if cluster_frame[["team_pre", "team_post"]].notna().all(axis=None):
+            cluster_frame["team_pre"] = cluster_frame["team_pre"].astype(str)
+            cluster_frame["team_post"] = cluster_frame["team_post"].astype(str)
+
+            def cluster_variance(keys: list[str]) -> tuple[float, int]:
+                grouped = cluster_frame.groupby(keys, sort=False, dropna=False)["influence"].sum()
+                count = int(len(grouped))
+                correction = count / (count - 1) if count > 1 else 1.0
+                variance = (
+                    correction
+                    * float(np.square(grouped.to_numpy(dtype=float)).sum())
+                    / (n * n)
+                )
+                return variance, count
+
+            var_pre, n_pre = cluster_variance(["team_pre"])
+            var_post, n_post = cluster_variance(["team_post"])
+            var_intersection, n_intersection = cluster_variance(["team_pre", "team_post"])
+            cluster_count = min(n_pre, n_post)
+            if cluster_count >= 10:
+                variance = max(var_pre + var_post - var_intersection, 0.0)
+                return (
+                    math.sqrt(variance),
+                    "two_way_team_cluster_robust_influence_function",
+                    cluster_count,
+                )
+            return (
+                math.sqrt(max(float(np.var(influence, ddof=1)) / n, 0.0)),
+                "influence_function_iid_fallback_fewer_than_10_clusters",
+                cluster_count,
+            )
+
+    cluster_values = pd.Series(clusters).reset_index(drop=True) if clusters is not None and not isinstance(
+        clusters, pd.DataFrame
+    ) else None
+    if cluster_values is not None and len(cluster_values) == n and cluster_values.notna().all():
+        grouped = pd.DataFrame({
+            "cluster": cluster_values.astype(str),
+            "influence": influence,
+        }).groupby("cluster", sort=False)["influence"].sum()
+        cluster_count = int(len(grouped))
+        if cluster_count >= 10:
+            variance = (
+                cluster_count / (cluster_count - 1)
+                * float(np.square(grouped.to_numpy(dtype=float)).sum())
+                / (n * n)
+            )
+            return math.sqrt(max(variance, 0.0)), "team_cluster_robust_influence_function", cluster_count
+        return (
+            math.sqrt(max(float(np.var(influence, ddof=1)) / n, 0.0)),
+            "influence_function_iid_fallback_fewer_than_10_clusters",
+            cluster_count,
+        )
+    return (
+        math.sqrt(max(float(np.var(influence, ddof=1)) / n, 0.0)),
+        "influence_function_iid_fallback_no_cluster_ids",
+        0,
+    )
+
+
+def estimate_team_switch_att(
+    panel: pd.DataFrame,
+    *,
+    require_pretrend_validation: bool = False,
+    focus_global_id: str | None = None,
+    treatment_label: str = "team_switch",
+) -> dict[str, Any]:
+    """Estimate a doubly robust ATT on next-season BB-Rating change.
+
+    In strict mode, a pre-treatment BB-Rating trend placebo must have support,
+    be balanced after weighting and have a 95% CI fully inside +/-2 BB-Rating
+    points. Team-clustered uncertainty is required for a strict result.
     """
+    if treatment_label not in {"team_switch", "team_context_decline"}:
+        return _unavailable("unsupported_team_attribution_treatment")
     if not isinstance(panel, pd.DataFrame) or panel.empty:
-        return _unavailable("causal_panel_empty")
+        result = _unavailable("causal_panel_empty")
+        result["estimand"] = (
+            "average_treatment_effect_on_treated_team_context_decliners"
+            if treatment_label == "team_context_decline"
+            else "average_treatment_effect_on_treated_team_switchers"
+        )
+        return result
     missing = sorted(_REQUIRED - set(panel.columns))
     if missing:
         return _unavailable("causal_panel_missing_columns:" + ",".join(missing), rows=len(panel))
@@ -78,14 +187,82 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
     frame = panel.copy()
     frame["treatment"] = pd.to_numeric(frame["treatment"], errors="coerce")
     frame["outcome"] = pd.to_numeric(frame["outcome"], errors="coerce")
-    numeric_covariates = ["baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre", "team_strength_pre", "transition_season"]
-    for col in numeric_covariates:
+    for col in (
+        "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
+        "team_strength_pre", "transition_season",
+    ):
         frame[col] = pd.to_numeric(frame[col], errors="coerce")
     frame["role_pre"] = frame["role_pre"].fillna("unknown").astype(str).str.strip().replace("", "unknown")
-    frame = frame.replace([np.inf, -np.inf], np.nan).dropna(
-        subset=["global_id", "treatment", "outcome", *numeric_covariates]
-    )
+    frame = frame.replace([np.inf, -np.inf], np.nan).dropna(subset=[
+        "global_id", "treatment", "outcome", "baseline_bb_rating",
+        "minutes_pre", "usage_pre", "age_pre", "transition_season",
+    ])
     frame = frame[frame["treatment"].isin([0, 1])].drop_duplicates("global_id", keep="last")
+    if frame.empty:
+        return _unavailable("causal_panel_has_no_complete_outcomes")
+
+    # Keep rows without a historical team-strength value, while making that
+    # missingness explicit in the model. This does not fabricate an observed
+    # team metric; the missingness indicator represents absent source history.
+    team_strength_missing = frame["team_strength_pre"].isna()
+    team_strength_median = frame["team_strength_pre"].median(skipna=True)
+    if pd.isna(team_strength_median) or not math.isfinite(float(team_strength_median)):
+        return _unavailable(
+            "team_strength_history_unavailable",
+            rows=len(frame),
+            treated=int(frame["treatment"].sum()),
+            control=int((1 - frame["treatment"]).sum()),
+        )
+    source_team_strength_missing_rows = int(team_strength_missing.sum())
+    frame["team_strength_pre_missing"] = team_strength_missing.astype(float)
+    frame["team_strength_pre"] = frame["team_strength_pre"].fillna(float(team_strength_median))
+
+    if require_pretrend_validation:
+        if "pretrend_placebo_delta_bb_rating" not in frame.columns:
+            return _unavailable("pretrend_history_unavailable", rows=len(frame))
+        frame["pretrend_placebo_delta_bb_rating"] = pd.to_numeric(
+            frame["pretrend_placebo_delta_bb_rating"], errors="coerce"
+        ).replace([np.inf, -np.inf], np.nan)
+        if not frame["pretrend_placebo_delta_bb_rating"].notna().any():
+            return _unavailable("pretrend_history_unavailable", rows=len(frame))
+        if not {"team_pre_id", "team_post_id"}.issubset(frame.columns):
+            return _unavailable("team_cluster_ids_unavailable_for_strict_causal_estimate", rows=len(frame))
+        if frame["team_pre_id"].isna().any() or frame["team_post_id"].isna().any():
+            return _unavailable("team_cluster_ids_incomplete_for_strict_causal_estimate", rows=len(frame))
+        if frame["team_pre_id"].nunique() < 10 or frame["team_post_id"].nunique() < 10:
+            return _unavailable("team_cluster_support_insufficient", rows=len(frame))
+
+        base_numeric_covariates = [
+            "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
+            "team_strength_pre", "team_strength_pre_missing", "transition_season",
+        ]
+        if treatment_label == "team_switch":
+            if "pretrend_delta_bb_rating" not in frame.columns:
+                return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
+            frame["pretrend_delta_bb_rating"] = pd.to_numeric(
+                frame["pretrend_delta_bb_rating"], errors="coerce"
+            ).replace([np.inf, -np.inf], np.nan)
+            frame["pretrend_covariate_missing"] = frame["pretrend_delta_bb_rating"].isna().astype(float)
+            pretrend_covariate_median = frame["pretrend_delta_bb_rating"].median(skipna=True)
+            if pd.isna(pretrend_covariate_median):
+                return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
+            frame["pretrend_delta_bb_rating"] = frame["pretrend_delta_bb_rating"].fillna(
+                float(pretrend_covariate_median)
+            )
+            numeric_covariates = base_numeric_covariates + [
+                "pretrend_delta_bb_rating", "pretrend_covariate_missing",
+            ]
+        else:
+            # For same-team context decline, the placebo is BB-Rating change
+            # before the context treatment. Do not include that same delta in
+            # the propensity covariates, otherwise the falsification is tautological.
+            numeric_covariates = base_numeric_covariates
+    else:
+        numeric_covariates = [
+            "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
+            "team_strength_pre", "team_strength_pre_missing", "transition_season",
+        ]
+
     role_dummies = pd.get_dummies(frame["role_pre"], prefix="role", drop_first=True, dtype=float)
     covariate_frame = pd.concat(
         [frame[numeric_covariates].reset_index(drop=True), role_dummies.reset_index(drop=True)],
@@ -100,32 +277,29 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
         return _unavailable("insufficient_treated_control_support", rows=n, treated=nt, control=nc)
 
     x = covariate_frame.to_numpy(dtype=float)
-    y = frame["outcome"].to_numpy(dtype=float)
+    # The target is the change from the pre-treatment season to the next
+    # completed season. Controls represent the counterfactual change without a
+    # team switch, rather than a difference in raw rating levels.
+    y = frame["outcome"].to_numpy(dtype=float) - frame["baseline_bb_rating"].to_numpy(dtype=float)
     x_original = x.copy()
     t_original = t.copy()
     scaler = StandardScaler()
     x_scaled = scaler.fit_transform(x)
     try:
         propensity_model = LogisticRegression(max_iter=2000, C=0.5, solver="lbfgs")
-        propensity_model.fit(x_scaled, t)
-        propensity = propensity_model.predict_proba(x_scaled)[:, 1]
-        # Do not clip propensity and pretend that a lack of overlap is solved.
+        propensity = propensity_model.fit(x_scaled, t).predict_proba(x_scaled)[:, 1]
         overlap_lower = 0.05
         overlap_upper = 0.95
         required_treated_overlap_share = 0.80
         required_per_arm = 20
         required_control_effective_sample_size = 20.0
         in_overlap = (propensity >= overlap_lower) & (propensity <= overlap_upper)
-        # Keep overall overlap as a diagnostic, not as an ATT gate: a cohort
-        # may have many non-comparable controls to trim without losing its target.
         overlap_share = float(in_overlap.mean())
         treated_overlap_count = int((in_overlap & (t == 1)).sum())
         control_overlap_count = int((in_overlap & (t == 0)).sum())
         treated_overlap_share = float(treated_overlap_count / nt) if nt else 0.0
         control_propensity_in_overlap = propensity[(t == 0) & in_overlap]
-        control_weights_in_overlap = (
-            control_propensity_in_overlap / (1.0 - control_propensity_in_overlap)
-        )
+        control_weights_in_overlap = control_propensity_in_overlap / (1.0 - control_propensity_in_overlap)
         control_weight_sum = float(control_weights_in_overlap.sum())
         control_weight_square_sum = float(np.square(control_weights_in_overlap).sum())
         control_effective_sample_size = (
@@ -204,8 +378,6 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
             return _unavailable("insufficient_overlap_after_trim", rows=len(frame), treated=nt, control=nc)
 
         p = np.clip(propensity, overlap_lower, overlap_upper)
-        # ATT weights are p/(1-p) on controls. Effective sample size guards
-        # against a nominally large control arm dominated by a few observations.
         control_weights_raw = p[t == 0] / (1.0 - p[t == 0])
         control_weight_square_sum = float(np.square(control_weights_raw).sum())
         control_effective_sample_size = (
@@ -214,9 +386,7 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
         )
         if control_effective_sample_size < required_control_effective_sample_size:
             diagnostic_payload = {
-                "rows": len(frame),
-                "treated": nt,
-                "control": nc,
+                "rows": len(frame), "treated": nt, "control": nc,
                 "propensity_overlap_share": round(overlap_share, 5),
                 "treated_overlap_share": round(treated_overlap_share, 5),
                 "control_effective_sample_size": round(control_effective_sample_size, 3),
@@ -225,20 +395,50 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
             return _unavailable(
                 "control_effective_sample_size_below_20", rows=len(frame), treated=nt, control=nc
             ) | {"diagnostics": diagnostic_payload}
-        control_weights = control_weights_raw / max(float(control_weights_raw.mean()), 1e-12)
+
+        # ATT odds are normalized to the treated count, and the augmentation
+        # correction is divided by n_t. This is the finite-sample ATT score.
+        control_weights = control_weights_raw * (nt / max(float(control_weights_raw.sum()), 1e-12))
         m0 = LinearRegression().fit(x_scaled[t == 0], y[t == 0])
         mu0 = m0.predict(x_scaled)
-        control_residual = float(np.mean(control_weights * (y[t == 0] - mu0[t == 0])))
-        effect = float(np.mean(y[t == 1] - mu0[t == 1]) - control_residual)
-        # Influence-function interval; production claims remain conditional on
-        # the stated no-unmeasured-confounding and positivity assumptions.
+        # Approximate individual counterfactual prediction intervals from the
+        # control outcome model. They include residual outcome variance and the
+        # leverage of the requested player's pre-treatment covariates.
+        control_x = x_scaled[t == 0]
+        control_y = y[t == 0]
+        control_mu = mu0[t == 0]
+        control_design = np.column_stack([np.ones(len(control_x)), control_x])
+        control_rank = int(np.linalg.matrix_rank(control_design))
+        residual_df = max(int(len(control_y) - control_rank), 1)
+        residual_variance = float(np.square(control_y - control_mu).sum()) / residual_df
+        try:
+            control_design_inverse = np.linalg.pinv(control_design.T @ control_design)
+        except np.linalg.LinAlgError:
+            control_design_inverse = None
         treated_residual = y[t == 1] - mu0[t == 1]
-        weighted_control_residual = control_weights * (y[t == 0] - mu0[t == 0])
-        se = math.sqrt(
-            (float(np.var(treated_residual, ddof=1)) / max(nt, 1) if nt > 1 else 0.0)
-            + (float(np.var(weighted_control_residual, ddof=1)) / max(nc, 1) if nc > 1 else 0.0)
+        control_residual = y[t == 0] - mu0[t == 0]
+        effect = float(
+            np.mean(treated_residual)
+            - np.sum(control_weights_raw * control_residual) / max(nt, 1)
+        )
+        team_clusters = (
+            frame[["team_pre_id", "team_post_id"]]
+            if {"team_pre_id", "team_post_id"}.issubset(frame.columns)
+            else None
+        )
+        se, uncertainty_method, team_cluster_count = _att_influence_standard_error(
+            y, mu0, t, propensity, effect, clusters=team_clusters
         )
         ci = [round(effect - 1.96 * se, 3), round(effect + 1.96 * se, 3)]
+        if require_pretrend_validation and team_cluster_count < 10:
+            return _unavailable(
+                "team_cluster_support_insufficient_after_overlap",
+                rows=len(frame), treated=nt, control=nc,
+            ) | {"diagnostics": {
+                **base_overlap_diagnostics,
+                "team_cluster_count_after_overlap": team_cluster_count,
+                "missing_team_strength_rows_before_imputation": source_team_strength_missing_rows,
+            }}
 
         balance_before = {}
         balance_common_support = {}
@@ -272,25 +472,228 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
                     "treated_overlap_share": round(treated_overlap_share, 3),
                     "control_effective_sample_size": round(control_effective_sample_size, 3),
                     "propensity_overlap": propensity_overlap_diagnostics,
+                    "missing_team_strength_rows_before_imputation": source_team_strength_missing_rows,
                     **balance_diagnostics,
                 }
             }
 
+        pretrend_payload = None
+        if require_pretrend_validation:
+            # Use a distinct pre-treatment placebo outcome (t-2 to t-1).
+            # The propensity model uses the earlier t-3 to t-2 trend, avoiding
+            # a tautological test of a variable that was just balanced by design.
+            pre_valid = frame["pretrend_placebo_delta_bb_rating"].notna().to_numpy()
+            pre_t = t[pre_valid]
+            pre_y = frame.loc[pre_valid, "pretrend_placebo_delta_bb_rating"].to_numpy(dtype=float)
+            pre_p = propensity[pre_valid]
+            pre_nt = int(pre_t.sum())
+            pre_nc = int(len(pre_t) - pre_nt)
+            if pre_nt < 20 or pre_nc < 20:
+                return _unavailable(
+                    "pretrend_placebo_support_insufficient",
+                    rows=int(len(pre_t)), treated=pre_nt, control=pre_nc,
+                ) | {"diagnostics": {
+                    **base_overlap_diagnostics,
+                    **balance_diagnostics,
+                    "pretrend_placebo": {
+                        "status": "insufficient_support",
+                        "observed_rows": int(len(pre_t)),
+                        "treated": pre_nt,
+                        "control": pre_nc,
+                    },
+                }}
+            pre_odds_control = pre_p[pre_t == 0] / (1.0 - pre_p[pre_t == 0])
+            pre_effect = float(
+                np.mean(pre_y[pre_t == 1])
+                - np.sum(pre_odds_control * pre_y[pre_t == 0]) / max(pre_nt, 1)
+            )
+            pre_control_ess = (
+                float(pre_odds_control.sum()) ** 2 / float(np.square(pre_odds_control).sum())
+                if float(np.square(pre_odds_control).sum()) > 1e-12 else 0.0
+            )
+            pre_weights = pre_odds_control * (pre_nt / max(float(pre_odds_control.sum()), 1e-12))
+            pretrend_smd = _weighted_smd(
+                pre_y[pre_t == 1], pre_y[pre_t == 0],
+                np.ones(pre_nt, dtype=float), pre_weights,
+            )
+            pre_clusters = frame.loc[pre_valid, "team_pre_id"]
+            pre_se, pre_uncertainty_method, pre_cluster_count = _att_influence_standard_error(
+                pre_y, np.zeros_like(pre_y), pre_t, pre_p, pre_effect, clusters=pre_clusters
+            )
+            pre_ci = [round(pre_effect - 1.96 * pre_se, 3), round(pre_effect + 1.96 * pre_se, 3)]
+            pretrend_payload = {
+                "status": "passed",
+                "placebo_att_bb_rating_points": round(pre_effect, 3),
+                "placebo_ci_95": pre_ci,
+                "equivalence_margin_bb_rating_points": 2.0,
+                "pretrend_smd_after_weighting": round(pretrend_smd, 3),
+                "required_max_pretrend_smd": 0.10,
+                "observed_rows": int(len(pre_t)),
+                "treated": pre_nt,
+                "control": pre_nc,
+                "control_effective_sample_size": round(pre_control_ess, 3),
+                "cluster_count": pre_cluster_count,
+                "uncertainty_method": pre_uncertainty_method,
+            }
+            if pre_cluster_count < 10:
+                pretrend_payload["status"] = "failed"
+                pretrend_payload["reason"] = "pretrend_team_cluster_support_below_10"
+            elif pre_control_ess < 20:
+                pretrend_payload["status"] = "failed"
+                pretrend_payload["reason"] = "pretrend_control_effective_sample_size_below_20"
+            elif pretrend_smd > 0.10:
+                pretrend_payload["status"] = "failed"
+                pretrend_payload["reason"] = "pretrend_weighted_balance_above_0.10"
+            elif pre_ci[0] < -2.0 or pre_ci[1] > 2.0:
+                pretrend_payload["status"] = "inconclusive"
+                pretrend_payload["reason"] = "pretrend_placebo_ci_not_within_equivalence_margin"
+            if pretrend_payload["status"] != "passed":
+                return _unavailable(
+                    "pretrend_placebo_" + str(pretrend_payload["status"]),
+                    rows=len(frame), treated=nt, control=nc,
+                ) | {
+                    "diagnostics": {
+                        **base_overlap_diagnostics,
+                        **balance_diagnostics,
+                        "missing_team_strength_rows_before_imputation": source_team_strength_missing_rows,
+                        "pretrend_placebo": pretrend_payload,
+                    }
+                }
+
+        focus_case = None
+        if focus_global_id:
+            focus_mask = frame["global_id"].astype(str).str.strip().str.casefold().eq(
+                str(focus_global_id).strip().casefold()
+            )
+            focus_indices = np.flatnonzero(focus_mask.to_numpy())
+            if not len(focus_indices):
+                focus_case = {
+                    "status": "unavailable",
+                    "reason": "player_not_in_supported_switch_cohort",
+                    "global_id": str(focus_global_id),
+                }
+            else:
+                focus_idx = int(focus_indices[-1])
+                if int(t[focus_idx]) != 1:
+                    focus_case = {
+                        "status": "not_applicable",
+                        "reason": "player_is_not_a_team_switcher_in_selected_transition",
+                        "global_id": str(focus_global_id),
+                    }
+                elif require_pretrend_validation and pd.isna(
+                    frame.iloc[focus_idx].get("pretrend_placebo_delta_bb_rating")
+                ):
+                    focus_case = {
+                        "status": "unavailable",
+                        "reason": "player_pretrend_placebo_history_missing",
+                        "global_id": str(focus_global_id),
+                    }
+                else:
+                    observed_delta = float(y[focus_idx])
+                    counterfactual_delta = float(mu0[focus_idx])
+                    prediction_se = None
+                    if control_design_inverse is not None and math.isfinite(residual_variance):
+                        focus_design = np.concatenate([[1.0], x_scaled[focus_idx]])
+                        leverage = float(focus_design @ control_design_inverse @ focus_design)
+                        if math.isfinite(leverage) and leverage >= -1e-9:
+                            prediction_se = math.sqrt(
+                                max(residual_variance * (1.0 + max(leverage, 0.0)), 0.0)
+                            )
+                    no_switch_prediction_interval = (
+                        [
+                            round(counterfactual_delta - 1.96 * prediction_se, 3),
+                            round(counterfactual_delta + 1.96 * prediction_se, 3),
+                        ]
+                        if prediction_se is not None else None
+                    )
+                    excess_change_interval = (
+                        [
+                            round(observed_delta - no_switch_prediction_interval[1], 3),
+                            round(observed_delta - no_switch_prediction_interval[0], 3),
+                        ]
+                        if no_switch_prediction_interval is not None else None
+                    )
+                    focus_case = {
+                        "status": "modelled_counterfactual",
+                        "global_id": str(focus_global_id),
+                        "transition_season": int(frame.iloc[focus_idx]["transition_season"]),
+                        "baseline_season": int(
+                            frame.iloc[focus_idx].get(
+                                "context_baseline_season",
+                                int(frame.iloc[focus_idx]["transition_season"]) - 1,
+                            )
+                        ),
+                        "observed_bb_rating_change_points": round(observed_delta, 3),
+                        "counterfactual_label": (
+                            "without_team_switch"
+                            if treatment_label == "team_switch"
+                            else "without_material_team_context_decline"
+                        ),
+                        "predicted_change_without_treatment_points": round(counterfactual_delta, 3),
+                        "predicted_change_without_treatment_interval_95": no_switch_prediction_interval,
+                        "observed_minus_counterfactual_points": round(
+                            observed_delta - counterfactual_delta, 3
+                        ),
+                        "observed_minus_counterfactual_interval_95": excess_change_interval,
+                        "predicted_change_without_team_switch_points": round(counterfactual_delta, 3),
+                        "predicted_change_without_team_switch_interval_95": no_switch_prediction_interval,
+                        "observed_minus_no_switch_counterfactual_points": round(
+                            observed_delta - counterfactual_delta, 3
+                        ),
+                        "observed_minus_no_switch_counterfactual_interval_95": excess_change_interval,
+                        "interpretation": (
+                            "Individual-level modelled contrast, not an observed personal causal effect; "
+                            "interpret only with the cohort gates and stated assumptions."
+                        ),
+                    }
+
         return {
             "available": True,
-            "estimand": "average_treatment_effect_on_treated_team_switchers",
-            "target_population": "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]",
-            "treatment": "team_switch_between_consecutive_completed_seasons",
-            "outcome": "next_observed_season_canonical_bb_rating_1_100",
+            "estimand": (
+                "average_treatment_effect_on_treated_team_context_decliners"
+                if treatment_label == "team_context_decline"
+                else "average_treatment_effect_on_treated_team_switchers"
+            ),
+            "target_population": (
+                "stayers_with_material_team_context_decline_retained_within_common_support_[0.05,0.95]"
+                if treatment_label == "team_context_decline"
+                else "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]"
+            ),
+            "treatment": (
+                "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10"
+                if treatment_label == "team_context_decline"
+                else "team_switch_between_consecutive_completed_seasons"
+            ),
+            "outcome": (
+                "cumulative_canonical_bb_rating_change_from_t_minus_2_to_t"
+                if treatment_label == "team_context_decline"
+                else "change_in_next_observed_season_canonical_bb_rating_points"
+            ),
+            "outcome_window": (
+                "t_minus_2_to_t_inclusive_of_the_team_context_decline_period"
+                if treatment_label == "team_context_decline"
+                else "t_minus_1_to_t"
+            ),
+            "estimator": "doubly_robust_ATT_on_BB_Rating_change",
             "effect_bb_rating_points": round(effect, 3),
             "confidence_interval_95": ci,
             "identification": "observational_assumptions_required",
+            "causal_readiness": (
+                "partial_pending_out_of_time_and_sensitivity_validation"
+                if require_pretrend_validation
+                else "observational_estimate_not_causally_validated"
+            ),
+            "uncertainty_method": uncertainty_method,
+            "team_cluster_count": team_cluster_count,
+            "pretrend_placebo": pretrend_payload,
+            "focus_player_counterfactual": focus_case,
             "diagnostics": {
                 "rows": len(frame), "treated": nt, "control": nc,
                 "propensity_overlap_share": round(overlap_share, 3),
                 "treated_overlap_share": round(treated_overlap_share, 3),
                 "control_effective_sample_size": round(control_effective_sample_size, 3),
                 "propensity_overlap": propensity_overlap_diagnostics,
+                "missing_team_strength_rows_before_imputation": source_team_strength_missing_rows,
                 **balance_diagnostics,
             },
             "assumptions": [
@@ -300,7 +703,7 @@ def estimate_team_switch_att(panel: pd.DataFrame) -> dict[str, Any]:
                 "BB-Rating calibration is comparable across the included seasons.",
             ],
             "limitations": [
-                "Cohort-level ATT only for observed switchers retained within propensity-score common support; not all switchers or an individual player's causal effect.",
+                "Cohort-level ATT on BB-Rating change for observed switchers retained within common support; not all switchers or an individual player's causal effect.",
                 "Observational estimate; it is not proof of causality and remains conditional on untestable assumptions.",
                 "The estimate must not be used if calibration releases or league/competition contexts are not comparable.",
             ],
@@ -347,7 +750,7 @@ def estimate_teammate_exposure_att(
     result["estimand"] = "observational_teammate_exposure_ATT"
     result["treatment"] = "newly_observed_shared_team_relationship_between_completed_seasons"
     result["teammate_global_id"] = str(teammate_global_id) if teammate_global_id else None
-    result["outcome"] = "next_observed_season_canonical_bb_rating_1_100"
+    result["outcome"] = "change_in_next_observed_season_canonical_bb_rating_points"
     result["limitations"] = list(result.get("limitations", [])) + [
         "This is a cohort-level observational teammate-exposure estimate, not the named focal player's individual causal effect.",
         "Treatment definition, temporal ordering and within-context positivity must be verified before interpretation.",
@@ -412,6 +815,14 @@ def persist_causal_panel(
         return {"status": "not_written", "rows": 0, "reason": "duplicate_player_transition"}
     frame["source_type"] = source_type.strip()
     frame["next_outcome"] = frame["outcome"].astype(float)
+    for optional_column in (
+        "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
+        "team_pre_id", "team_post_id",
+    ):
+        if optional_column not in frame.columns:
+            frame[optional_column] = None
+    for identity_column in ("team_pre_id", "team_post_id"):
+        frame[identity_column] = pd.to_numeric(frame[identity_column], errors="coerce").astype("Int64")
     treatment_definition = (
         "newly_observed_shared_team_relationship_between_completed_seasons"
         if source_type.strip() == "teammate_exposure"
@@ -445,6 +856,8 @@ def persist_causal_panel(
     columns = [
         "treatment", "next_outcome", "source_type", "details", "global_id",
         "teammate_global_id", "league_key", "competition", "baseline_bb_rating",
+        "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
+        "team_pre_id", "team_post_id",
         "minutes_pre", "usage_pre", "age_pre", "team_strength_pre",
         "transition_season", "role_pre", "refreshed_at",
     ]
@@ -481,7 +894,11 @@ def persist_causal_panel(
                 index=False,
                 method="multi",
                 chunksize=1000,
-                dtype={"details": JSONB},
+                dtype={
+                    "details": JSONB,
+                    "team_pre_id": BigInteger(),
+                    "team_post_id": BigInteger(),
+                },
             )
     except Exception as exc:
         return {

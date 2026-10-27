@@ -624,6 +624,53 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
     assert result["diagnostics"]["control"] == 40
 
 
+def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
+    engine = _engine()
+    data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    prior_rows = data["player_stats"][
+        data["player_stats"]["season"].astype(int) == 2023
+    ].copy()
+    prior_rows_2022 = prior_rows.copy()
+    prior_rows_2022["season"] = 2022
+    prior_rows_2022["rating"] = pd.to_numeric(prior_rows_2022["rating"], errors="coerce") - 0.1
+    prior_rows_2021 = prior_rows.copy()
+    prior_rows_2021["season"] = 2021
+    prior_rows_2021["rating"] = pd.to_numeric(prior_rows_2021["rating"], errors="coerce") - 0.2
+    data["player_stats"] = pd.concat(
+        [data["player_stats"], prior_rows_2022, prior_rows_2021], ignore_index=True
+    )
+    prior_team_rows = data["team_season_stats"][
+        data["team_season_stats"]["season"].astype(int) == 2023
+    ].copy()
+    prior_team_rows["season"] = 2022
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], prior_team_rows], ignore_index=True
+    )
+
+    panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    assert not panel.empty
+    assert {
+        "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
+        "team_pre_id", "team_post_id", "team_context_pre",
+        "team_context_post", "team_context_delta", "team_context_change_before_outcome",
+        "context_baseline_bb_rating", "context_outcome", "context_pretrend_placebo_delta_bb_rating",
+        "context_team_pre_id", "context_team_post_id", "team_changed",
+    }.issubset(panel.columns)
+    assert panel["team_pre_id"].notna().all()
+    assert panel["team_post_id"].notna().all()
+    assert panel["pretrend_delta_bb_rating"].notna().any()
+    assert panel["pretrend_placebo_delta_bb_rating"].notna().any()
+    assert panel["team_context_pre"].notna().any()
+    assert panel["team_context_post"].notna().any()
+    assert panel["team_context_change_before_outcome"].notna().any()
+    assert panel["context_baseline_bb_rating"].notna().any()
+    assert panel["context_outcome"].notna().any()
+    assert panel["context_pretrend_placebo_delta_bb_rating"].notna().any()
+
+
 def test_teammate_exposure_resolves_team_strength_by_global_identity():
     engine = _engine()
     data = engine.data
@@ -1415,6 +1462,32 @@ def test_causal_panel_builders_skip_nullable_ids_and_seasons():
     )
     engine.data["player_stats"]["global_id"] = engine.data["player_stats"]["player_id"].map(
         lambda value: f"PLAYER-{int(value)}"
+    )
+
+    # The strict team-switch design needs t-3, t-2, t-1, t consecutive
+    # observations so it can separate an adjustment trend from a distinct
+    # pre-treatment placebo period.
+    prior_player_rows = engine.data["player_stats"][
+        engine.data["player_stats"]["season"].astype(int) == 2023
+    ].copy()
+    player_rows_2022 = prior_player_rows.copy()
+    player_rows_2022["season"] = 2022
+    player_rows_2021 = prior_player_rows.copy()
+    player_rows_2021["season"] = 2021
+    engine.data["player_stats"] = pd.concat(
+        [engine.data["player_stats"], player_rows_2022, player_rows_2021],
+        ignore_index=True,
+    )
+    prior_team_rows = engine.data["team_season_stats"][
+        engine.data["team_season_stats"]["season"].astype(int) == 2023
+    ].copy()
+    team_rows_2022 = prior_team_rows.copy()
+    team_rows_2022["season"] = 2022
+    team_rows_2021 = prior_team_rows.copy()
+    team_rows_2021["season"] = 2021
+    engine.data["team_season_stats"] = pd.concat(
+        [engine.data["team_season_stats"], team_rows_2022, team_rows_2021],
+        ignore_index=True,
     )
 
     invalid_player = engine.data["player_stats"].iloc[0].copy()

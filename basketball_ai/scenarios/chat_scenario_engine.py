@@ -1298,6 +1298,49 @@ class ChatScenarioEngine:
             defense = _finite(team.get("defensive_rating"), np.nan)
             return off - defense if math.isfinite(off) and math.isfinite(defense) else np.nan
 
+        # Reuse the same in-league/team-season context index as the single-player
+        # attribution path. The index is relative to peers in each season, not a
+        # BB-Rating value and not an independently causal team-strength measure.
+        context_metrics = (
+            "offensive_rating", "defensive_rating", "assists_per_game",
+            "three_point_attempt_rate", "pace",
+        )
+        context_by_team_year = {}
+        for context_year, peers in team_stats.groupby("_year", sort=True):
+            for _, team_row in peers.iterrows():
+                values = {metric: _finite(team_row.get(metric), np.nan) for metric in context_metrics}
+                if all(not math.isfinite(value) for value in values.values()):
+                    continue
+
+                def peer_percentile(metric, value):
+                    peer_values = pd.to_numeric(peers.get(metric), errors="coerce").dropna()
+                    if peer_values.empty or not math.isfinite(value):
+                        return 0.5
+                    return float((peer_values <= value).mean())
+
+                offense = peer_percentile("offensive_rating", values["offensive_rating"])
+                defense = 1.0 - peer_percentile("defensive_rating", values["defensive_rating"])
+                creation = peer_percentile("assists_per_game", values["assists_per_game"])
+                spacing = peer_percentile("three_point_attempt_rate", values["three_point_attempt_rate"])
+                pace_values = pd.to_numeric(peers.get("pace"), errors="coerce").dropna()
+                pace_fit = 0.5
+                if not pace_values.empty and math.isfinite(values["pace"]):
+                    scale = float(pace_values.std(ddof=0)) or 1.0
+                    pace_fit = float(np.clip(
+                        1.0 - abs(values["pace"] - float(pace_values.median())) / (2.0 * scale),
+                        0.0, 1.0,
+                    ))
+                context_by_team_year[(
+                    _nullable_int(team_row.get("_team_int")), int(context_year)
+                )] = float(np.clip(
+                    offense * 0.30 + defense * 0.30 + creation * 0.15
+                    + spacing * 0.15 + pace_fit * 0.10,
+                    0.0, 1.0,
+                ))
+
+        def team_context(team_id, year):
+            return context_by_team_year.get((_nullable_int(team_id), int(year)), np.nan)
+
         def player_age(row, player_id, year):
             direct = _finite(row.get("age"), np.nan)
             if math.isfinite(direct) and 15 <= direct <= 60:
@@ -1318,26 +1361,63 @@ class ChatScenarioEngine:
         for global_id, group in frame.groupby("_global_id", sort=False):
             group = group.sort_values("_year", kind="stable").reset_index(drop=True)
             candidate_pairs = []
-            for idx in range(1, len(group)):
+            # Require four consecutive completed seasons t-3,t-2,t-1,t.
+            # The team must be stable through t-1. The t-3 -> t-2 BB-Rating
+            # delta is the pre-treatment adjustment covariate; the distinct
+            # t-2 -> t-1 delta is reserved for the placebo falsification test.
+            for idx in range(3, len(group)):
+                earlier = group.iloc[idx - 3]
+                pre_before = group.iloc[idx - 2]
                 before = group.iloc[idx - 1]
                 after = group.iloc[idx]
-                year_before, year_after = int(before["_year"]), int(after["_year"])
-                if year_after != year_before + 1:
+                year_earlier, year_pre, year_before, year_after = (
+                    int(earlier["_year"]), int(pre_before["_year"]),
+                    int(before["_year"]), int(after["_year"])
+                )
+                if not (
+                    year_pre == year_earlier + 1
+                    and year_before == year_pre + 1
+                    and year_after == year_before + 1
+                ):
                     continue
+                team_earlier = _nullable_int(earlier.get("_team_int"))
+                team_pre = _nullable_int(pre_before.get("_team_int"))
                 team_before, team_after = _nullable_int(before.get("_team_int")), _nullable_int(after.get("_team_int"))
-                if team_before is None or team_after is None:
+                if team_earlier is None or team_pre is None or team_before is None or team_after is None:
                     continue
-                candidate_pairs.append((before, after, year_before, year_after, team_before, team_after))
+                if not (team_earlier == team_pre == team_before):
+                    continue
+                candidate_pairs.append((
+                    before, after, year_before, year_after, team_before, team_after,
+                    year_earlier, year_pre, earlier, pre_before,
+                ))
             if not candidate_pairs:
                 continue
             # Only score the latest valid transition for each player. Calling
             # the canonical rating engine for every historical pair would repeat
             # expensive work while the estimator accepts one row per identity.
-            before, after, year_before, year_after, team_before, team_after = candidate_pairs[-1]
+            (
+                before, after, year_before, year_after, team_before, team_after,
+                year_earlier, year_pre, earlier, pre_before,
+            ) = candidate_pairs[-1]
             bb_before = self._bb_rating_for_season(str(global_id), source_league, year_before, competition)
             bb_after = self._bb_rating_for_season(str(global_id), source_league, year_after, competition)
             if bb_before is None or bb_after is None:
                 continue
+            prior_older_bb = self._bb_rating_for_season(
+                str(global_id), source_league, year_earlier, competition
+            )
+            prior_pre_bb = self._bb_rating_for_season(
+                str(global_id), source_league, year_pre, competition
+            )
+            pretrend_delta = (
+                float(prior_pre_bb) - float(prior_older_bb)
+                if prior_pre_bb is not None and prior_older_bb is not None else np.nan
+            )
+            pretrend_placebo_delta = (
+                float(bb_before) - float(prior_pre_bb)
+                if prior_pre_bb is not None else np.nan
+            )
             minutes = _finite(before.get("minutes_per_game"), np.nan)
             usage = _ratio(before.get("usg_pct"), np.nan)
             meta = meta_by_id.get(_nullable_int(before.get("player_id")), {}) if isinstance(meta_by_id, dict) else {}
@@ -1359,10 +1439,56 @@ class ChatScenarioEngine:
                 "treatment": int(team_before != team_after),
                 "outcome": float(bb_after),
                 "baseline_bb_rating": float(bb_before),
+                "pretrend_delta_bb_rating": pretrend_delta,
+                "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
+                "team_pre_id": team_before,
+                "team_post_id": team_after,
                 "minutes_pre": minutes,
                 "usage_pre": usage,
                 "age_pre": player_age(before, _nullable_int(before.get("player_id")), year_before),
                 "team_strength_pre": team_strength(team_before, year_before),
+                "team_context_pre": team_context(team_before, year_before),
+                "team_context_post": team_context(team_after, year_after),
+                "team_context_delta": (
+                    team_context(team_after, year_after) - team_context(team_before, year_before)
+                    if math.isfinite(_finite(team_context(team_before, year_before), np.nan))
+                    and math.isfinite(_finite(team_context(team_after, year_after), np.nan))
+                    else np.nan
+                ),
+                # Context-treatment exposure is measured before the outcome
+                # window: the relative team-context change from t-2 to t-1.
+                "team_context_change_before_outcome": (
+                    team_context(team_before, year_before) - team_context(team_pre, year_pre)
+                    if math.isfinite(_finite(team_context(team_pre, year_pre), np.nan))
+                    and math.isfinite(_finite(team_context(team_before, year_before), np.nan))
+                    else np.nan
+                ),
+                "team_changed": bool(team_before != team_after),
+                "context_baseline_season": int(year_pre),
+                "context_outcome_season": int(year_after),
+                "context_baseline_bb_rating": (
+                    float(prior_pre_bb) if prior_pre_bb is not None else np.nan
+                ),
+                "context_outcome": float(bb_after),
+                "context_minutes_pre": _finite(pre_before.get("minutes_per_game"), np.nan),
+                "context_usage_pre": _ratio(pre_before.get("usg_pct"), np.nan),
+                "context_age_pre": player_age(pre_before, _nullable_int(pre_before.get("player_id")), year_pre),
+                "context_team_strength_pre": team_strength(team_pre, year_pre),
+                "context_pretrend_placebo_delta_bb_rating": (
+                    float(prior_pre_bb) - float(prior_older_bb)
+                    if prior_pre_bb is not None and prior_older_bb is not None else np.nan
+                ),
+                "context_team_pre_id": team_pre,
+                "context_team_post_id": team_before,
+                "context_role_pre": next((
+                    str(value).strip()
+                    for value in (
+                        pre_before.get("ruolo_combinato"), pre_before.get("role"),
+                        pre_before.get("position"),
+                        meta_by_id.get(_nullable_int(pre_before.get("player_id")), {}).get("position"),
+                    )
+                    if value is not None and not pd.isna(value) and str(value).strip()
+                ), "unknown"),
                 "role_pre": role_value,
             })
         if not records:
@@ -1674,6 +1800,13 @@ class ChatScenarioEngine:
                 before_year,
                 before.get("_team_global_id"),
             )
+            prior_bb_rating = self._bb_rating_for_season(
+                focal_global_id, source_league, before_year - 1, competition
+            ) if before_year - 1 >= 1900 else None
+            pretrend_delta = (
+                float(baseline) - float(prior_bb_rating)
+                if prior_bb_rating is not None else np.nan
+            )
             common = {
                 "global_id": focal_global_id,
                 "league_key": str(self._league_key(source_league) or "").upper(),
@@ -1681,6 +1814,9 @@ class ChatScenarioEngine:
                 "transition_season": after_year,
                 "outcome": float(outcome),
                 "baseline_bb_rating": float(baseline),
+                "pretrend_delta_bb_rating": pretrend_delta,
+                "team_pre_id": _nullable_int(before.get("_team_int")),
+                "team_post_id": team_after,
                 "minutes_pre": _finite(before.get("minutes_per_game"), np.nan),
                 "usage_pre": _ratio(before.get("usg_pct"), np.nan),
                 "age_pre": age,
@@ -2082,12 +2218,28 @@ class ChatScenarioEngine:
             "identification": "unavailable",
             "reason": "named_teammate_not_requested",
         }
+        team_context_decline_estimate = {
+            "available": False,
+            "estimand": "average_treatment_effect_on_treated_team_context_decliners",
+            "effect_bb_rating_points": None,
+            "confidence_interval_95": None,
+            "identification": "unavailable",
+            "reason": "causal_context_decline_not_evaluated",
+        }
+        player_attribution_estimate = cohort_switch_estimate
+        player_attribution_exposure = "team_switch"
+        player_context_change_before_outcome = None
         if causal_estimate_requested:
+            causal_panel = pd.DataFrame()
             try:
                 causal_panel = self._build_team_switch_causal_panel(
                     source_league, competition, season
                 )
-                cohort_switch_estimate = estimate_team_switch_att(causal_panel)
+                cohort_switch_estimate = estimate_team_switch_att(
+                    causal_panel,
+                    require_pretrend_validation=True,
+                    focus_global_id=global_id,
+                )
             except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
                 cohort_switch_estimate = {
                     "available": False,
@@ -2097,6 +2249,133 @@ class ChatScenarioEngine:
                     "identification": "unavailable",
                     "reason": "causal_panel_build_failed:" + str(exc)[:180],
                 }
+            # The default exposure is the switch ATT; a stayer below may
+            # replace it with the separately defined same-team context estimand.
+            # Assign after the estimate has been computed (not from the initial
+            # placeholder dict created before the try block).
+            player_attribution_estimate = cohort_switch_estimate
+            player_attribution_exposure = "team_switch"
+
+            # If the selected player stayed with the same club, estimate a
+            # separate exposure: a material deterioration in the team's relative
+            # context score. This does not mix team movers with same-team declines.
+            try:
+                focus_rows = (
+                    causal_panel[
+                        causal_panel["global_id"].astype(str).str.strip().str.casefold()
+                        == global_id.casefold()
+                    ].copy()
+                    if not causal_panel.empty and "global_id" in causal_panel.columns
+                    else pd.DataFrame()
+                )
+                focus_transition = focus_rows.iloc[-1] if not focus_rows.empty else None
+                focus_changed_team = (
+                    bool(focus_transition.get("team_changed"))
+                    if focus_transition is not None
+                    else None
+                )
+                if focus_transition is not None and focus_changed_team is False:
+                    context_delta = _finite(
+                        focus_transition.get("team_context_change_before_outcome"), np.nan
+                    )
+                    player_context_change_before_outcome = (
+                        context_delta if math.isfinite(context_delta) else None
+                    )
+                    if not math.isfinite(context_delta):
+                        team_context_decline_estimate["reason"] = "team_context_history_unavailable"
+                        player_attribution_estimate = team_context_decline_estimate
+                        player_attribution_exposure = "team_context_decline"
+                    elif context_delta <= -0.10:
+                        context_panel = causal_panel.copy()
+                        context_delta_values = pd.to_numeric(
+                            context_panel["team_context_change_before_outcome"], errors="coerce"
+                        )
+                        stayers = ~context_panel["team_changed"].fillna(True).astype(bool)
+                        context_eligible = (
+                            stayers & context_delta_values.notna()
+                            & ((context_delta_values <= -0.10) | (context_delta_values >= -0.05))
+                        )
+                        context_panel = context_panel.loc[context_eligible].copy()
+                        context_delta_values = pd.to_numeric(
+                            context_panel["team_context_change_before_outcome"], errors="coerce"
+                        )
+                        context_panel["treatment"] = (context_delta_values <= -0.10).astype(int)
+                        # Exposure is t-2 -> t-1; covariates are anchored at t-2
+                        # and the outcome ends in t, preserving treatment ordering.
+                        context_panel["baseline_bb_rating"] = pd.to_numeric(
+                            context_panel["context_baseline_bb_rating"], errors="coerce"
+                        )
+                        context_panel["outcome"] = pd.to_numeric(
+                            context_panel["context_outcome"], errors="coerce"
+                        )
+                        context_panel["minutes_pre"] = pd.to_numeric(
+                            context_panel["context_minutes_pre"], errors="coerce"
+                        )
+                        context_panel["usage_pre"] = pd.to_numeric(
+                            context_panel["context_usage_pre"], errors="coerce"
+                        )
+                        context_panel["age_pre"] = pd.to_numeric(
+                            context_panel["context_age_pre"], errors="coerce"
+                        )
+                        context_panel["team_strength_pre"] = pd.to_numeric(
+                            context_panel["context_team_strength_pre"], errors="coerce"
+                        )
+                        context_panel["role_pre"] = context_panel["context_role_pre"].fillna("unknown")
+                        context_panel["team_pre_id"] = context_panel["context_team_pre_id"]
+                        context_panel["team_post_id"] = context_panel["context_team_post_id"]
+                        context_panel["pretrend_placebo_delta_bb_rating"] = pd.to_numeric(
+                            context_panel["context_pretrend_placebo_delta_bb_rating"],
+                            errors="coerce",
+                        )
+                        try:
+                            team_context_decline_estimate = estimate_team_switch_att(
+                                context_panel,
+                                require_pretrend_validation=True,
+                                focus_global_id=global_id,
+                                treatment_label="team_context_decline",
+                            )
+                        except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                            team_context_decline_estimate = {
+                                "available": False,
+                                "estimand": "average_treatment_effect_on_treated_team_context_decliners",
+                                "effect_bb_rating_points": None,
+                                "confidence_interval_95": None,
+                                "identification": "unavailable",
+                                "reason": "team_context_decline_estimator_failed:" + str(exc)[:180],
+                            }
+                        team_context_decline_estimate["estimand"] = (
+                            "average_treatment_effect_on_treated_team_context_decliners"
+                        )
+                        team_context_decline_estimate["exposure_thresholds"] = {
+                            "treated_context_score_change_at_most": -0.10,
+                            "control_context_score_change_at_least": -0.05,
+                            "interpretation": "relative team-context index change from t-2 to t-1, not BB-Rating points",
+                        }
+                        player_attribution_estimate = team_context_decline_estimate
+                        player_attribution_exposure = "team_context_decline"
+                    elif context_delta >= -0.05:
+                        team_context_decline_estimate["reason"] = "no_material_team_context_decline_measured"
+                        team_context_decline_estimate["player_team_context_change"] = round(context_delta, 4)
+                        player_attribution_estimate = team_context_decline_estimate
+                        player_attribution_exposure = "team_context_decline"
+                    else:
+                        team_context_decline_estimate["reason"] = "team_context_change_in_gray_zone"
+                        team_context_decline_estimate["player_team_context_change"] = round(context_delta, 4)
+                        player_attribution_estimate = team_context_decline_estimate
+                        player_attribution_exposure = "team_context_decline"
+                elif focus_transition is None:
+                    player_attribution_estimate = cohort_switch_estimate
+                    player_attribution_exposure = "team_switch"
+            except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                team_context_decline_estimate = {
+                    "available": False,
+                    "estimand": "average_treatment_effect_on_treated_team_context_decliners",
+                    "effect_bb_rating_points": None,
+                    "confidence_interval_95": None,
+                    "identification": "unavailable",
+                    "reason": "team_context_decline_panel_failed:" + str(exc)[:180],
+                }
+
             teammate_global_id = str(parameters.get("teammate_global_id", "")).strip()
             if teammate_global_id:
                 stored_panel = self.data.get("causal_panel", pd.DataFrame())
@@ -2162,6 +2441,144 @@ class ChatScenarioEngine:
                 "Descrive fattori osservati che cambiano insieme al BB-Rating; non assegna quote causali né percentuali di responsabilità."
             ),
         }
+        player_specific_team_attribution = {
+            "status": "inconclusive",
+            "exposure": player_attribution_exposure,
+            "observed_bb_rating_change_points": (
+                observed_change_decomposition["bb_rating_change_points"]
+            ),
+            "team_context_score_change": observed_change_decomposition["team_context_score_change"],
+            "team_context_change_before_outcome": (
+                round(player_context_change_before_outcome, 4)
+                if player_context_change_before_outcome is not None else None
+            ),
+            "interpretation": (
+                "Non è ancora possibile separare in modo difendibile il contributo della squadra "
+                "dal cambiamento individuale con il supporto disponibile."
+            ),
+            "reason": player_attribution_estimate.get("reason", "counterfactual_not_available"),
+        }
+        focus_counterfactual = player_attribution_estimate.get("focus_player_counterfactual")
+        if player_attribution_exposure == "team_context_decline":
+            no_effect_reason = team_context_decline_estimate.get("reason")
+            player_specific_team_attribution["team_context_decline_thresholds"] = {
+                "treated": "calo del contesto relativo >= 0,10",
+                "control": "calo non superiore a 0,05",
+            }
+            if no_effect_reason == "no_material_team_context_decline_measured":
+                player_specific_team_attribution.update({
+                    "status": "no_material_team_context_decline_measured",
+                    "interpretation": (
+                        "Non si osserva un deterioramento rilevante dell'indice di contesto della squadra. "
+                        "Questo rende meno plausibile che un calo della qualità complessiva misurata spieghi "
+                        "il peggioramento, ma non esclude effetti di compagni, ruolo, allenatore o altri fattori."
+                    ),
+                })
+            elif no_effect_reason == "team_context_change_in_gray_zone":
+                player_specific_team_attribution.update({
+                    "status": "inconclusive",
+                    "interpretation": (
+                        "La variazione del contesto è nella fascia intermedia prestabilita e non viene "
+                        "forzata né nel gruppo trattato né nel controllo."
+                    ),
+                })
+            elif no_effect_reason == "team_context_history_unavailable":
+                player_specific_team_attribution.update({
+                    "status": "inconclusive",
+                    "interpretation": (
+                        "Mancano dati comparabili per stabilire se il contesto della squadra sia peggiorato."
+                    ),
+                })
+        if player_attribution_estimate.get("available") and isinstance(focus_counterfactual, dict):
+            if focus_counterfactual.get("status") == "modelled_counterfactual":
+                excess = float(
+                    focus_counterfactual.get(
+                        "observed_minus_counterfactual_points",
+                        focus_counterfactual.get("observed_minus_no_switch_counterfactual_points", 0.0),
+                    )
+                )
+                ci = player_attribution_estimate.get("confidence_interval_95") or [None, None]
+                individual_ci = focus_counterfactual.get(
+                    "observed_minus_counterfactual_interval_95",
+                    focus_counterfactual.get("observed_minus_no_switch_counterfactual_interval_95"),
+                ) or [None, None]
+                cohort_ci_excludes_zero = (
+                    len(ci) == 2 and ci[0] is not None and ci[1] is not None
+                    and (float(ci[1]) < 0.0 or float(ci[0]) > 0.0)
+                )
+                individual_ci_excludes_negative = (
+                    len(individual_ci) == 2 and individual_ci[0] is not None
+                    and individual_ci[1] is not None and float(individual_ci[1]) < 0.0
+                )
+                individual_ci_excludes_positive = (
+                    len(individual_ci) == 2 and individual_ci[0] is not None
+                    and individual_ci[1] is not None and float(individual_ci[0]) > 0.0
+                )
+                exposure_label = (
+                    "deterioramento misurato del contesto nella stessa squadra"
+                    if player_attribution_exposure == "team_context_decline"
+                    else "cambio di squadra"
+                )
+                if individual_ci_excludes_negative and cohort_ci_excludes_zero and float(ci[1]) < 0:
+                    assessment = "team_contribution_supported_by_model"
+                    interpretation = (
+                        f"La variazione osservata è peggiore della previsione senza {exposure_label}; "
+                        "anche l'effetto medio stimato nei giocatori comparabili è negativo. "
+                        "L'esposizione può aver contribuito al calo, ma l'effetto individuale non è dimostrato."
+                    )
+                elif individual_ci_excludes_negative:
+                    assessment = "possible_team_contribution_not_confirmed"
+                    interpretation = (
+                        f"Per questo giocatore la variazione è peggiore della previsione senza {exposure_label}, "
+                        "ma l'effetto medio della coorte non è abbastanza conclusivo per una conferma."
+                    )
+                elif individual_ci_excludes_positive:
+                    assessment = "no_additional_decline_detected_vs_counterfactual"
+                    interpretation = (
+                        f"Il calo non risulta peggiore della previsione senza {exposure_label}. "
+                        "Questo non prova che la squadra non abbia avuto alcun effetto."
+                    )
+                else:
+                    assessment = "individual_counterfactual_inconclusive"
+                    interpretation = (
+                        "L'intervallo del controfattuale individuale comprende sia un peggioramento aggiuntivo "
+                        "sia l'assenza di un effetto distinguibile."
+                    )
+                player_specific_team_attribution = {
+                    "status": "modelled_counterfactual",
+                    "assessment": assessment,
+                    "exposure": player_attribution_exposure,
+                    "observed_bb_rating_change_points": focus_counterfactual.get(
+                        "observed_bb_rating_change_points"
+                    ),
+                    "counterfactual_baseline_season": focus_counterfactual.get("baseline_season"),
+                    "counterfactual_outcome_season": focus_counterfactual.get("transition_season"),
+                    "predicted_change_without_exposure_points": focus_counterfactual.get(
+                        "predicted_change_without_treatment_points",
+                        focus_counterfactual.get("predicted_change_without_team_switch_points"),
+                    ),
+                    "predicted_change_without_exposure_interval_95": focus_counterfactual.get(
+                        "predicted_change_without_treatment_interval_95",
+                        focus_counterfactual.get("predicted_change_without_team_switch_interval_95"),
+                    ),
+                    "estimated_excess_change_associated_with_exposure_points": round(excess, 3),
+                    "individual_excess_change_interval_95": individual_ci,
+                    "cohort_effect_points": player_attribution_estimate.get("effect_bb_rating_points"),
+                    "cohort_effect_interval_95": ci,
+                    "cohort_effect_confidence_excludes_zero": cohort_ci_excludes_zero,
+                    "interpretation": interpretation,
+                    "individual_causal_effect_proven": False,
+                    "limitations": [
+                        "Il controfattuale individuale è una previsione condizionata al modello, non un esito osservabile.",
+                        "L'intervallo individuale è approssimato dal modello di outcome; l'intervallo ATT riguarda la coorte.",
+                        "La componente residua comprende fattori individuali e confondenti non misurati; non equivale a colpa individuale.",
+                    ],
+                }
+            else:
+                player_specific_team_attribution["reason"] = focus_counterfactual.get(
+                    "reason", focus_counterfactual.get("status", "counterfactual_not_available")
+                )
+
         if correlation is None:
             association_label = "insufficient_evidence"
         elif correlation >= 0.35:
@@ -2209,6 +2626,8 @@ class ChatScenarioEngine:
                 "causal_identification": "unavailable",
                 "causal_effect": None,
                 "team_switch_cohort_att": cohort_switch_estimate,
+                "team_context_decline_cohort_att": team_context_decline_estimate,
+                "player_specific_team_attribution": player_specific_team_attribution,
                 "teammate_exposure_cohort_att": teammate_exposure_estimate,
                 "association": {
                     "label": association_label,
