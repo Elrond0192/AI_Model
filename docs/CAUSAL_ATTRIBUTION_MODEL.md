@@ -32,6 +32,10 @@ versioned protocol is the model contract governing that comparison.
    exposed to several new teammates is never counted several times inside one
    named-teammate ATT. Each cohort is evaluated under the pre-registered doubly
    robust ATT and sensitivity values C = 0.25, 0.5 and 1.0.
+   At chat time, the API also discovers all newly exposed canonical teammates for
+   the focal player in the exact requested transition and returns a separate
+   cohort estimate for each teammate. It never silently substitutes a different
+   season when that transition is absent from the persisted panel.
 3. The candidate is written under
    models_saved/candidates/causal-attribution/<candidate-id>/metadata.json.
    It records the protocol, source cutoff, per-context results, transition-season
@@ -75,6 +79,13 @@ and useful outcome when the data do not identify the effect.
   same team across the comparison. It tests whether a named new teammate is
   associated with a change in the focal player's subsequent BB-Rating while
   the focal player's own team identity stays stable.
+- The runtime reports each detected teammate's cohort ATT independently. These
+  estimates are not individual effects for the focal player and must not be
+  summed across teammates or added to the team-switch ATT.
+- Named-teammate arrival is not yet a validated causal measure of roster
+  complementarity, role fit, or possession-level interactions. Those require a
+  distinct, adequately supported exposure definition and their own temporal and
+  hidden-confounding validation gates.
 - Team-switch ATT and teammate-exposure ATT are separate estimands and must not
   be added together. For a player who switches teams, the team-switch effect
   describes the whole observed move package; it does not isolate the contribution
