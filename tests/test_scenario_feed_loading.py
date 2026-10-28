@@ -118,7 +118,12 @@ def test_player_intelligence_attribution_loads_bounded_lineup_and_causal_feeds(m
     def fake_read_sql(statement, engine, params):
         sql = str(statement)
         statements.append((sql, params))
-        feed = "causal_panel" if '"SimulationCausalPanel"' in sql else "lineup_stints"
+        if '"SimulationCausalPanel"' in sql:
+            feed = "causal_panel"
+        elif '"SimulationLineupGameStints"' in sql:
+            feed = "lineup_game_stints"
+        else:
+            feed = "lineup_stints"
         return pd.DataFrame(columns=loader._OPTIONAL_COLUMNS[feed])
 
     monkeypatch.setattr(loader.pd, "read_sql", fake_read_sql)
@@ -131,7 +136,7 @@ def test_player_intelligence_attribution_loads_bounded_lineup_and_causal_feeds(m
         competition="RS",
     )
 
-    assert len(statements) == 2
+    assert len(statements) == 3
     causal_sql, causal_params = next(
         (sql, params) for sql, params in statements if '"SimulationCausalPanel"' in sql
     )
@@ -152,7 +157,17 @@ def test_player_intelligence_attribution_loads_bounded_lineup_and_causal_feeds(m
     assert lineup_params["season_min"] == 2022
     assert lineup_params["season_max"] == 2025
     assert list(result["lineup_stints"].columns) == list(loader._OPTIONAL_COLUMNS["lineup_stints"])
+    assert list(result["lineup_game_stints"].columns) == list(loader._OPTIONAL_COLUMNS["lineup_game_stints"])
     assert list(result["causal_panel"].columns) == list(loader._OPTIONAL_COLUMNS["causal_panel"])
+
+    game_sql, game_params = next(
+        (sql, params) for sql, params in statements if '"SimulationLineupGameStints"' in sql
+    )
+    assert "focus_lineup" in game_sql
+    assert "source_rows.\"team_id\"" in game_sql
+    assert "game_id" in game_sql
+    assert game_params["season_min"] == 2022
+    assert game_params["season_max"] == 2025
 
 
 
