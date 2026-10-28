@@ -52,7 +52,7 @@ versioned protocol is the model contract governing that comparison.
    fails validation, the causal estimator fails closed rather than silently
    accepting it.
 
-## Promotion gates in version 1.0.0
+## Promotion gates in version 1.1.0
 
 Each cohort must pass the existing strict support and identification checks:
 minimum 60 rows, at least 20 treated and 20 controls, propensity overlap
@@ -74,6 +74,34 @@ versioned protocol and cannot be lowered by the trainer.
 A candidate that fails any required gate remains unpromotable. This is a valid
 and useful outcome when the data do not identify the effect.
 
+## Lineup complementarity in version 1.1.0
+
+The protocol now includes a separately versioned pair-interaction estimator for
+the relationship between a focal player and each teammate observed in the same
+five-player lineup. It compares the four lineup cells (both players, focal only,
+teammate only, neither) and fits a possession-weighted ridge model with player
+membership indicators and context effects. When available, the preferred source
+is `AI_Source.SimulationLineupGameStints`, which preserves game IDs and the
+team/opponent/lineup observation for each game. A game-cluster bootstrap reports
+a 95% interval for the adjusted interaction only after the pre-registered lineup,
+possession and game-support gates pass.
+
+This interaction is measured in **team Net Rating points per 100 possessions**,
+not individual BB-Rating points. The additive adjustment attempts to separate
+pair synergy from the members' estimated additive lineup contributions; it does
+not randomize lineup selection or remove unmeasured role, opponent, injury,
+coach and game-state confounding. A bootstrap interval that excludes zero is
+evidence of a stable observed interaction, not proof that changing the teammate
+caused a change in the focal player's individual performance.
+
+If game-level lineup data is missing, the runtime can fall back to the
+season-aggregated lineup feed only as an exploratory interaction and does not
+report a game-cluster confidence interval. If any of the four lineup cells lacks
+the required lineup or possession support, no interaction estimate is returned.
+This sub-estimator does not replace or get added to the team-switch or
+named-teammate ATT, and it is not independently promoted as a causal claim. It
+provides roster-complementarity evidence alongside those separate estimands.
+
 ## Interpretation and limitations
 
 - The reported ATT is a cohort-level observational estimate, not proof of a
@@ -82,6 +110,9 @@ and useful outcome when the data do not identify the effect.
   same team across the comparison. It tests whether a named new teammate is
   associated with a change in the focal player's subsequent BB-Rating while
   the focal player's own team identity stays stable.
+- The lineup-pair interaction is a separate team-performance outcome. It is not
+  a causal estimate of the focal player's BB-Rating and must not be summed with
+  either ATT.
 - The runtime reports each detected teammate's cohort ATT independently. These
   estimates are not individual effects for the focal player and must not be
   summed across teammates or added to the team-switch ATT.
