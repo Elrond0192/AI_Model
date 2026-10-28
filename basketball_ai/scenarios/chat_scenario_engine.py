@@ -2788,7 +2788,9 @@ class ChatScenarioEngine:
                         .astype(str).str.upper().eq(normalize_competition(competition))
                     ] if "competition" in teammate_panel.columns else teammate_panel.iloc[0:0]
                     teammate_exposure_estimate = estimate_teammate_exposure_att(
-                        teammate_panel, teammate_global_id=teammate_global_id
+                        teammate_panel,
+                        teammate_global_id=teammate_global_id,
+                        require_pretrend_validation=True,
                     )
                 else:
                     teammate_exposure_estimate["reason"] = "persisted_teammate_panel_empty_or_unavailable"
