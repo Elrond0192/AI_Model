@@ -157,12 +157,13 @@ def _att_influence_standard_error(
     )
 
 
-def estimate_team_switch_att(
+def _estimate_team_switch_att_impl(
     panel: pd.DataFrame,
     *,
     require_pretrend_validation: bool = False,
     focus_global_id: str | None = None,
     treatment_label: str = "team_switch",
+    propensity_c: float = 0.5,
 ) -> dict[str, Any]:
     """Estimate a doubly robust ATT on next-season BB-Rating change.
 
@@ -286,7 +287,7 @@ def estimate_team_switch_att(
     scaler = StandardScaler()
     x_scaled = scaler.fit_transform(x)
     try:
-        propensity_model = LogisticRegression(max_iter=2000, C=0.5, solver="lbfgs")
+        propensity_model = LogisticRegression(max_iter=2000, C=float(propensity_c), solver="lbfgs")
         propensity = propensity_model.fit(x_scaled, t).predict_proba(x_scaled)[:, 1]
         overlap_lower = 0.05
         overlap_upper = 0.95
@@ -710,6 +711,59 @@ def estimate_team_switch_att(
         }
     except (ValueError, np.linalg.LinAlgError) as exc:
         return _unavailable("estimator_failed:" + str(exc)[:160], rows=n, treated=nt, control=nc)
+
+
+
+def estimate_team_switch_att(
+    panel: pd.DataFrame,
+    *,
+    require_pretrend_validation: bool = False,
+    focus_global_id: str | None = None,
+    treatment_label: str = "team_switch",
+    propensity_c: float | None = None,
+    model_spec: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run the promoted causal protocol against a context-specific cohort.
+
+    The active release fixes the estimator specification and primary propensity
+    hyperparameter. Historical model validation may override C to run the
+    documented sensitivity variants without changing the release artifact.
+    """
+    try:
+        if model_spec is None:
+            from basketball_ai.causal_model.protocol import load_active_model
+
+            active = load_active_model()
+            spec = active["spec"]
+            model_version = active["model_version"]
+            release_status = active["release_status"]
+        else:
+            spec = model_spec
+            model_version = str(spec.get("model_version", "1.0.0"))
+            release_status = "candidate_validation"
+        configured_c = (spec.get("hyperparameters") or {}).get("propensity_c", 0.5)
+        resolved_c = float(configured_c if propensity_c is None else propensity_c)
+        if not np.isfinite(resolved_c) or resolved_c <= 0:
+            return _unavailable("causal_model_invalid_propensity_hyperparameter")
+        result = _estimate_team_switch_att_impl(
+            panel,
+            require_pretrend_validation=require_pretrend_validation,
+            focus_global_id=focus_global_id,
+            treatment_label=treatment_label,
+            propensity_c=resolved_c,
+        )
+        result["causal_model"] = {
+            "name": "BBallstat Causal Attribution Model",
+            "version": model_version,
+            "release_status": release_status,
+            "feature_version": spec.get("feature_version"),
+            "estimator": spec.get("estimator"),
+            "propensity_c": resolved_c,
+        }
+        return result
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        return _unavailable("causal_model_release_unavailable:" + str(exc)[:180])
+
 
 
 def estimate_teammate_exposure_att(
