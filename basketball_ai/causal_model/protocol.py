@@ -132,16 +132,26 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         return {"valid": False, "reason": "Causal feature contract version is incompatible"}
     if spec.get("target_scale") != [1, 100]:
         return {"valid": False, "reason": "Causal outcome must use canonical BB-Rating scale 1–100"}
+    if spec.get("estimand") != DEFAULT_SPEC["estimand"]:
+        return {"valid": False, "reason": "Unsupported causal estimand"}
+    if spec.get("target") != DEFAULT_SPEC["target"]:
+        return {"valid": False, "reason": "Causal outcome definition is incompatible"}
+    if spec.get("features") != DEFAULT_SPEC["features"]:
+        return {"valid": False, "reason": "Causal pre-treatment feature contract is incompatible"}
     gates = spec.get("gates")
     hyper = spec.get("hyperparameters")
-    if not isinstance(gates, dict) or not isinstance(hyper, dict):
-        return {"valid": False, "reason": "Causal gates or hyperparameters are missing"}
+    policy = spec.get("validation_policy")
+    if not isinstance(gates, dict) or not isinstance(hyper, dict) or not isinstance(policy, dict):
+        return {"valid": False, "reason": "Causal gates, hyperparameters or validation policy are missing"}
     for key, expected in DEFAULT_SPEC["gates"].items():
         if key not in gates or gates[key] != expected:
             return {"valid": False, "reason": f"Invalid or unsupported causal gate: {key}"}
     for key, expected in DEFAULT_SPEC["hyperparameters"].items():
         if key not in hyper or hyper[key] != expected:
             return {"valid": False, "reason": f"Invalid or unsupported causal hyperparameter: {key}"}
+    for key, expected in DEFAULT_SPEC["validation_policy"].items():
+        if key not in policy or policy[key] != expected:
+            return {"valid": False, "reason": f"Invalid or unsupported validation policy: {key}"}
     validation = artifact.get("validation")
     if not isinstance(validation, dict):
         return {"valid": False, "reason": "Temporal validation report is missing"}
