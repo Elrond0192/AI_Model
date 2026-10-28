@@ -108,7 +108,7 @@ _SCENARIO_FEEDS = {
     "composite_scenario": ("pbp_events", "lineup_stints", "play_type_stats", "shot_profiles"),
     "causal_effect": ("causal_panel",),
     "causal_team_effect": ("causal_panel", "lineup_stints"),
-    "player_intelligence_team_attribution": ("lineup_stints",),
+    "player_intelligence_team_attribution": ("causal_panel", "lineup_stints"),
 }
 
 _scenario_cache: dict[tuple[Any, ...], tuple[float, dict[str, pd.DataFrame]]] = {}
