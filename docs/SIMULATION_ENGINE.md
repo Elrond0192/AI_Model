@@ -19,8 +19,8 @@ The persisted `AI_Source.SimulationCausalPanel` is refreshed separately through
 the **Model Releases → Causal Attribution Model → Manutenzione e diagnostica**
 controls. They rebuild team-switch or teammate-exposure cohorts across eligible
 completed league/competition contexts and record per-context status/counts. This
-is a manual maintenance operation, not a chat or recurring-scheduler action, and
-it does not train or promote a model. `causal_team_effect` remains partial until the empirical and
+is a manual maintenance operation; it does not run from chat or the recurring
+scheduler and does not train or promote a model. `causal_team_effect` remains partial until the empirical and
 production validation gates in [`CAUSAL_PLAYER_ATTRIBUTION_ROADMAP.md`](CAUSAL_PLAYER_ATTRIBUTION_ROADMAP.md)
 pass; panel presence alone is not causal evidence.
 
