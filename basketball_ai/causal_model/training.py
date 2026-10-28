@@ -218,6 +218,7 @@ def train_causal_attribution_candidate(
         "feature_version": FEATURE_VERSION,
         "generated_at": now.isoformat(),
         "data_cutoff": max(years),
+        "excluded_seasons_by_lifecycle": list(data.get("causal_excluded_seasons", [])),
         "source_contract": data.get("source_contract", "canonical_unknown"),
         "spec": model_spec,
         "training_method": "versioned_causal_protocol_temporal_validation",
