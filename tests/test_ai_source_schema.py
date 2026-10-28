@@ -37,6 +37,7 @@ def test_ai_source_schema_defines_minimal_canonical_contract():
         '"ai_source"."boxscorerawinternal"',
         '"ai_source"."simulationpbpevents"',
         '"ai_source"."simulationlineupstints"',
+        '"ai_source"."simulationlineupgamestints"',
     ):
         assert forbidden not in sql
 
@@ -152,6 +153,7 @@ def test_ai_source_does_not_own_simulation_feeds():
     for token in (
         "simulationpbpevents",
         "simulationlineupstints",
+        "simulationlineupgamestints",
         "simulationplaytypestats",
         "simulationshotprofiles",
         "simulationcausalpanel",
@@ -305,6 +307,7 @@ def test_scenario_serving_owns_and_rebuilds_simulation_sources():
     for table in (
         "simulationpbpevents",
         "simulationlineupstints",
+        "simulationlineupgamestints",
         "simulationplaytypestats",
         "simulationshotprofiles",
         "simulationcausalpanel",
@@ -505,6 +508,7 @@ def test_seasonal_refresh_runtime_has_dml_only_on_derived_serving_tables():
         "scenariolineupstats",
         "simulationpbpevents",
         "simulationlineupstints",
+        "simulationlineupgamestints",
         "simulationplaytypestats",
         "simulationshotprofiles",
         "simulationsourcerefreshstate",
