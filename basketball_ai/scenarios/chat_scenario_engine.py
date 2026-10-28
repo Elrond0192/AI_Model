@@ -2830,6 +2830,63 @@ class ChatScenarioEngine:
                     flags = teammate_panel["details"].map(_read_focal_team_changed)
                     if flags.notna().any():
                         teammate_panel["focal_team_changed"] = flags
+
+                provisional_teammate_rows_before_game_gate = 0
+                provisional_teammate_rows_after_game_gate = 0
+                provisional_teammate_panel_error = None
+                if provisional_current_season_requested:
+                    # Build a separate in-memory partial-season panel. Never mix
+                    # its incomplete 2026 outcomes with persisted completed seasons.
+                    try:
+                        raw_current_teammate_panel = self._build_teammate_exposure_causal_panel(
+                            source_league,
+                            competition,
+                            season,
+                            None,
+                            include_in_progress_outcome=True,
+                        )
+                        if (
+                            isinstance(raw_current_teammate_panel, pd.DataFrame)
+                            and not raw_current_teammate_panel.empty
+                            and "transition_season" in raw_current_teammate_panel.columns
+                        ):
+                            raw_current_teammate_panel = raw_current_teammate_panel[
+                                pd.to_numeric(
+                                    raw_current_teammate_panel["transition_season"], errors="coerce"
+                                ).eq(int(season))
+                            ].copy()
+                        else:
+                            raw_current_teammate_panel = pd.DataFrame()
+                        provisional_teammate_rows_before_game_gate = int(
+                            len(raw_current_teammate_panel)
+                        )
+                        if (
+                            not raw_current_teammate_panel.empty
+                            and "games_played_outcome" in raw_current_teammate_panel.columns
+                        ):
+                            current_teammate_games = pd.to_numeric(
+                                raw_current_teammate_panel["games_played_outcome"], errors="coerce"
+                            )
+                            teammate_panel = raw_current_teammate_panel[
+                                current_teammate_games >= 3
+                            ].copy()
+                        else:
+                            teammate_panel = pd.DataFrame()
+                        provisional_teammate_rows_after_game_gate = int(len(teammate_panel))
+                        if provisional_teammate_rows_before_game_gate and teammate_panel.empty:
+                            provisional_teammate_panel_error = (
+                                "current_teammate_panel_failed_minimum_three_games_or_game_count_missing"
+                            )
+                        elif teammate_panel.empty:
+                            provisional_teammate_panel_error = (
+                                "current_teammate_panel_unavailable_for_requested_transition"
+                            )
+                    except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                        teammate_panel = pd.DataFrame()
+                        provisional_teammate_panel_error = (
+                            "current_teammate_panel_build_failed:" + str(exc)[:180]
+                        )
+
                 discovery = discover_focal_new_teammates(
                     teammate_panel,
                     focal_global_id=global_id,
@@ -2911,11 +2968,27 @@ class ChatScenarioEngine:
                     "effects_are_additive": False,
                     "reason": (
                         None if supported_teammate_estimates
+                        else provisional_teammate_panel_error
+                        if provisional_current_season_requested and provisional_teammate_panel_error
                         else discovery.get("reason")
                         if not discovery.get("teammate_global_ids")
                         else "all_named_teammate_cohorts_failed_support_or_identification_gates"
                     ),
                 }
+                if provisional_current_season_requested:
+                    teammate_exposure_estimate.update({
+                        "is_provisional": True,
+                        "minimum_current_season_games": 3,
+                        "current_season_rows_before_game_gate": provisional_teammate_rows_before_game_gate,
+                        "current_season_rows_after_game_gate": provisional_teammate_rows_after_game_gate,
+                    })
+                    for teammate_estimate in teammate_exposure_cohort_ats:
+                        teammate_estimate.update({
+                            "is_provisional": True,
+                            "minimum_current_season_games": 3,
+                            "current_season_rows_before_game_gate": provisional_teammate_rows_before_game_gate,
+                            "current_season_rows_after_game_gate": provisional_teammate_rows_after_game_gate,
+                        })
         latest = history.iloc[-1]
         previous = history.iloc[-2] if len(history) >= 2 else None
         observed_change_decomposition = {
