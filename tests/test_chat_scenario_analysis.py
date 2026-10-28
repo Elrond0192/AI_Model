@@ -879,6 +879,33 @@ def test_current_season_team_switch_cohort_is_separate_and_provisional():
     assert attribution["status"] == "inconclusive"
 
 
+def test_current_season_cohort_allows_two_stable_pre_outcome_seasons_without_pretrend_leakage():
+    current_year = int(pd.Timestamp.utcnow().year)
+    engine = _engine()
+    _add_current_season_team_switch_fixture(engine, current_year)
+
+    # Simulate players whose EL history starts at t-2. The current transition
+    # can be observed, but the t-3->t-2 covariate must remain missing.
+    data = engine.data
+    data["player_stats"] = data["player_stats"][
+        data["player_stats"]["season"].astype(int) >= current_year - 2
+    ].copy()
+    data["team_season_stats"] = data["team_season_stats"][
+        data["team_season_stats"]["season"].astype(int) >= current_year - 2
+    ].copy()
+
+    panel = engine._build_team_switch_causal_panel(
+        10, "RS", current_year, include_in_progress_outcome=True
+    )
+    assert not panel.empty
+    assert set(panel["transition_season"].astype(int)) == {current_year}
+    assert panel["pretrend_delta_bb_rating"].isna().all()
+    assert panel["pretrend_placebo_delta_bb_rating"].notna().all()
+    assert bool(
+        panel.loc[panel["global_id"] == "PLAYER-1", "team_changed"].iloc[0]
+    ) is True
+
+
 def test_causal_team_effect_joins_descriptive_history_by_canonical_team_identity():
     engine = _engine()
     data = engine.data
