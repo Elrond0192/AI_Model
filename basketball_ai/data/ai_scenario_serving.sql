@@ -1380,6 +1380,7 @@ BEGIN
                     "AI_Source"."ScenarioLineupStats",
                     "AI_Source"."SimulationPbpEvents",
                     "AI_Source"."SimulationLineupStints",
+                    "AI_Source"."SimulationLineupGameStints",
                     "AI_Source"."SimulationPlayTypeStats",
                     "AI_Source"."SimulationShotProfiles",
                     "AI_Source"."SimulationCausalPanel",
