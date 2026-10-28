@@ -2179,6 +2179,7 @@ def training(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 
 @app.post("/admin-api/training/start")
 def start_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     with STATE.lock:
         if STATE.data is None:
             raise HTTPException(status_code=400, detail="Carica prima un profilo database")
@@ -3816,6 +3817,7 @@ def _run_data_onboarding(
             active_cancel_key=None,
             warnings=warnings,
             training_failures=training_failures,
+            cancel_requested=False,
             finished_at=_utcnow(),
         )
         _audit(
@@ -3831,6 +3833,7 @@ def _run_data_onboarding(
             progress=int(DATA_ONBOARDING_JOB.get("progress") or 0),
             message="Aggiornamento interrotto in un punto sicuro. Le operazioni già concluse restano applicate; nessun candidate è stato promosso.",
             active_cancel_key=None,
+            cancel_requested=False,
             finished_at=_utcnow(),
         )
         _audit("league_season_onboarding_cancelled", actor, active_profile, json.dumps({"seasons": seasons}))
@@ -3843,6 +3846,7 @@ def _run_data_onboarding(
             message="Aggiornamento interrotto per un errore. Consulta i dettagli dell'ultimo passaggio.",
             error=error,
             active_cancel_key=None,
+            cancel_requested=False,
             finished_at=_utcnow(),
         )
         _record_data_onboarding_step("Errore", "failed", error)
@@ -3959,6 +3963,7 @@ def cancel_data_onboarding(user: dict[str, str] = Depends(_csrf)) -> dict[str, A
 
 @app.post("/admin-api/model-releases/{model}/promote")
 def promote_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Conferma richiesta")
     try:
@@ -3976,6 +3981,7 @@ def promote_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str,
 
 @app.post("/admin-api/model-releases/{model}/rollback")
 def rollback_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Conferma richiesta")
     try:
@@ -4076,6 +4082,7 @@ def registry(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 
 @app.post("/admin-api/registry/promote")
 def promote(payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     del user
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Conferma richiesta")
@@ -4090,6 +4097,7 @@ def promote(payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> d
 
 @app.post("/admin-api/registry/rollback")
 def rollback(payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     del user
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Conferma richiesta")
