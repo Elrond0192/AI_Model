@@ -3853,6 +3853,104 @@ def _run_data_onboarding(
 
 
 
+@app.post("/admin-api/data-onboarding/start")
+def start_data_onboarding(
+    payload: DataOnboardingPayload,
+    user: dict[str, str] = Depends(_csrf),
+) -> dict[str, Any]:
+    seasons = sorted(set(payload.seasons))
+    if len(seasons) != len(payload.seasons):
+        raise HTTPException(status_code=422, detail="Inserisci ogni stagione una sola volta.")
+    if any(season < 2000 or season > 2100 for season in seasons):
+        raise HTTPException(status_code=422, detail="Le stagioni devono essere comprese tra 2000 e 2100.")
+    if payload.rebuild_source_contract and user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Solo un amministratore può ricostruire i contratti SQL del database.")
+    with STATE.lock:
+        active_profile = STATE.active_profile
+        existing_jobs = {
+            "Prediction Model legacy": STATE.training,
+            "BB-Rating": STATE.bb_rating,
+            "Future Performance": STATE.future_performance,
+            "BB Prediction Model": STATE.bb_rating_prediction_job,
+            "Causal Attribution Model": STATE.causal_model_job,
+        }
+        busy = [label for label, job in existing_jobs.items() if job.get("status") in {"queued", "running"}]
+    with CAUSAL_REFRESH_LOCK:
+        if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
+            busy.append("refresh causale")
+        if CAUSAL_SUPPORT_DIAGNOSTICS_ACTIVE:
+            busy.append("diagnostica causale")
+    if busy:
+        raise HTTPException(status_code=409, detail="Operazione già in corso: " + ", ".join(busy))
+    if not active_profile:
+        raise HTTPException(status_code=400, detail="Seleziona prima un profilo PostgreSQL.")
+    with DATA_ONBOARDING_LOCK:
+        if DATA_ONBOARDING_JOB.get("status") in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="Aggiornamento completo già in corso.")
+        DATA_ONBOARDING_CANCEL_EVENT.clear()
+        DATA_ONBOARDING_JOB.update(
+            status="queued",
+            stage="In coda",
+            progress=0,
+            message="Aggiornamento completo accodato.",
+            seasons=seasons,
+            rebuild_source_contract=payload.rebuild_source_contract,
+            active_cancel_key=None,
+            results=[],
+            warnings=[],
+            training_failures=[],
+            cancel_requested=False,
+            error=None,
+            started_at=_utcnow(),
+            finished_at=None,
+        )
+        DATA_ONBOARDING_EXECUTOR.submit(
+            _run_data_onboarding,
+            seasons,
+            payload.rebuild_source_contract,
+            active_profile,
+            user["username"],
+        )
+        snapshot = json.loads(json.dumps(DATA_ONBOARDING_JOB, default=str))
+    _audit(
+        "league_season_onboarding_started",
+        user["username"],
+        active_profile,
+        json.dumps({"seasons": seasons, "rebuild_source_contract": payload.rebuild_source_contract}),
+    )
+    return {"ok": True, "profile": active_profile, "job": snapshot}
+
+
+@app.get("/admin-api/data-onboarding")
+def get_data_onboarding(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
+    del user
+    with DATA_ONBOARDING_LOCK:
+        return json.loads(json.dumps(DATA_ONBOARDING_JOB, default=str))
+
+
+@app.post("/admin-api/data-onboarding/cancel")
+def cancel_data_onboarding(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    with DATA_ONBOARDING_LOCK:
+        if DATA_ONBOARDING_JOB.get("status") not in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="Nessun aggiornamento completo attivo.")
+        DATA_ONBOARDING_CANCEL_EVENT.set()
+        active_key = DATA_ONBOARDING_JOB.get("active_cancel_key")
+        DATA_ONBOARDING_JOB["cancel_requested"] = True
+        DATA_ONBOARDING_JOB["message"] = "Interruzione richiesta; verrà applicata al prossimo checkpoint sicuro."
+    if active_key == "causal-panels":
+        CAUSAL_REFRESH_CANCEL_EVENT.set()
+    elif active_key:
+        with STATE.lock:
+            event = STATE.cancel_events.get(str(active_key))
+        if event is not None:
+            event.set()
+    _audit("league_season_onboarding_cancel_requested", user["username"], active_key or "between-steps")
+    with DATA_ONBOARDING_LOCK:
+        snapshot = json.loads(json.dumps(DATA_ONBOARDING_JOB, default=str))
+    return {"ok": True, "job": snapshot}
+
+
+
 @app.post("/admin-api/model-releases/{model}/promote")
 def promote_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
     if not payload.confirm:
