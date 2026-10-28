@@ -1269,6 +1269,8 @@ class ChatScenarioEngine:
             )
             estimate["teammate"] = self._player_name(int(teammate_id))
             estimate["focal_player"] = self._player_name(int(player_id))
+            estimate["data_cutoff_season"] = int(season)
+            estimate["is_provisional"] = int(season) == int(pd.Timestamp.utcnow().year)
             pair_support.append(estimate)
         pair_complementarity_model = pair_support
         pair_complementarity_model = sorted(
