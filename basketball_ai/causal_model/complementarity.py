@@ -524,7 +524,9 @@ def estimate_lineup_complementarity(
             "bootstrap_requested": int(bootstrap_replicates) if has_game_level else 0,
             "bootstrap_successful": int(len(bootstrap_effects)),
             "bootstrap_success_required": int(bootstrap_required),
-            "weighted_outcome_mean": round(float(np.average(y, weights=sample_weights)), 4),
+            "weighted_outcome_mean": round(
+                float(np.average(frame["_net_rtg"], weights=frame["_possessions"])), 4
+            ),
             "unique_lineup_count": int(len(frame)),
             "teammate_cell_lineups": int(cell_summary["11"]["lineup_rows"]),
             "teammate_cell_possessions": float(cell_summary["11"]["possessions"]),
