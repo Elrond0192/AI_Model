@@ -1629,7 +1629,8 @@ class ChatScenarioEngine:
         )
 
     def _build_teammate_exposure_causal_panel(
-        self, source_league, competition, through_season, teammate_global_id: str | None
+        self, source_league, competition, through_season, teammate_global_id: str | None,
+        *, include_in_progress_outcome: bool = False,
     ) -> pd.DataFrame:
         """Build named-teammate cohorts, or all teammates for one context.
 
@@ -1660,7 +1661,11 @@ class ChatScenarioEngine:
         frame = frame[frame["_year"].notna() & frame["_league_int"].notna()].copy()
         if frame.empty:
             return pd.DataFrame()
-        cutoff = min(int(through_season), int(pd.Timestamp.utcnow().year) - 1)
+        current_calendar_year = int(pd.Timestamp.utcnow().year)
+        latest_eligible_year = (
+            current_calendar_year if include_in_progress_outcome else current_calendar_year - 1
+        )
+        cutoff = min(int(through_season), latest_eligible_year)
         frame = frame[
             (frame["_league_int"] == _nullable_int(source_league))
             & (frame["_comp"] == normalize_competition(competition))
@@ -1926,6 +1931,7 @@ class ChatScenarioEngine:
                 "competition": normalize_competition(competition),
                 "transition_season": after_year,
                 "outcome": float(outcome),
+                "games_played_outcome": _finite(after.get("games_played"), np.nan),
                 "baseline_bb_rating": float(baseline),
                 "pretrend_delta_bb_rating": pretrend_delta,
                 "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
