@@ -753,7 +753,7 @@ def estimate_team_switch_att(
     """
     try:
         if model_spec is None:
-            from basketball_ai.causal_model.protocol import default_model_spec, load_active_model
+            from basketball_ai.causal_model.protocol import load_active_model
 
             if treatment_label in {"team_switch", "teammate_exposure"}:
                 active = load_active_model()
@@ -877,7 +877,6 @@ def estimate_teammate_exposure_att(
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
             return _unavailable("causal_model_release_unavailable:" + str(exc)[:180])
     else:
-        from basketball_ai.causal_model.protocol import default_model_spec
         base = model_spec
         teammate_spec = base.get("teammate_exposure")
         if not isinstance(teammate_spec, dict):
