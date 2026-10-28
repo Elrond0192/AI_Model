@@ -143,6 +143,7 @@ def test_teammate_exposure_att_requires_explicit_panel_contract():
     panel["teammate_global_id"] = ["TEAMMATE-X"] * len(panel)
     panel["league_key"] = "EL"
     panel["competition"] = "RS"
+    panel["focal_team_changed"] = False
     result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X")
     assert result["estimand"] == "observational_teammate_exposure_ATT"
     assert result["teammate_global_id"] == "TEAMMATE-X"
@@ -189,6 +190,7 @@ def test_teammate_exposure_att_rejects_mixed_context_and_missing_teammate():
     panel["teammate_global_id"] = ["TEAMMATE-X"] * len(panel)
     panel["league_key"] = "EL"
     panel["competition"] = "RS"
+    panel["focal_team_changed"] = False
     mixed = panel.copy()
     mixed.loc[mixed.index[-1], "competition"] = "PO"
     result = estimate_teammate_exposure_att(mixed, teammate_global_id="TEAMMATE-X")
