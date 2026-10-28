@@ -3559,11 +3559,12 @@ def _apply_onboarding_sql_contract(engine: Any, filename: str) -> None:
         raise RuntimeError(f"Il file SQL è vuoto: {filename}")
     raw_connection = engine.raw_connection()
     cursor = None
+    driver_connection = getattr(raw_connection, "driver_connection", raw_connection)
     try:
+        # The scripts contain multiple SQL statements and explicit BEGIN/COMMIT.
+        driver_connection.autocommit = True
         cursor = raw_connection.cursor()
-        # These trusted, version-controlled scripts carry their own transaction boundaries.
-        cursor.execute(script)
-        raw_connection.commit()
+        cursor.execute(script, prepare=False)
     except Exception:
         raw_connection.rollback()
         raise
@@ -3693,6 +3694,8 @@ def _run_data_onboarding(
                 for row in source_states
                 if str(row.get("status") or "").lower() not in {"available"}
             ]
+            if not source_states:
+                incomplete.append("nessun contesto registrato in SimulationSourceRefreshState")
             message = f"Refresh SQL completato per {season}; contesti registrati: {len(source_states)}."
             if incomplete:
                 warning = f"Stagione {season}: feed Simulation non tutti available ({', '.join(incomplete[:12])})."
