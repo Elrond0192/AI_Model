@@ -81,6 +81,52 @@ def test_lineup_complementarity_does_not_fit_when_any_counterfactual_cell_lacks_
     assert result["diagnostics"]["gate_failures"]
 
 
+def test_game_level_lineup_complementarity_reports_game_cluster_bootstrap_interval():
+    other_ids = list(range(3, 18))
+    lineups = {
+        "11": [(1, 2, *combo) for combo in combinations(other_ids, 3)],
+        "10": [(1, *combo) for combo in combinations(other_ids, 4)],
+        "01": [(2, *combo) for combo in combinations(other_ids, 4)],
+        "00": [combo for combo in combinations(other_ids, 5)],
+    }
+    rows = []
+    for game_index in range(12):
+        for cell, options in lineups.items():
+            for lineup_index, lineup in enumerate(options[:2]):
+                focal = int(1 in lineup)
+                teammate = int(2 in lineup)
+                rows.append({
+                    "game_id": f"game-{game_index:02d}",
+                    "league_key": "ITA1",
+                    "season": 2024,
+                    "competition": "RS",
+                    "team_id": 101,
+                    "opponent_team_id": 201 + (game_index % 2),
+                    "player_ids": ",".join(map(str, lineup)),
+                    "possessions": 150.0,
+                    "net_rtg": (
+                        -1.0 + game_index * 0.1 + 2.0 * focal + 3.0 * teammate
+                        + 8.0 * focal * teammate + (lineup_index * 0.1)
+                    ),
+                })
+    result = estimate_lineup_complementarity(
+        pd.DataFrame(rows),
+        focal_player_id=1,
+        teammate_player_id=2,
+    )
+
+    assert result["available"] is True
+    assert result["inference_available"] is True
+    assert result["status"] == "game_cluster_bootstrapped_adjusted_interaction"
+    assert result["confidence_interval_95"] is not None
+    assert result["confidence_interval_95"][0] > 0.0
+    assert result["diagnostics"]["game_level_data"] is True
+    assert result["diagnostics"]["distinct_games"] == 12
+    assert result["diagnostics"]["bootstrap_successful"] >= 80
+    assert result["causal_identification"] == "observational_adjusted_interaction_with_game_cluster_bootstrap"
+    assert result["is_causal"] is False
+
+
 def test_lineup_complementarity_requires_distinct_focal_and_teammate():
     result = estimate_lineup_complementarity(
         _synthetic_lineup_panel(),
