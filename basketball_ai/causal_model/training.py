@@ -6,6 +6,7 @@ fitted within each comparable league/competition cohort at inference time.
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -187,7 +188,7 @@ def train_causal_attribution_candidate(
     failures: list[str] = []
     if temporal_folds < int(policy["minimum_temporal_folds"]):
         failures.append("insufficient_temporal_folds")
-    if validated_cohorts < 8:
+    if validated_cohorts < int(policy["minimum_distinct_context_season_cohorts"]):
         failures.append("insufficient_validated_context_season_cohorts")
     if passed_folds < int(policy["minimum_passed_folds"]):
         failures.append("insufficient_passing_transition_seasons")
@@ -195,7 +196,7 @@ def train_causal_attribution_candidate(
         failures.append("propensity_specification_sensitivity_failed")
 
     now = datetime.now(timezone.utc)
-    candidate_id = now.strftime("%Y%m%dT%H%M%SZ") + "-causal-" + str(len(context_results))
+    candidate_id = now.strftime("%Y%m%dT%H%M%SZ") + "-causal-" + uuid.uuid4().hex[:8]
     candidate_dir = Path(model_root) / "candidates" / "causal-attribution" / candidate_id
     candidate_dir.mkdir(parents=True, exist_ok=False)
     validation = {
