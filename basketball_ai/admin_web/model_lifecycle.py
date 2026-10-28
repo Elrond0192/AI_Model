@@ -14,6 +14,7 @@ _MODEL_PATHS = {
     "bb-rating": ("bb_rating_calibration", "bb_rating_calibration.json"),
     "future-performance": ("future_performance", "metadata.json"),
     "bb-rating-prediction": ("bb_rating_future_prediction", "metadata.json"),
+    "causal-attribution": ("causal_attribution", "metadata.json"),
 }
 
 
@@ -83,6 +84,12 @@ def validate_artifact(model: str, directory: str | Path) -> dict[str, Any]:
         metrics = artifact.get("scenario_metrics") or {}
         if not metrics:
             return {"valid": False, "reason": "Per-scenario walk-forward metrics are missing"}
+    elif model == "causal-attribution":
+        from basketball_ai.causal_model.protocol import validate_model_artifact
+
+        causal_validation = validate_model_artifact(artifact)
+        if not causal_validation.get("valid"):
+            return causal_validation
     else:
         if artifact.get("status") != "fitted":
             return {"valid": False, "reason": "Future Performance metadata is not fitted"}
