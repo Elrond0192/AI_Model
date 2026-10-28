@@ -1212,9 +1212,10 @@ class ChatScenarioEngine:
 
         The default is completed-season-only and is used for persisted refreshes.
         An explicit chat-time request may separately evaluate the current season
-        as a provisional cohort; that panel must not be persisted or mixed with
-        completed-season outcomes. Treatment is an observed team switch, not a
-        player-specific causal effect.
+        as a provisional cohort with two stable pre-outcome seasons; its older
+        pretrend covariate is missing when no earlier season exists. That panel
+        must not be persisted or mixed with completed-season outcomes. Treatment
+        is an observed team switch, not a player-specific causal effect.
         """
         frame = self.data.get("player_stats", pd.DataFrame()).copy()
         empty = pd.DataFrame()
@@ -1454,6 +1455,39 @@ class ChatScenarioEngine:
                     before, after, year_before, year_after, team_before, team_after,
                     year_earlier, year_pre, earlier, pre_before,
                 ))
+
+            # Current-season players may have only t-2, t-1 and the current t
+            # row in this league. Permit that explicitly requested provisional
+            # transition when the team was stable in both pre-outcome seasons.
+            # The t-2->t-1 placebo remains observed; t-3->t-2 adjustment is
+            # marked missing and uses the estimator's explicit missingness flag.
+            # All cohort-support, overlap, balance, cluster and placebo gates
+            # remain enforced by estimate_team_switch_att.
+            has_current_transition = any(
+                int(pair[3]) == current_calendar_year for pair in candidate_pairs
+            )
+            if include_in_progress_outcome and not has_current_transition and len(group) >= 3:
+                pre_before = group.iloc[-3]
+                before = group.iloc[-2]
+                after = group.iloc[-1]
+                year_pre, year_before, year_after = (
+                    int(pre_before["_year"]), int(before["_year"]), int(after["_year"])
+                )
+                team_pre = str(pre_before.get("_team_key", "")).strip()
+                team_before = str(before.get("_team_key", "")).strip()
+                team_after = str(after.get("_team_key", "")).strip()
+                if (
+                    year_pre + 1 == year_before
+                    and year_before + 1 == year_after == current_calendar_year
+                    and team_pre
+                    and team_before
+                    and team_after
+                    and team_pre == team_before
+                ):
+                    candidate_pairs.append((
+                        before, after, year_before, year_after, team_before, team_after,
+                        None, year_pre, None, pre_before,
+                    ))
             if not candidate_pairs:
                 continue
             # Only score the latest valid transition for each player. Calling
@@ -1467,8 +1501,11 @@ class ChatScenarioEngine:
             bb_after = self._bb_rating_for_season(str(global_id), source_league, year_after, competition)
             if bb_before is None or bb_after is None:
                 continue
-            prior_older_bb = self._bb_rating_for_season(
-                str(global_id), source_league, year_earlier, competition
+            prior_older_bb = (
+                self._bb_rating_for_season(
+                    str(global_id), source_league, year_earlier, competition
+                )
+                if year_earlier is not None else None
             )
             prior_pre_bb = self._bb_rating_for_season(
                 str(global_id), source_league, year_pre, competition
