@@ -135,11 +135,13 @@ league/competition context in that season. Do not add three redundant jobs for
 the lower-level refresh procedures unless a specific partial rebuild is needed.
 A context refresh is not a model training, calibration or promotion.
 
-The **Model Releases → Refresh pannelli causali** buttons are separate manual
-maintenance actions. They rebuild the persisted team-switch or teammate-exposure
-observational cohorts across eligible completed league/competition contexts,
-write per-context counts/statuses and audit the run. They are not currently
-recurring scheduler task types and do not train or promote a model. Keep
+The **Model Releases → Causal Attribution Model → Manutenzione e diagnostica**
+controls are manual maintenance actions inside the model's single UX section.
+They rebuild the persisted team-switch or teammate-exposure observational cohorts
+across eligible completed league/competition contexts, write per-context
+counts/statuses and audit the run. Refresh the upstream Simulation/PBP/lineup
+feeds separately when those sources change. Causal-panel refreshes are not
+recurring scheduler tasks and do not train or promote a model. Keep
 `causal_team_effect` partial until out-of-time, placebo, sensitivity, uncertainty
 and production-contract validation pass.
 
