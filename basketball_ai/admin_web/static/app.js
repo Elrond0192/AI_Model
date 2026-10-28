@@ -510,7 +510,7 @@ async function renderModelReleases(){
     }
   };
   renderCausalModelJob(causalModelJob);
-  causalModelTrainButton?.addEventListener('click',async()=>{
+  if(causalModelTrainButton)causalModelTrainButton.onclick=async()=>{
     causalModelTrainButton.disabled=true;
     try{
       const started=await api('/admin-api/causal-model/train',{method:'POST',body:{}});
@@ -518,7 +518,7 @@ async function renderModelReleases(){
       toast('Validazione del Causal Attribution Model avviata');
       await renderModelReleases();
     }catch(e){toast(e.message,'error');causalModelTrainButton.disabled=false;}
-  });
+  };
   if(causalModelCancelButton)causalModelCancelButton.onclick=async()=>{
     causalModelCancelButton.disabled=true;
     try{
