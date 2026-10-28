@@ -709,12 +709,24 @@ def _estimate_team_switch_att_impl(
             },
             "assumptions": [
                 "No unmeasured confounding after conditioning on recorded pre-treatment covariates.",
-                "Consistency of the team-switch treatment definition.",
-                "Positivity/common support within the analyzed league and competition.",
+                (
+                    "Consistency of the newly observed shared-team relationship treatment."
+                    if treatment_label == "teammate_exposure"
+                    else "Consistency of the team-context-decline treatment."
+                    if treatment_label == "team_context_decline"
+                    else "Consistency of the team-switch treatment definition."
+                ),
+                "Positivity/common support within the analyzed league and competition and, for teammate exposure, within the named-teammate risk set.",
                 "BB-Rating calibration is comparable across the included seasons.",
             ],
             "limitations": [
-                "Cohort-level ATT on BB-Rating change for observed switchers retained within common support; not all switchers or an individual player's causal effect.",
+                (
+                    "Cohort-level ATT for focal players with a newly observed named-teammate exposure retained within common support; not an individual player's causal effect."
+                    if treatment_label == "teammate_exposure"
+                    else "Cohort-level ATT for stayers with material team-context decline retained within common support; not an individual player's causal effect."
+                    if treatment_label == "team_context_decline"
+                    else "Cohort-level ATT on BB-Rating change for observed switchers retained within common support; not all switchers or an individual player's causal effect."
+                ),
                 "Observational estimate; it is not proof of causality and remains conditional on untestable assumptions.",
                 "The estimate must not be used if calibration releases or league/competition contexts are not comparable.",
             ],
