@@ -103,18 +103,14 @@ def load_active_model(root: str | Path | None = None) -> dict[str, Any]:
         artifact = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Promoted causal-attribution artifact is unreadable: {exc}") from exc
-    if not isinstance(artifact, dict) or artifact.get("model") != MODEL_ARTIFACT_NAME:
-        raise RuntimeError("Promoted causal-attribution artifact has an invalid model identifier")
-    spec = artifact.get("spec")
-    if not isinstance(spec, dict) or spec.get("feature_version") != FEATURE_VERSION:
-        raise RuntimeError("Promoted causal-attribution artifact has an incompatible feature contract")
-    if not artifact.get("model_version"):
-        raise RuntimeError("Promoted causal-attribution artifact is missing its model version")
+    status = validate_model_artifact(artifact)
+    if not status.get("valid"):
+        raise RuntimeError("Promoted causal-attribution artifact failed validation: " + str(status.get("reason")))
     return {
         "model": MODEL_ARTIFACT_NAME,
         "model_version": str(artifact["model_version"]),
         "release_status": "promoted",
-        "spec": spec,
+        "spec": artifact["spec"],
     }
 
 
