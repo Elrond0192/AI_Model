@@ -494,7 +494,7 @@ async function renderModelReleases(){
       ['TEAM · stagioni con gate superati',validation.passed_folds??'—'],
       ['TEAM · sensibilità modello',gateStatus(validation.propensity_specification_sensitivity_passed)],
       ['COMPAGNI · stagioni temporali valutate',teammate.temporal_folds??'—'],
-      ['COMPAGNI · coorti nuovo-compagno validate',teammate.validated_context_season_cohorts??'—'],
+      ['COMPAGNI · coorti nuovo-compagno validate',teammate.validated_context_teammate_cohorts??'—'],
       ['COMPAGNI · stagioni con gate superati',teammate.passed_folds??'—'],
       ['COMPAGNI · sensibilità modello',gateStatus(teammate.propensity_specification_sensitivity_passed)],
       ['Promozione consentita (entrambi i meccanismi)',output.promotion_gate_passed===true?'SÌ':output.promotion_gate_passed===false?'NO':'—']
