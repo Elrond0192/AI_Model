@@ -59,6 +59,7 @@ DEFAULT_SPEC: dict[str, Any] = {
     "validation_policy": {
         "minimum_temporal_folds": 5,
         "minimum_distinct_transition_seasons": 3,
+        "minimum_distinct_context_season_cohorts": 8,
         "minimum_passed_folds": 3,
         "maximum_propensity_specification_effect_spread_bb_rating_points": 3.0,
         "propensity_sensitivity_c_values": [0.25, 0.5, 1.0],
@@ -156,6 +157,8 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         return {"valid": False, "reason": "Insufficient temporal validation folds"}
     if int(validation.get("distinct_transition_seasons") or 0) < required["minimum_distinct_transition_seasons"]:
         return {"valid": False, "reason": "Insufficient distinct transition seasons"}
+    if int(validation.get("validated_context_season_cohorts") or 0) < required["minimum_distinct_context_season_cohorts"]:
+        return {"valid": False, "reason": "Insufficient validated context-season cohorts"}
     if int(validation.get("passed_folds") or 0) < required["minimum_passed_folds"]:
         return {"valid": False, "reason": "Insufficient passing temporal folds"}
     if validation.get("propensity_specification_sensitivity_passed") is not True:
