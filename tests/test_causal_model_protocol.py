@@ -42,6 +42,10 @@ def test_protocol_artifact_must_pass_temporal_and_sensitivity_gates():
     artifact["validation"]["temporal_folds"] = 2
     assert validate_model_artifact(artifact)["valid"] is False
 
+    artifact = _passing_artifact()
+    artifact["spec"]["validation_policy"]["minimum_temporal_folds"] = 1
+    assert validate_model_artifact(artifact)["valid"] is False
+
 
 def test_active_protocol_loads_only_a_valid_promoted_release(tmp_path):
     root = tmp_path / "causal_attribution"
