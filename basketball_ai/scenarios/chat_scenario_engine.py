@@ -1205,14 +1205,16 @@ class ChatScenarioEngine:
             "teammate_associations": teammate_associations,
         }
 
-    def _build_team_switch_causal_panel(self, source_league, competition, through_season):
-        """Build one latest completed transition per canonical player identity.
+    def _build_team_switch_causal_panel(
+        self, source_league, competition, through_season, *, include_in_progress_outcome: bool = False
+    ):
+        """Build one latest valid transition per canonical player identity.
 
-        The outcome is always the canonical BB-Rating, never the source rating.
-        Current-calendar-year seasons are conservatively excluded as potentially
-        in progress. Treatment is an observed team switch between adjacent
-        completed seasons; this is observational cohort evidence, not a
-        player-specific counterfactual.
+        The default is completed-season-only and is used for persisted refreshes.
+        An explicit chat-time request may separately evaluate the current season
+        as a provisional cohort; that panel must not be persisted or mixed with
+        completed-season outcomes. Treatment is an observed team switch, not a
+        player-specific causal effect.
         """
         frame = self.data.get("player_stats", pd.DataFrame()).copy()
         empty = pd.DataFrame()
@@ -1225,11 +1227,15 @@ class ChatScenarioEngine:
         frame = frame[frame["_year"].notna() & frame["_league_int"].notna()].copy()
         if frame.empty:
             return empty
-        completed_cutoff = min(int(through_season), int(pd.Timestamp.utcnow().year) - 1)
+        current_calendar_year = int(pd.Timestamp.utcnow().year)
+        outcome_cutoff = min(
+            int(through_season),
+            current_calendar_year if include_in_progress_outcome else current_calendar_year - 1,
+        )
         frame = frame[
             (frame["_league_int"] == _nullable_int(source_league))
             & (frame["_comp"] == normalize_competition(competition))
-            & (frame["_year"] <= completed_cutoff)
+            & (frame["_year"] <= outcome_cutoff)
         ].copy()
         if frame.empty:
             return empty
@@ -1333,7 +1339,7 @@ class ChatScenarioEngine:
         team_stats = team_stats[
             (team_stats["_league_int"] == _nullable_int(source_league))
             & (team_stats["_comp"] == normalize_competition(competition))
-            & (team_stats["_year"] <= completed_cutoff)
+            & (team_stats["_year"] <= outcome_cutoff)
         ].copy()
 
         def team_strength(team_key, year):
@@ -1496,6 +1502,8 @@ class ChatScenarioEngine:
                 "treatment": int(team_before != team_after),
                 "outcome": float(bb_after),
                 "baseline_bb_rating": float(bb_before),
+                "games_played_pre": _finite(before.get("games_played"), np.nan),
+                "games_played_outcome": _finite(after.get("games_played"), np.nan),
                 "pretrend_delta_bb_rating": pretrend_delta,
                 "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
                 "team_pre_id": team_before,
