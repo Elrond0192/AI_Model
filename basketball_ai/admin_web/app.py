@@ -3806,6 +3806,34 @@ def _run_data_onboarding(
         )
         _check_data_onboarding_cancelled()
 
+        with engine.connect() as connection:
+            metric_rating_store_present = bool(
+                connection.execute(
+                    text('SELECT to_regclass(\'"AI"."MetricDistribution"\') IS NOT NULL')
+                ).scalar()
+            )
+        if metric_rating_store_present:
+            metric_warning = (
+                "AI.MetricDistribution esiste, ma le distribuzioni Metric Rating (RAPTOR/LEBRON/VORP) "
+                "non sono state ricalcolate: il backfill repository attuale è basato su CSV/POC e "
+                "la sorgente canonica ha ancora la limitazione NULL→0 per alcuni valori metrici. "
+                "Serve il backfill DB production-safe separato prima di servire la nuova distribuzione."
+            )
+            warnings.append(metric_warning)
+            _record_data_onboarding_step(
+                "Metric Rating distributions",
+                "skipped",
+                metric_warning,
+                {"store_present": True, "refreshed": False},
+            )
+        else:
+            _record_data_onboarding_step(
+                "Metric Rating distributions",
+                "skipped",
+                "Store AI.MetricDistribution non presente: Metric Rating Engine non risulta installato nel profilo selezionato.",
+                {"store_present": False, "refreshed": False},
+            )
+
         for kind, label, progress in (
             ("team_switch", "Refresh coorti causal team-switch", 36),
             ("teammate_exposure", "Refresh coorti causal teammate-exposure", 43),
