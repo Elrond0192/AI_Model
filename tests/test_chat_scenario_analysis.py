@@ -1205,6 +1205,11 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
     assert beta_association["possessions_with_both"] == 150
     assert beta_association["possessions_with_player_without_teammate"] == 150
     assert beta_association["difference"] == 0.0
+    pair_complementarity = lineup["pair_complementarity_model"]
+    assert pair_complementarity
+    assert all(item["is_causal"] is False for item in pair_complementarity)
+    assert all(item["is_individual_bb_rating_effect"] is False for item in pair_complementarity)
+    assert all(item["outcome"] == "team_lineup_net_rating" for item in pair_complementarity)
     assert payload["team_switches"]
     switch = payload["team_switches"][-1]
     assert switch["bb_rating_change"] == -7
@@ -1226,6 +1231,7 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
     assert absent_lineup["status"] == "unavailable"
     assert absent_lineup["is_causal"] is False
     assert absent_lineup["teammate_associations"] == []
+    assert absent_lineup["pair_complementarity_model"] == []
     assert result_without_lineups["result"]["causal_effect"] is None
 
 
