@@ -128,6 +128,14 @@ def test_teammate_estimator_uses_promoted_teammate_estimand(monkeypatch):
         "league_key": ["ITA1", "ITA1"],
         "competition": ["RS", "RS"],
         "treatment": [1, 0],
+        "outcome": [48.0, 52.0],
+        "baseline_bb_rating": [50.0, 50.0],
+        "minutes_pre": [28.0, 24.0],
+        "usage_pre": [0.22, 0.18],
+        "age_pre": [27.0, 29.0],
+        "team_strength_pre": [2.0, 0.5],
+        "transition_season": [2024, 2024],
+        "role_pre": ["forward", "guard"],
         "team_pre_id": [10, 20],
         "team_post_id": [10, 20],
         "focal_team_changed": [False, False],
@@ -154,7 +162,7 @@ def test_candidate_promotion_requires_teammate_exposure_gates():
     ]
     result = validate_model_artifact(artifact)
     assert result["valid"] is False
-    assert "Promotion gates failed" in result["reason"]
+    assert "promotion gates failed" in result["reason"]
 
 
 def test_team_switch_estimator_uses_active_protocol_hyperparameter(monkeypatch):
@@ -310,5 +318,5 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
     artifact = result["artifact"]
     assert artifact["promotion_gate_passed"] is False
     assert "insufficient_validated_context_season_cohorts" in artifact["validation"]["gate_failures"]
-    assert "propensity_specification_sensitivity_failed" in artifact["validation"]["gate_failures"]
+    assert "team_switch_propensity_specification_sensitivity_failed" in artifact["validation"]["gate_failures"]
     assert validate_model_artifact(artifact)["valid"] is False
