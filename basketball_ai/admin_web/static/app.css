@@ -537,6 +537,14 @@ input:focus,select:focus,textarea:focus{border-color:#4e7fc5!important;box-shado
 }
 #causal-refresh-result{white-space:pre-wrap;line-height:1.5;margin-top:12px}
 #causal-refresh-team-switch,#causal-refresh-teammate{min-height:40px}
+.causal-maintenance{margin-top:18px;padding-top:15px;border-top:1px solid var(--line)}
+.causal-maintenance>summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none;font-size:12px;font-weight:750;color:var(--text)}
+.causal-maintenance>summary::-webkit-details-marker{display:none}
+.causal-maintenance>summary::after{content:"+";margin-left:auto;color:var(--cyan);font-size:18px;line-height:1}
+.causal-maintenance[open]>summary::after{content:"−"}
+.causal-maintenance-body{display:grid;gap:12px;padding-top:14px}
+.causal-maintenance-body>p{margin:0;line-height:1.6}
+@media(max-width:640px){.causal-maintenance-body .button-row{align-items:stretch;flex-direction:column}.causal-maintenance-body .button-row .btn{width:100%}}
 @media(max-width:720px){
   .schedule-league-options{width:min(240px,calc(100vw - 40px))}
   .schedule-league-option{padding:3px 5px}
