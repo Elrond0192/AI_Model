@@ -671,7 +671,7 @@ def _estimate_team_switch_att_impl(
             "treatment": (
                 "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10"
                 if treatment_label == "team_context_decline"
-                else "newly_observed_shared_team_relationship_between_completed_seasons"
+                else "new_teammate_joins_focal_team_while_focal_team_stays_constant"
                 if treatment_label == "teammate_exposure"
                 else "team_switch_between_consecutive_completed_seasons"
             ),
@@ -895,7 +895,7 @@ def estimate_teammate_exposure_att(
         model_spec=spec,
     )
     result["estimand"] = "observational_teammate_exposure_ATT"
-    result["treatment"] = "newly_observed_shared_team_relationship_between_completed_seasons"
+    result["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
     result["teammate_global_id"] = str(teammate_global_id)
     result["outcome"] = "change_in_next_observed_season_canonical_bb_rating_points"
     result["causal_model"] = {
@@ -980,7 +980,7 @@ def persist_causal_panel(
     for identity_column in ("team_pre_id", "team_post_id"):
         frame[identity_column] = pd.to_numeric(frame[identity_column], errors="coerce").astype("Int64")
     treatment_definition = (
-        "newly_observed_shared_team_relationship_between_completed_seasons"
+        "new_teammate_joins_focal_team_while_focal_team_stays_constant"
         if source_type.strip() == "teammate_exposure"
         else "team_switch_between_adjacent_completed_seasons"
     )
