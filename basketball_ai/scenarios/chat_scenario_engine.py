@@ -2820,6 +2820,7 @@ class ChatScenarioEngine:
             if requested_player_transition is None:
                 player_specific_team_attribution.update({
                     "status": "inconclusive",
+                    "exposure": "undetermined",
                     "reason": "requested_current_season_transition_not_available",
                     "interpretation": (
                         f"Non è disponibile una transizione canonica consecutiva {season - 1}->{season} "
