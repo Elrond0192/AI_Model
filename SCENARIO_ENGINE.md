@@ -20,6 +20,7 @@ source/target competition, season, style, role, usage/minutes and roster changes
 | `lineup_fit` | Pairwise complementarity across a proposed group | analytical basketball fit |
 | `style_change` | Counterfactual pace/3P rate/creation/usage/team efficiency | strict ensemble with a synthetic bounded team context when supported |
 | `player_role_change` | Counterfactual minutes, usage or role | strict ensemble with a synthetic bounded player context |
+| `causal_team_effect` | Team-switch and named-teammate ATT plus supporting pair-complementarity evidence | versioned doubly-robust ATT; game-level additive-adjusted lineup interaction when support permits, not an individual causal effect |
 | `team_add_player` | What-if acquisition into a target team's rotation | walk-forward-validated historical roster-transition model when validation passes |
 | `team_replace_player` | Explicit incoming/outgoing player replacement | same validated acquisition-impact model with an explicit outgoing player |
 | `best_team_fit` | Rank target-league teams for a player | scenario ranking |
