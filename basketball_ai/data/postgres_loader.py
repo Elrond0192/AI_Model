@@ -392,6 +392,7 @@ def _normalise_ids(data: dict[str, pd.DataFrame]) -> None:
     optional_id_columns = {
         "pbp_events": ("player_id", "offensive_player_id", "defender_id", "team_id", "opponent_team_id"),
         "lineup_stints": ("team_id", "opponent_team_id", "offense_player_id", "defense_player_id"),
+        "lineup_game_stints": ("team_id", "opponent_team_id"),
         "play_type_stats": ("player_id", "team_id", "opponent_team_id"),
         "shot_profiles": ("player_id", "team_id"),
     }
