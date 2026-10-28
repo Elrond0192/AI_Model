@@ -3333,7 +3333,6 @@ def _causal_model_training_worker(
         _check_cancelled(cancel_event)
 
         def report_progress(value: int, message: str) -> None:
-            _check_cancelled(cancel_event)
             _set_causal_model_job(
                 stage="Validazione temporale",
                 progress=int(max(5, min(95, value))),
