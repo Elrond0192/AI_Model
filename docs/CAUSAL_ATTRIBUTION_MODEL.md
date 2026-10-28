@@ -5,8 +5,10 @@
 The Causal Attribution Model is a versioned causal-estimation protocol used to
 answer a narrow question: for a player whose BB-Rating changed after a team
 switch, what is the estimated average change associated with switching teams
-relative to comparable non-switchers in the same league, competition and
-transition season?
+relative to comparable non-switchers? Separately, for a newly observed shared-team
+relationship, what is the cohort-level change associated with exposure to that
+named teammate relative to focal players without that exposure? Both comparisons
+are restricted to comparable league, competition and transition-season cohorts.
 
 It is deliberately separate from BB-Rating calibration and the BB Prediction
 Model. It does not replace the canonical 1–100 BB-Rating outcome, and it does
@@ -24,10 +26,12 @@ versioned protocol is the model contract governing that comparison.
 1. In **Model Releases**, choose **Valida / crea candidate** under Causal
    Attribution Model. The job uses the selected PostgreSQL profile and canonical
    BB-Rating engine, and excludes the current in-progress season.
-2. For each historical transition, the job constructs a context-specific cohort
-   for one league and competition. It evaluates the pre-registered doubly robust
-   ATT under the primary propensity specification and the documented sensitivity
-   values C = 0.25, 0.5 and 1.0.
+2. The job validates two separate estimands. Team-switch cohorts compare movers
+   with non-movers in one league/competition/transition season. Teammate-exposure
+   cohorts are additionally split by canonical teammate identity; a focal player
+   exposed to several new teammates is never counted several times inside one
+   named-teammate ATT. Each cohort is evaluated under the pre-registered doubly
+   robust ATT and sensitivity values C = 0.25, 0.5 and 1.0.
 3. The candidate is written under
    models_saved/candidates/causal-attribution/<candidate-id>/metadata.json.
    It records the protocol, source cutoff, per-context results, transition-season
@@ -51,12 +55,14 @@ greater than 0.25, at least 10 team clusters, and a pre-treatment placebo with
 the required support, balance and 95% confidence interval within +/-2
 BB-Rating points.
 
-The candidate must also demonstrate at least five historical transition-year
-folds, at least eight context-season cohorts with supported estimates and
+Both mechanisms must independently demonstrate at least five historical
+transition-year folds, at least eight supported context-season cohorts with
 passing propensity sensitivity, and at least three transition years with a
-passing cohort. The supported cohorts must have effects within 3 BB-Rating
-points across the configured propensity C values. These thresholds are
-pre-registered in the versioned protocol and cannot be lowered by the trainer.
+passing cohort. For teammate exposure, each cohort is specific to one named
+canonical teammate in addition to league, competition and transition season.
+Supported cohorts must have effects within 3 BB-Rating points across the
+configured propensity C values. These thresholds are pre-registered in the
+versioned protocol and cannot be lowered by the trainer.
 
 A candidate that fails any required gate remains unpromotable. This is a valid
 and useful outcome when the data do not identify the effect.
@@ -80,6 +86,8 @@ and useful outcome when the data do not identify the effect.
 ## Regression safety
 
 The Causal Attribution Model has its own candidate directory and release key
-(causal-attribution). It must not overwrite BB-Rating, Future Performance or
-BB Prediction Model artifacts. Rebuilding its code does not train those models;
-building a candidate does not promote it automatically.
+(causal-attribution). Its release includes both team-switch and named-teammate
+exposure specifications, with independently reported gate status. It must not
+overwrite BB-Rating, Future Performance or BB Prediction Model artifacts.
+Rebuilding its code does not train those models; building a candidate does not
+promote it automatically.
