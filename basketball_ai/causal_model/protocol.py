@@ -66,7 +66,7 @@ DEFAULT_SPEC: dict[str, Any] = {
     },
     "teammate_exposure": {
         "estimand": "average_treatment_effect_on_treated_new_teammate_exposures",
-        "treatment": "newly_observed_shared_team_relationship_between_completed_seasons",
+        "treatment": "new_teammate_joins_focal_team_while_focal_team_stays_constant",
         "feature_version": FEATURE_VERSION,
         "estimator": "doubly_robust_AIPW_ATT",
         "target": "change_in_next_observed_season_canonical_bb_rating_points",
