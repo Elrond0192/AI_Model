@@ -531,6 +531,10 @@ def test_teammate_exposure_panel_uses_canonical_bb_rating_and_roster_context():
     assert "PLAYER-3" not in set(panel["global_id"])
     assert 1 <= focal_alpha["outcome"] <= 100
     assert "rating" not in panel.columns
+    assert "pretrend_delta_bb_rating" in panel.columns
+    assert "pretrend_placebo_delta_bb_rating" in panel.columns
+    assert "focal_team_changed" in panel.columns
+    assert "teammate_team_changed" in panel.columns
 
     # A global refresh should emit the equivalent named slice for every
     # eligible teammate in this league/competition, in one context build.
