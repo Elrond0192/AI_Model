@@ -837,6 +837,22 @@ def estimate_teammate_exposure_att(
     ].copy()
     if frame.empty:
         return _unavailable("named_teammate_not_in_panel")
+    # Identify a teammate-arrival effect independently of the focal player's
+    # own transfer: primary teammate cohorts retain only focal players whose
+    # team identity stayed stable across baseline and outcome seasons.
+    if "focal_team_changed" in frame.columns:
+        changed = frame["focal_team_changed"].astype("string").str.strip().str.lower().isin(
+            {"true", "1", "yes"}
+        )
+        frame = frame[~changed].copy()
+    elif {"team_pre_id", "team_post_id"}.issubset(frame.columns):
+        team_pre = pd.to_numeric(frame["team_pre_id"], errors="coerce")
+        team_post = pd.to_numeric(frame["team_post_id"], errors="coerce")
+        frame = frame[team_pre.notna() & team_post.notna() & team_pre.eq(team_post)].copy()
+    elif require_pretrend_validation:
+        return _unavailable("focal_team_stability_required_for_teammate_effect")
+    if frame.empty:
+        return _unavailable("no_focal_team_stayers_for_named_teammate_exposure")
     contexts = frame[["league_key", "competition"]].dropna().drop_duplicates()
     if len(contexts) != 1:
         return _unavailable("teammate_panel_mixes_league_or_competition", rows=len(frame))
