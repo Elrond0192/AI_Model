@@ -527,7 +527,7 @@ async function renderModelReleases(){
   $('#bb-rating-prediction-job').innerHTML='<div class="job-head"><div><div class="job-status">'+esc(job.stage||'Ready')+'</div><div class="job-message">'+esc(job.error||job.message||'Nessun training eseguito.')+'</div></div><span class="registry-badge '+(['running','queued'].includes(job.status)?'candidate':'')+'">'+esc(job.status||'idle')+'</span></div>'+
     outputMarkup+
     progressMarkup(job);
-  if(['running','queued'].includes(job.status)) {
+  if(['running','queued'].includes(job.status)&&!onboardingActive) {
     $('#bb-rating-prediction-job').insertAdjacentHTML('beforeend','<div class="button-row"><button id="bb-rating-prediction-cancel" class="btn btn-danger btn-small" '+(job.cancel_requested?'disabled':'')+'>'+(job.cancel_requested?'Interruzione richiesta…':'Interrompi training')+'</button></div>');
     const cancel=$('#bb-rating-prediction-cancel');
     cancel.onclick=async()=>{cancel.disabled=true;try{await api('/admin-api/jobs/bb-rating-prediction/cancel',{method:'POST',body:{}});toast('Interruzione training richiesta');await renderModelReleases();}catch(e){toast(e.message,'error');cancel.disabled=false;}};
@@ -576,7 +576,7 @@ async function renderModelReleases(){
       causalModelTrainButton.textContent=active?'Validazione in corso…':'Valida / crea candidate';
     }
     if(causalModelCancelButton){
-      causalModelCancelButton.classList.toggle('hidden',!active);
+      causalModelCancelButton.classList.toggle('hidden',!active||onboardingActive);
       causalModelCancelButton.disabled=onboardingActive||!active||!!current.cancel_requested;
       causalModelCancelButton.textContent=current.cancel_requested?'Interruzione richiesta…':'Interrompi training';
     }
@@ -609,9 +609,9 @@ async function renderModelReleases(){
     if(causalProgress)causalProgress.innerHTML=progressMarkup(job);
     const cancelAvailable=['queued','running'].includes(job.status);
     if(causalCancel){
-      causalCancel.classList.toggle('hidden',!cancelAvailable);
-      causalCancel.disabled=!cancelAvailable||!!job.cancel_requested;
-      causalCancel.textContent=job.cancel_requested?'Interruzione richiesta…':'Interrompi refresh';
+      causalCancel.classList.toggle('hidden',!cancelAvailable||onboardingActive);
+      causalCancel.disabled=!cancelAvailable||onboardingActive||!!job.cancel_requested;
+      causalCancel.textContent=onboardingActive?'Usa Interrompi sequenza':job.cancel_requested?'Interruzione richiesta…':'Interrompi refresh';
     }
     const lines=[job.message||'Refresh causale in attesa.'];
     if(job.stage)lines.unshift(job.stage+(Number.isFinite(Number(job.progress))?' · '+Number(job.progress)+'%':''));
