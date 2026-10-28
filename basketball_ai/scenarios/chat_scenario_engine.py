@@ -2831,69 +2831,69 @@ class ChatScenarioEngine:
                     if flags.notna().any():
                         teammate_panel["focal_team_changed"] = flags
 
-                provisional_teammate_rows_before_game_gate = 0
-                provisional_teammate_rows_after_game_gate = 0
-                provisional_teammate_panel_error = None
-                if provisional_current_season_requested:
-                    # Build a separate in-memory partial-season panel. Never mix
-                    # its incomplete 2026 outcomes with persisted completed seasons.
-                    try:
-                        raw_current_teammate_panel = self._build_teammate_exposure_causal_panel(
-                            source_league,
-                            competition,
-                            season,
-                            None,
-                            include_in_progress_outcome=True,
+            provisional_teammate_rows_before_game_gate = 0
+            provisional_teammate_rows_after_game_gate = 0
+            provisional_teammate_panel_error = None
+            if provisional_current_season_requested:
+                # Build a separate in-memory partial-season panel. Never mix
+                # its incomplete 2026 outcomes with persisted completed seasons.
+                try:
+                    raw_current_teammate_panel = self._build_teammate_exposure_causal_panel(
+                        source_league,
+                        competition,
+                        season,
+                        None,
+                        include_in_progress_outcome=True,
+                    )
+                    if (
+                        isinstance(raw_current_teammate_panel, pd.DataFrame)
+                        and not raw_current_teammate_panel.empty
+                        and "transition_season" in raw_current_teammate_panel.columns
+                    ):
+                        raw_current_teammate_panel = raw_current_teammate_panel[
+                            pd.to_numeric(
+                                raw_current_teammate_panel["transition_season"], errors="coerce"
+                            ).eq(int(season))
+                        ].copy()
+                    else:
+                        raw_current_teammate_panel = pd.DataFrame()
+                    provisional_teammate_rows_before_game_gate = int(
+                        len(raw_current_teammate_panel)
+                    )
+                    if (
+                        not raw_current_teammate_panel.empty
+                        and "games_played_outcome" in raw_current_teammate_panel.columns
+                    ):
+                        current_teammate_games = pd.to_numeric(
+                            raw_current_teammate_panel["games_played_outcome"], errors="coerce"
                         )
-                        if (
-                            isinstance(raw_current_teammate_panel, pd.DataFrame)
-                            and not raw_current_teammate_panel.empty
-                            and "transition_season" in raw_current_teammate_panel.columns
-                        ):
-                            raw_current_teammate_panel = raw_current_teammate_panel[
-                                pd.to_numeric(
-                                    raw_current_teammate_panel["transition_season"], errors="coerce"
-                                ).eq(int(season))
-                            ].copy()
-                        else:
-                            raw_current_teammate_panel = pd.DataFrame()
-                        provisional_teammate_rows_before_game_gate = int(
-                            len(raw_current_teammate_panel)
-                        )
-                        if (
-                            not raw_current_teammate_panel.empty
-                            and "games_played_outcome" in raw_current_teammate_panel.columns
-                        ):
-                            current_teammate_games = pd.to_numeric(
-                                raw_current_teammate_panel["games_played_outcome"], errors="coerce"
-                            )
-                            teammate_panel = raw_current_teammate_panel[
-                                current_teammate_games >= 3
-                            ].copy()
-                        else:
-                            teammate_panel = pd.DataFrame()
-                        provisional_teammate_rows_after_game_gate = int(len(teammate_panel))
-                        if provisional_teammate_rows_before_game_gate and teammate_panel.empty:
-                            provisional_teammate_panel_error = (
-                                "current_teammate_panel_failed_minimum_three_games_or_game_count_missing"
-                            )
-                        elif teammate_panel.empty:
-                            provisional_teammate_panel_error = (
-                                "current_teammate_panel_unavailable_for_requested_transition"
-                            )
-                    except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                        teammate_panel = raw_current_teammate_panel[
+                            current_teammate_games >= 3
+                        ].copy()
+                    else:
                         teammate_panel = pd.DataFrame()
+                    provisional_teammate_rows_after_game_gate = int(len(teammate_panel))
+                    if provisional_teammate_rows_before_game_gate and teammate_panel.empty:
                         provisional_teammate_panel_error = (
-                            "current_teammate_panel_build_failed:" + str(exc)[:180]
+                            "current_teammate_panel_failed_minimum_three_games_or_game_count_missing"
                         )
+                    elif teammate_panel.empty:
+                        provisional_teammate_panel_error = (
+                            "current_teammate_panel_unavailable_for_requested_transition"
+                        )
+                except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                    teammate_panel = pd.DataFrame()
+                    provisional_teammate_panel_error = (
+                        "current_teammate_panel_build_failed:" + str(exc)[:180]
+                    )
 
-                discovery = discover_focal_new_teammates(
-                    teammate_panel,
-                    focal_global_id=global_id,
-                    transition_season=season,
-                    league_key=str(self._league_key(source_league)).upper(),
-                    competition=normalize_competition(competition),
-                )
+            discovery = discover_focal_new_teammates(
+                teammate_panel,
+                focal_global_id=global_id,
+                transition_season=season,
+                league_key=str(self._league_key(source_league)).upper(),
+                competition=normalize_competition(competition),
+            )
 
             # By default, evaluate every newly exposed canonical teammate for this
             # exact transition. A supplied ID remains available for focused cohort
