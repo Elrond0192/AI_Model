@@ -480,7 +480,7 @@ async function renderModelReleases(){
     }
     const rebuild=!!onboardingRebuild?.checked;
     const message=rebuild
-      ?'La procedura applicherà ai_source_full.sql e ai_scenario_serving.sql, ricostruendo le tabelle canoniche. Poi aggiornerà le stagioni '+seasons.join(', ')+' e creerà candidate per tutti i modelli previsti. Nessuna release verrà promossa. Continuare?'
+      ?'La procedura applicherà ai_source_full.sql e ai_scenario_serving.sql, aggiornando il contratto canonico e i serving (non importa dati assenti dall’ETL). Poi aggiornerà le stagioni '+seasons.join(', ')+' e creerà candidate per tutti i modelli previsti. Nessuna release verrà promossa. Continuare?'
       :'La procedura aggiornerà le stagioni '+seasons.join(', ')+', ricostruirà le coorti causali e creerà candidate per i modelli previsti. Nessuna release verrà promossa. Continuare?';
     if(!confirm(message))return;
     onboardingStart.disabled=true;
