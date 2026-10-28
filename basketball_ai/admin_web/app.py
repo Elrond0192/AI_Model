@@ -3331,6 +3331,33 @@ def _causal_model_training_worker(
             purpose="training",
         )
         _check_cancelled(cancel_event)
+        observed_seasons = _seasons(data)
+        _, excluded_latest, blocking_seasons = _future_performance_training_seasons(observed_seasons)
+        if blocking_seasons:
+            raise RuntimeError(
+                "Il ciclo di vita stagionale contiene stagioni bloccate o non valide: "
+                + ", ".join(map(str, blocking_seasons))
+                + ". Correggi il registro prima della validazione causale."
+            )
+        if excluded_latest:
+            data = dict(data)
+            data["causal_excluded_seasons"] = list(excluded_latest)
+            excluded = set(excluded_latest)
+            for key in ("player_stats", "team_season_stats"):
+                frame = data.get(key)
+                if isinstance(frame, pd.DataFrame) and "season" in frame.columns:
+                    frame = frame.copy()
+                    frame["_causal_season_year"] = frame["season"].map(
+                        lambda value: (
+                            int(str(value).split("-")[0])
+                            if value is not None and str(value).strip() else None
+                        )
+                    )
+                    data[key] = frame[
+                        ~frame["_causal_season_year"].isin(excluded)
+                    ].drop(columns=["_causal_season_year"]).reset_index(drop=True)
+        if not isinstance(data.get("player_stats"), pd.DataFrame) or data["player_stats"].empty:
+            raise RuntimeError("Nessuna stagione storica idonea dopo i controlli sul ciclo di vita")
 
         def report_progress(value: int, message: str) -> None:
             _set_causal_model_job(
