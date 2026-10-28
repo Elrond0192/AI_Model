@@ -409,7 +409,7 @@ async function renderModelReleases(){
   const job=prediction.job||{};
   const release=prediction.release||{};
   const fmtRelease=(m)=>{
-    const prod=m.production||{},cand=m.candidate||{},prev=m.previous||{};
+    const prod=m.production||{},cand=m.candidate||m.latest_invalid_candidate||{},prev=m.previous||{};
     return '<div class="summary-list">'+
       '<div class="summary-row"><span>Production</span><strong>'+esc(prod.valid?'Validata':'Non valida / assente')+'</strong></div>'+
       '<div class="summary-row"><span>Versione produzione</span><strong>'+esc(prod.version||'—')+'</strong></div>'+
