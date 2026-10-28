@@ -63,11 +63,25 @@ causal effect. Production rollout still requires confirming SQL migration,
 database permissions, persisted panel coverage and row-level invariants in the
 target database.
 
-The current lineup source can support descriptive stint-level comparisons. It
-does not by itself provide a randomized assignment of teammates or lineups, and
-the observed team Net Rating is not the player's BB-Rating. The public outcome
-for player-performance attribution must remain the canonical BB-Rating 1–100;
-never substitute the native source-statistics `rating`.
+The version 1.1.0 protocol now adds a roster-complementarity evidence
+component alongside (not inside or added to) the two causal ATT estimands. The
+refresh procedure writes `AI_Source.SimulationLineupGameStints` from the mapped
+play-by-play lineups at game/team/opponent/five-player-lineup grain. The runtime
+fits the focal-player × teammate interaction after regularized additive player
+indicators and team-game context effects, and uses a game-cluster bootstrap
+interval only when the four lineup cells, possessions and distinct-game support
+pass their frozen gates. If game-level rows are unavailable, the season-aggregate
+fallback is labelled exploratory and returns no cluster interval. This evidence
+describes team lineup Net Rating, not the focal player's BB-Rating; a bootstrap
+interval does not remove selection or hidden confounding, and the coefficient
+must never be presented as a causal individual effect or summed into an ATT.
+
+The season-aggregated lineup source can support descriptive stint-level
+comparisons, and the new game-level feed supports better uncertainty estimation
+for adjusted pair-interaction evidence. Neither source randomizes the assignment
+of teammates or lineups, and team Net Rating is not the player's BB-Rating. The
+public outcome for player-performance attribution must remain the canonical
+BB-Rating 1–100; never substitute the native source-statistics `rating`.
 
 ## Proposed estimands (keep separate)
 
