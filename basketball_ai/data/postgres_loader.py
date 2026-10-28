@@ -571,6 +571,7 @@ def load_scenario_feeds(
         team_columns = {
             "pbp_events": ("team_id", "opponent_team_id"),
             "lineup_stints": ("team_id", "opponent_team_id"),
+            "lineup_game_stints": ("team_id", "opponent_team_id"),
             "play_type_stats": ("team_id", "opponent_team_id"),
             "shot_profiles": ("team_id",),
         }.get(feed, ())
