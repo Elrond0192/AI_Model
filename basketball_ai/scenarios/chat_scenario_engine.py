@@ -1205,14 +1205,17 @@ class ChatScenarioEngine:
             "teammate_associations": teammate_associations,
         }
 
-    def _build_team_switch_causal_panel(self, source_league, competition, through_season):
-        """Build one latest completed transition per canonical player identity.
+    def _build_team_switch_causal_panel(
+        self, source_league, competition, through_season, *, include_in_progress_outcome: bool = False
+    ):
+        """Build one latest valid transition per canonical player identity.
 
-        The outcome is always the canonical BB-Rating, never the source rating.
-        Current-calendar-year seasons are conservatively excluded as potentially
-        in progress. Treatment is an observed team switch between adjacent
-        completed seasons; this is observational cohort evidence, not a
-        player-specific counterfactual.
+        The default is completed-season-only and is used for persisted refreshes.
+        An explicit chat-time request may separately evaluate the current season
+        as a provisional cohort with two stable pre-outcome seasons; its older
+        pretrend covariate is missing when no earlier season exists. That panel
+        must not be persisted or mixed with completed-season outcomes. Treatment
+        is an observed team switch, not a player-specific causal effect.
         """
         frame = self.data.get("player_stats", pd.DataFrame()).copy()
         empty = pd.DataFrame()
@@ -1225,11 +1228,15 @@ class ChatScenarioEngine:
         frame = frame[frame["_year"].notna() & frame["_league_int"].notna()].copy()
         if frame.empty:
             return empty
-        completed_cutoff = min(int(through_season), int(pd.Timestamp.utcnow().year) - 1)
+        current_calendar_year = int(pd.Timestamp.utcnow().year)
+        outcome_cutoff = min(
+            int(through_season),
+            current_calendar_year if include_in_progress_outcome else current_calendar_year - 1,
+        )
         frame = frame[
             (frame["_league_int"] == _nullable_int(source_league))
             & (frame["_comp"] == normalize_competition(competition))
-            & (frame["_year"] <= completed_cutoff)
+            & (frame["_year"] <= outcome_cutoff)
         ].copy()
         if frame.empty:
             return empty
@@ -1333,7 +1340,7 @@ class ChatScenarioEngine:
         team_stats = team_stats[
             (team_stats["_league_int"] == _nullable_int(source_league))
             & (team_stats["_comp"] == normalize_competition(competition))
-            & (team_stats["_year"] <= completed_cutoff)
+            & (team_stats["_year"] <= outcome_cutoff)
         ].copy()
 
         def team_strength(team_key, year):
@@ -1448,6 +1455,39 @@ class ChatScenarioEngine:
                     before, after, year_before, year_after, team_before, team_after,
                     year_earlier, year_pre, earlier, pre_before,
                 ))
+
+            # Current-season players may have only t-2, t-1 and the current t
+            # row in this league. Permit that explicitly requested provisional
+            # transition when the team was stable in both pre-outcome seasons.
+            # The t-2->t-1 placebo remains observed; t-3->t-2 adjustment is
+            # marked missing and uses the estimator's explicit missingness flag.
+            # All cohort-support, overlap, balance, cluster and placebo gates
+            # remain enforced by estimate_team_switch_att.
+            has_current_transition = any(
+                int(pair[3]) == current_calendar_year for pair in candidate_pairs
+            )
+            if include_in_progress_outcome and not has_current_transition and len(group) >= 3:
+                pre_before = group.iloc[-3]
+                before = group.iloc[-2]
+                after = group.iloc[-1]
+                year_pre, year_before, year_after = (
+                    int(pre_before["_year"]), int(before["_year"]), int(after["_year"])
+                )
+                team_pre = str(pre_before.get("_team_key", "")).strip()
+                team_before = str(before.get("_team_key", "")).strip()
+                team_after = str(after.get("_team_key", "")).strip()
+                if (
+                    year_pre + 1 == year_before
+                    and year_before + 1 == year_after == current_calendar_year
+                    and team_pre
+                    and team_before
+                    and team_after
+                    and team_pre == team_before
+                ):
+                    candidate_pairs.append((
+                        before, after, year_before, year_after, team_before, team_after,
+                        None, year_pre, None, pre_before,
+                    ))
             if not candidate_pairs:
                 continue
             # Only score the latest valid transition for each player. Calling
@@ -1461,8 +1501,11 @@ class ChatScenarioEngine:
             bb_after = self._bb_rating_for_season(str(global_id), source_league, year_after, competition)
             if bb_before is None or bb_after is None:
                 continue
-            prior_older_bb = self._bb_rating_for_season(
-                str(global_id), source_league, year_earlier, competition
+            prior_older_bb = (
+                self._bb_rating_for_season(
+                    str(global_id), source_league, year_earlier, competition
+                )
+                if year_earlier is not None else None
             )
             prior_pre_bb = self._bb_rating_for_season(
                 str(global_id), source_league, year_pre, competition
@@ -1496,6 +1539,8 @@ class ChatScenarioEngine:
                 "treatment": int(team_before != team_after),
                 "outcome": float(bb_after),
                 "baseline_bb_rating": float(bb_before),
+                "games_played_pre": _finite(before.get("games_played"), np.nan),
+                "games_played_outcome": _finite(after.get("games_played"), np.nan),
                 "pretrend_delta_bb_rating": pretrend_delta,
                 "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
                 "team_pre_id": team_before,
@@ -1994,6 +2039,13 @@ class ChatScenarioEngine:
 
         season = int(spec["season"])
         competition = normalize_competition(spec["competition"])
+        current_calendar_year = int(pd.Timestamp.utcnow().year)
+        provisional_current_season_requested = season == current_calendar_year
+        current_cohort_candidate_rows = 0
+        current_cohort_eligible_rows = 0
+        current_focus_games_played = None
+        current_focus_in_cohort = False
+        requested_player_transition = None
         player_id = _to_int(players[0])
         player_rows = self._player_rows(player_id, source_league, competition, season)
         if player_rows.empty:
@@ -2437,6 +2489,24 @@ class ChatScenarioEngine:
                 "reason": f"Optional lineup evidence could not be evaluated: {str(exc)[:240]}",
             }
 
+        # Keep the directly requested transition separate from the historical
+        # cohort transition. In particular, 2025->2026 must never inherit the
+        # player's 2024->2025 exposure classification.
+        if provisional_current_season_requested and not history.empty:
+            requested_before = history[history["season"] == season - 1]
+            requested_after = history[history["season"] == season]
+            if not requested_before.empty and not requested_after.empty:
+                before_row = requested_before.iloc[-1]
+                after_row = requested_after.iloc[-1]
+                requested_player_transition = {
+                    "from_season": int(before_row["season"]),
+                    "to_season": int(after_row["season"]),
+                    "from_team": str(before_row["team"]),
+                    "to_team": str(after_row["team"]),
+                    "team_changed": bool(before_row["team_key"] != after_row["team_key"]),
+                    "bb_rating_change_points": int(after_row["bb_rating"]) - int(before_row["bb_rating"]),
+                }
+
         cohort_switch_estimate = {
             "available": False,
             "estimand": "average_treatment_effect_on_treated_team_switchers",
@@ -2474,17 +2544,79 @@ class ChatScenarioEngine:
         player_attribution_estimate = cohort_switch_estimate
         player_attribution_exposure = "team_switch"
         player_context_change_before_outcome = None
+        causal_panel = pd.DataFrame()
         if causal_estimate_requested:
-            causal_panel = pd.DataFrame()
             try:
-                causal_panel = self._build_team_switch_causal_panel(
-                    source_league, competition, season
+                raw_causal_panel = self._build_team_switch_causal_panel(
+                    source_league,
+                    competition,
+                    season,
+                    include_in_progress_outcome=provisional_current_season_requested,
                 )
+                if provisional_current_season_requested and not raw_causal_panel.empty:
+                    # Compare only players observed in the same partial current
+                    # season. Do not mix 2026-to-date outcomes with completed
+                    # season outcomes; require at least three games to avoid
+                    # treating one-game noise as a comparable current rating.
+                    raw_current_panel = raw_causal_panel[
+                        pd.to_numeric(raw_causal_panel["transition_season"], errors="coerce")
+                        == season
+                    ].copy()
+                    current_cohort_candidate_rows = int(len(raw_current_panel))
+                    if "games_played_outcome" in raw_current_panel.columns:
+                        current_games = pd.to_numeric(
+                            raw_current_panel["games_played_outcome"], errors="coerce"
+                        )
+                        causal_panel = raw_current_panel.loc[current_games >= 3].copy()
+                    else:
+                        causal_panel = raw_current_panel.iloc[0:0].copy()
+                    current_cohort_eligible_rows = int(len(causal_panel))
+                    focus_candidates = raw_current_panel[
+                        raw_current_panel["global_id"].astype(str).str.strip().str.casefold()
+                        == global_id.casefold()
+                    ]
+                    if not focus_candidates.empty:
+                        focus_candidate = focus_candidates.iloc[-1]
+                        # The causal panel may resolve the canonical team move
+                        # even when the descriptive team-context history is
+                        # incomplete. Use it as the exact current transition,
+                        # never as a substitute for another season.
+                        if requested_player_transition is None:
+                            requested_player_transition = {
+                                "from_season": int(season - 1),
+                                "to_season": int(season),
+                                "from_team": str(focus_candidate.get("team_pre_id") or ""),
+                                "to_team": str(focus_candidate.get("team_post_id") or ""),
+                                "team_changed": bool(focus_candidate.get("team_changed")),
+                                "bb_rating_change_points": round(
+                                    float(focus_candidate.get("outcome"))
+                                    - float(focus_candidate.get("baseline_bb_rating")),
+                                    3,
+                                ),
+                            }
+                        current_focus_games_played = _finite(
+                            focus_candidate.get("games_played_outcome"), np.nan
+                        )
+                        if not math.isfinite(current_focus_games_played):
+                            current_focus_games_played = None
+                    current_focus_in_cohort = bool(
+                        not causal_panel.empty
+                        and causal_panel["global_id"].astype(str).str.strip().str.casefold()
+                        .eq(global_id.casefold()).any()
+                    )
+                else:
+                    causal_panel = raw_causal_panel
+
                 cohort_switch_estimate = estimate_team_switch_att(
                     causal_panel,
                     require_pretrend_validation=True,
                     focus_global_id=global_id,
                 )
+                if provisional_current_season_requested:
+                    cohort_switch_estimate["provisional_current_season_cohort"] = True
+                    cohort_switch_estimate["current_season_rows_before_game_gate"] = current_cohort_candidate_rows
+                    cohort_switch_estimate["current_season_rows_after_game_gate"] = current_cohort_eligible_rows
+                    cohort_switch_estimate["minimum_current_season_games"] = 3
             except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
                 cohort_switch_estimate = {
                     "available": False,
@@ -2519,6 +2651,19 @@ class ChatScenarioEngine:
                     if focus_transition is not None
                     else None
                 )
+                if provisional_current_season_requested and requested_player_transition is not None:
+                    # Prefer the exact user-requested 2025->2026 transition over
+                    # any other historic transition. Never label a current mover
+                    # as a stayer because an older cohort row shows no transfer.
+                    focus_changed_team = bool(requested_player_transition["team_changed"])
+                    player_attribution_exposure = (
+                        "team_switch" if focus_changed_team else "team_context_decline"
+                    )
+                    if not focus_changed_team and focus_transition is None:
+                        team_context_decline_estimate["reason"] = (
+                            "focus_player_not_in_current_season_causal_cohort"
+                        )
+                        player_attribution_estimate = team_context_decline_estimate
                 if focus_transition is not None and focus_changed_team is False:
                     context_delta = _finite(
                         focus_transition.get("team_context_change_before_outcome"), np.nan
@@ -2703,6 +2848,64 @@ class ChatScenarioEngine:
             ),
             "reason": player_attribution_estimate.get("reason", "counterfactual_not_available"),
         }
+        if provisional_current_season_requested:
+            player_specific_team_attribution["is_provisional"] = True
+            player_specific_team_attribution["minimum_current_season_games"] = 3
+            player_specific_team_attribution["current_season_cohort_rows_before_game_gate"] = (
+                current_cohort_candidate_rows
+            )
+            player_specific_team_attribution["current_season_cohort_rows_after_game_gate"] = (
+                current_cohort_eligible_rows
+            )
+            player_specific_team_attribution["focus_player_in_current_season_cohort"] = (
+                current_focus_in_cohort
+            )
+            player_specific_team_attribution["focus_player_current_season_games"] = (
+                round(current_focus_games_played, 1)
+                if current_focus_games_played is not None
+                and math.isfinite(_finite(current_focus_games_played, np.nan))
+                else None
+            )
+            if requested_player_transition is not None:
+                player_specific_team_attribution["requested_transition"] = requested_player_transition
+                player_specific_team_attribution["exposure"] = player_attribution_exposure
+                player_specific_team_attribution["observed_bb_rating_change_points"] = (
+                    requested_player_transition["bb_rating_change_points"]
+                )
+            if requested_player_transition is None:
+                player_specific_team_attribution.update({
+                    "status": "inconclusive",
+                    "exposure": "undetermined",
+                    "reason": "requested_current_season_transition_not_available",
+                    "interpretation": (
+                        f"Non è disponibile una transizione canonica consecutiva {season - 1}->{season} "
+                        "con BB-Rating e contesto squadra abbinati; non viene sostituita con una transizione più vecchia."
+                    ),
+                })
+            elif not current_focus_in_cohort:
+                if (
+                    current_focus_games_played is not None
+                    and math.isfinite(_finite(current_focus_games_played, np.nan))
+                    and current_focus_games_played < 3
+                ):
+                    current_focus_reason = "fewer_than_3_current_season_games"
+                    current_focus_interpretation = (
+                        "Il confronto corrente è provvisorio, ma il giocatore ha meno di tre partite "
+                        "nella stagione corrente; non viene stimato un controfattuale individuale."
+                    )
+                else:
+                    current_focus_reason = "focus_player_missing_from_current_season_causal_cohort"
+                    current_focus_interpretation = (
+                        "La variazione corrente è osservabile, ma il giocatore non è entrato nella coorte "
+                        "causale corrente con dati e storia pre-trattamento sufficienti. Non viene usata "
+                        "una transizione storica diversa come sostituto."
+                    )
+                player_specific_team_attribution.update({
+                    "status": "inconclusive",
+                    "reason": current_focus_reason,
+                    "interpretation": current_focus_interpretation,
+                })
+
         focus_counterfactual = player_attribution_estimate.get("focus_player_counterfactual")
         if player_attribution_exposure == "team_context_decline":
             no_effect_reason = team_context_decline_estimate.get("reason")
@@ -2820,9 +3023,14 @@ class ChatScenarioEngine:
                     ],
                 }
             else:
-                player_specific_team_attribution["reason"] = focus_counterfactual.get(
-                    "reason", focus_counterfactual.get("status", "counterfactual_not_available")
-                )
+                if not (
+                    provisional_current_season_requested
+                    and not current_focus_in_cohort
+                    and requested_player_transition is not None
+                ):
+                    player_specific_team_attribution["reason"] = focus_counterfactual.get(
+                        "reason", focus_counterfactual.get("status", "counterfactual_not_available")
+                    )
 
         if correlation is None:
             association_label = "insufficient_evidence"
@@ -2855,12 +3063,33 @@ class ChatScenarioEngine:
             limitations.append(
                 "Ci sono pochi cambi di squadra osservati per distinguere con affidabilità il contesto dalla variabilità individuale."
             )
-        causal_completed_cutoff = min(int(season), int(pd.Timestamp.utcnow().year) - 1)
-        if int(season) > causal_completed_cutoff:
+        requested_season_included_in_provisional_cohort = bool(
+            provisional_current_season_requested and current_cohort_eligible_rows > 0
+        )
+        causal_completed_cutoff = (
+            int(season)
+            if requested_season_included_in_provisional_cohort
+            else min(int(season), int(pd.Timestamp.utcnow().year) - 1)
+        )
+        if provisional_current_season_requested:
+            if requested_season_included_in_provisional_cohort:
+                limitations.append(
+                    f"La coorte {int(season)} è provvisoria e contiene solo giocatori con almeno 3 partite "
+                    "nella stagione corrente. L'esito parziale è confrontato con il precedente anno e non "
+                    "viene mescolato agli esiti delle stagioni complete; overlap, bilanciamento, placebo e "
+                    "supporto dei cluster restano obbligatori."
+                )
+            else:
+                limitations.append(
+                    f"La stagione {int(season)} è in corso, ma non è disponibile una coorte causale corrente "
+                    f"con supporto sufficiente per la soglia minima di 3 partite (righe candidate: "
+                    f"{current_cohort_candidate_rows}; righe eleggibili: {current_cohort_eligible_rows}). "
+                    "Non viene sostituita con una transizione storica più vecchia."
+                )
+        elif int(season) > causal_completed_cutoff:
             limitations.append(
-                f"La stagione {int(season)} è in corso o non ancora considerata completa: "
-                f"il pannello causale termina alla stagione {causal_completed_cutoff}. "
-                "La variazione osservata nella stagione richiesta non è attribuibile con questo controfattuale storico."
+                f"La stagione {int(season)} è in corso o non ancora considerata completa e non è inclusa "
+                f"nella coorte causale completata, che termina alla stagione {causal_completed_cutoff}."
             )
         if unavailable_bb_rating_seasons:
             limitations.append(
@@ -2903,9 +3132,19 @@ class ChatScenarioEngine:
                     "requested_season_excluded_from_causal_estimation": bool(
                         int(season) > causal_completed_cutoff
                     ),
+                    "requested_season_included_in_provisional_cohort": (
+                        requested_season_included_in_provisional_cohort
+                    ),
+                    "current_season_cohort_rows_before_game_gate": current_cohort_candidate_rows,
+                    "current_season_cohort_rows_after_game_gate": current_cohort_eligible_rows,
+                    "minimum_current_season_games": 3 if provisional_current_season_requested else None,
                     "interpretation": (
-                        "The causal counterfactual uses completed-season transitions only; "
-                        "an in-progress requested season is descriptive and is not causally attributed."
+                        "The current calendar season is evaluated in a separate provisional cohort using "
+                        "only players with at least three current-season games. It is never mixed with "
+                        "completed-season outcomes, and all causal support, overlap, balance and placebo "
+                        "gates remain mandatory."
+                        if provisional_current_season_requested
+                        else "The causal cohort uses completed-season transitions only."
                     ),
                 },
                 "causal_identification": "unavailable",

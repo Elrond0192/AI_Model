@@ -9,7 +9,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed
 - Preserve historical BB-Rating exclusion reasons in team-attribution responses. Expose per-season source, team-context and canonical-rating coverage, and return structured insufficient-evidence diagnostics when no historical season is evaluable instead of a generic missing-data answer.
 - Build team-switch and same-team context panels using canonical team identities when available, with local numeric IDs only as a fallback. This prevents source-local ID drift from fabricating transfers or dropping historical team-context scores.
-- Align descriptive player/team history joins and observed team-switch detection with canonical team identity. Explicitly report when the requested season is in progress and is excluded from the causal counterfactual.
+- Evaluate an explicitly requested in-progress current season in a separate provisional team-switch cohort, restricted to same-season outcomes and players with at least three games. Keep persisted refreshes completed-season-only, retain every overlap/balance/placebo/cluster gate, and report when the focal player lacks a usable current transition rather than substituting an older transition.
+- Align descriptive player/team history joins and observed team-switch detection with canonical team identity.
 - Preserve the canonical `team_global_id` on each `PlayerCompetitionStats` row and require it in the PostgreSQL loader contract. Teammate-exposure causal refresh now resolves pre-treatment team strength by that explicit identity even when local numeric team IDs differ between player and team-stat sources.
 ### Fixed
 - Corrected the missing blank line in the causal panel persistence helper; no runtime behavior changes.

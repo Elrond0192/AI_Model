@@ -76,8 +76,11 @@ correlation. Build a target-trial-style specification before fitting any model:
 - **Unit:** canonical global player identity × league × competition × season.
 - **Treatment:** a precisely defined team switch or predeclared teammate/lineup
   exposure. Do not infer treatment from the outcome or from future minutes.
-- **Outcome:** next completed season's canonical BB-Rating, with the source
-  cutoff and target season explicit. Current/in-progress seasons are excluded.
+- **Outcome:** canonical BB-Rating change from the pre-treatment season to
+  the target season. Persisted refreshes use completed seasons only. For an
+  explicit chat request involving the current calendar year, evaluate a separate
+  provisional cohort of players with at least three games in that season; never
+  mix partial-current-season outcomes with completed-season outcomes.
 - **Pre-treatment covariates:** prior BB-Rating trajectory, age/experience,
   role/position, prior minutes and usage, team strength/style, league/competition,
   prior availability/injury indicators where actually available, and schedule/
@@ -128,7 +131,7 @@ A capability can be operationally available while a specific player's result is 
 ## Implementation status
 
 - Implemented in basketball_ai/scenarios/causal_attribution.py: guarded cohort-level team-switch ATT using propensity and outcome models on pre-treatment BB-Rating, minutes, usage, age, team strength, role and transition season.
-- The in-memory builder uses canonical global player identity and the canonical BB-Rating engine only. Player and team statistics are joined by canonical team identity when available; local numeric IDs are a fallback only when canonical identity is absent. This applies to transition stability, context scores, and descriptive team-switch detection, so source-local ID drift is not interpreted as a move. It excludes the current calendar year as potentially in progress, requires adjacent completed seasons, and keeps one latest transition per player to avoid repeated-player pseudo-replication.
+- The default/persisted in-memory builder uses canonical global player identity and the canonical BB-Rating engine only. Player and team statistics are joined by canonical team identity when available; local numeric IDs are a fallback only when canonical identity is absent. It excludes the current calendar year and keeps one latest completed transition per player. An explicit chat-time option can build a separate provisional cohort for the current year, filtered to that requested transition and at least three games; it is not persisted and is not mixed with completed transitions.
 - `performance_attribution` now includes an explicit adjacent-season descriptive decomposition: BB-Rating point change, team-context score change, minutes and usage changes, team switch and role change. It labels this as non-causal and does not assign percentages of responsibility to individual/team factors.
 - The estimator suppresses the estimate when treated/control counts, propensity overlap or weighted covariate balance fail. It returns diagnostics and an interval only when the gates pass. The estimate is explicitly cohort-level and conditional on observational assumptions.
 - This is an initial guarded estimator, not proof of causality and not a player-specific estimate. Its uncertainty calculation, calibration comparability, residual confounding and out-of-time/placebo performance still require validation against production data.
@@ -137,15 +140,18 @@ A capability can be operationally available while a specific player's result is 
 ### Primary team-switch estimator: change score and pretrend falsification
 
 The primary cohort estimate is an ATT on the change in canonical BB-Rating
-between the pre-treatment season and the next completed season. It uses a
-doubly robust ATT score on propensity-weighted controls and a control outcome
-model; the control residual correction is scaled by the treated count. Missing
+between the pre-treatment season and the outcome season (the next completed
+season for persisted cohorts, or the same current-calendar season for an
+explicit provisional chat cohort). It uses a doubly robust ATT score on
+propensity-weighted controls and a control outcome model; the control residual correction is scaled by the treated count. Missing
 pre-treatment team strength is median-imputed within the evaluated context only
 with an explicit missingness indicator; an entirely absent strength history
 still blocks the estimate.
 
-The team-switch panel requires four consecutive completed seasons: team-stable
-t-3, t-2 and t-1, then the observed stay/switch in t-1 to t. The t-3 to t-2
+The team-switch panel requires four consecutive observed seasons: team-stable
+t-3, t-2 and t-1, then the observed stay/switch in t-1 to t. For a provisional
+current-year cohort, t is the current partial season and every row is drawn from
+that same season. The t-3 to t-2
 BB-Rating change is the pre-treatment adjustment covariate; the distinct t-2 to
 t-1 change is reserved for the placebo test, so the same trend is not used both
 to construct and validate the adjustment. Source/destination team IDs are

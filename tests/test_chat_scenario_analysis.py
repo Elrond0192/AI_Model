@@ -782,6 +782,130 @@ def test_team_switch_panel_uses_canonical_team_identity_when_local_ids_drift():
     assert pd.notna(row["team_context_change_before_outcome"])
 
 
+def _add_current_season_team_switch_fixture(engine: ChatScenarioEngine, current_year: int) -> None:
+    """Extend the small fixture with a real current-year team switch and history."""
+    data = engine.data
+    canonical_teams = {101: "TEAM-RED", 102: "TEAM-BLUE"}
+    data["players"]["age"] = data["players"]["id"].map(lambda value: 25 + int(value))
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    data["teams"]["global_id"] = data["teams"]["id"].map(canonical_teams)
+    data["player_stats"]["team_global_id"] = data["player_stats"]["team_id"].map(canonical_teams)
+
+    player_rows = [data["player_stats"].copy()]
+    for year, source_year in ((2021, 2023), (2022, 2023), (2025, 2024), (current_year, 2024)):
+        year_rows = data["player_stats"][
+            data["player_stats"]["season"].astype(int) == source_year
+        ].copy()
+        year_rows["season"] = year
+        if year == current_year:
+            # One focal player changes from TEAM-RED in 2025 to TEAM-BLUE in 2026.
+            year_rows.loc[year_rows["player_id"].astype(int) == 1, "team_id"] = 102
+            year_rows["games_played"] = 4
+        else:
+            year_rows["games_played"] = 28
+        year_rows["team_global_id"] = year_rows["team_id"].map(canonical_teams)
+        player_rows.append(year_rows)
+    data["player_stats"] = pd.concat(player_rows, ignore_index=True)
+
+    data["team_season_stats"]["global_id"] = data["team_season_stats"]["team_id"].map(canonical_teams)
+    team_rows = [data["team_season_stats"].copy()]
+    for year, source_year in ((2021, 2023), (2022, 2023), (2025, 2024), (current_year, 2024)):
+        year_rows = data["team_season_stats"][
+            (data["team_season_stats"]["season"].astype(int) == source_year)
+            & (data["team_season_stats"]["competition"].astype(str).str.upper() == "RS")
+        ].copy()
+        year_rows["season"] = year
+        year_rows["global_id"] = year_rows["team_id"].map(canonical_teams)
+        team_rows.append(year_rows)
+    data["team_season_stats"] = pd.concat(team_rows, ignore_index=True)
+
+    data["player_dict"] = {
+        int(row.id): row.to_dict()
+        for _, row in data["players"].iterrows()
+    }
+
+
+def test_current_season_team_switch_cohort_is_separate_and_provisional():
+    current_year = int(pd.Timestamp.utcnow().year)
+    engine = _engine()
+    _add_current_season_team_switch_fixture(engine, current_year)
+
+    provisional_panel = engine._build_team_switch_causal_panel(
+        10, "RS", current_year, include_in_progress_outcome=True
+    )
+    assert not provisional_panel.empty
+    assert set(provisional_panel["transition_season"].astype(int)) == {current_year}
+    assert provisional_panel["games_played_outcome"].ge(3).all()
+    focal_panel = provisional_panel[provisional_panel["global_id"] == "PLAYER-1"]
+    assert len(focal_panel) == 1
+    assert bool(focal_panel.iloc[0]["team_changed"]) is True
+    assert int(focal_panel.iloc[0]["games_played_outcome"]) == 4
+
+    # Persisted/default panels remain completed-season-only.
+    completed_panel = engine._build_team_switch_causal_panel(10, "RS", current_year)
+    assert not completed_panel.empty
+    assert int(completed_panel["transition_season"].max()) == current_year - 1
+
+    result = engine.evaluate(
+        {
+            "scenario": "causal_team_effect",
+            "season": current_year,
+            "competition": "RS",
+            "parameters": {"question_keys": ["causal_team_effect"]},
+        },
+        [1], [], 10, None,
+    )
+    payload = result["result"]
+    scope = payload["causal_temporal_scope"]
+    attribution = payload["player_specific_team_attribution"]
+    assert scope["requested_season_included_in_provisional_cohort"] is True
+    assert scope["causal_outcome_season_cutoff"] == current_year
+    assert scope["current_season_cohort_rows_before_game_gate"] == 4
+    assert scope["current_season_cohort_rows_after_game_gate"] == 4
+    assert attribution["exposure"] == "team_switch"
+    assert attribution["requested_transition"]["from_season"] == current_year - 1
+    assert attribution["requested_transition"]["to_season"] == current_year
+    assert attribution["requested_transition"]["team_changed"] is True
+    assert attribution["is_provisional"] is True
+    # The fixture is intentionally too small: route into the model, but do not
+    # manufacture an ATT or a player-specific causal number when gates fail.
+    assert payload["team_switch_cohort_att"]["available"] is False
+    assert payload["team_switch_cohort_att"]["reason"] in {
+        "team_cluster_support_insufficient",
+        "insufficient_treated_control_support",
+    }
+    assert attribution["status"] == "inconclusive"
+
+
+def test_current_season_cohort_allows_two_stable_pre_outcome_seasons_without_pretrend_leakage():
+    current_year = int(pd.Timestamp.utcnow().year)
+    engine = _engine()
+    _add_current_season_team_switch_fixture(engine, current_year)
+
+    # Simulate players whose EL history starts at t-2. The current transition
+    # can be observed, but the t-3->t-2 covariate must remain missing.
+    data = engine.data
+    data["player_stats"] = data["player_stats"][
+        data["player_stats"]["season"].astype(int) >= current_year - 2
+    ].copy()
+    data["team_season_stats"] = data["team_season_stats"][
+        data["team_season_stats"]["season"].astype(int) >= current_year - 2
+    ].copy()
+
+    panel = engine._build_team_switch_causal_panel(
+        10, "RS", current_year, include_in_progress_outcome=True
+    )
+    assert not panel.empty
+    assert set(panel["transition_season"].astype(int)) == {current_year}
+    assert panel["pretrend_delta_bb_rating"].isna().all()
+    assert panel["pretrend_placebo_delta_bb_rating"].notna().all()
+    assert bool(
+        panel.loc[panel["global_id"] == "PLAYER-1", "team_changed"].iloc[0]
+    ) is True
+
+
 def test_causal_team_effect_joins_descriptive_history_by_canonical_team_identity():
     engine = _engine()
     data = engine.data
@@ -874,12 +998,14 @@ def test_causal_team_effect_routes_stayers_to_same_team_context_path():
         [1], [], 10, None,
     )
     attribution = result["result"]["player_specific_team_attribution"]
-    assert attribution["exposure"] == "team_context_decline"
+    # This fixture has no 2025 or 2026 player outcomes. The estimator must not
+    # reuse its old 2023->2024 same-team context transition as the requested
+    # current-season transition.
+    assert attribution["exposure"] == "undetermined"
     assert attribution["status"] == "inconclusive"
-    assert attribution.get("team_context_change_before_outcome") is not None
-    # With only four fixture players, support/cluster gates must still withhold
-    # an individual counterfactual rather than manufacturing a numeric effect.
-    assert attribution.get("reason")
+    assert attribution["reason"] == "requested_current_season_transition_not_available"
+    assert result["result"]["causal_temporal_scope"]["requested_season_included_in_provisional_cohort"] is False
+    assert result["result"]["causal_temporal_scope"]["causal_outcome_season_cutoff"] == 2025
 
 
 def test_teammate_exposure_resolves_team_strength_by_global_identity():
