@@ -3632,7 +3632,7 @@ def _onboarding_run_model_step(
     progress_span = {
         "bb-rating": 10,
         "bb-rating-prediction": 10,
-        "future-perf": 10,
+        "future-performance": 10,
         "causal-attribution": 10,
     }.get(cancel_key, 8)
     while worker_thread.is_alive():
@@ -3904,7 +3904,7 @@ def _run_data_onboarding(
         model_steps = [
             ("BB-Rating calibration", 53, "bb-rating", "bb_rating", _bb_rating_worker),
             ("BB Prediction Model (1–100)", 64, "bb-rating-prediction", "bb_rating_prediction_job", _bb_rating_prediction_job_worker),
-            ("Future Performance", 75, "future-perf", "future_performance", _future_performance_worker),
+            ("Future Performance", 75, "future-performance", "future_performance", _future_performance_worker),
         ]
         for label, progress, cancel_key, state_attribute, worker in model_steps:
             _check_data_onboarding_cancelled()
