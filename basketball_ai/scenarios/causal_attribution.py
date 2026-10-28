@@ -959,8 +959,6 @@ def discover_focal_new_teammates(
     frame = frame[
         frame["global_id"].fillna("").astype(str).str.strip().str.casefold().eq(focal_key)
     ].copy()
-    years = pd.to_numeric(frame["transition_season"], errors="coerce")
-    frame = frame[years.eq(int(transition_season))].copy()
     if league_key is not None and "league_key" in frame.columns:
         frame = frame[
             frame["league_key"].fillna("").astype(str).str.strip().str.upper()
@@ -971,6 +969,22 @@ def discover_focal_new_teammates(
             frame["competition"].fillna("").astype(str).str.strip().str.upper()
             .eq(str(competition).strip().upper())
         ].copy()
+    available_years = sorted({
+        int(value) for value in pd.to_numeric(
+            frame["transition_season"], errors="coerce"
+        ).dropna().tolist()
+    })
+    if int(transition_season) not in available_years:
+        return {
+            "available": False,
+            "teammate_global_ids": [],
+            "rows_considered": 0,
+            "reason": "requested_transition_not_present_in_teammate_panel",
+            "available_transition_seasons": available_years,
+            "transition_season": int(transition_season),
+        }
+    years = pd.to_numeric(frame["transition_season"], errors="coerce")
+    frame = frame[years.eq(int(transition_season))].copy()
     frame = frame[pd.to_numeric(frame["treatment"], errors="coerce").eq(1)].copy()
     considered = int(len(frame))
     if frame.empty:
@@ -979,6 +993,8 @@ def discover_focal_new_teammates(
             "teammate_global_ids": [],
             "rows_considered": considered,
             "reason": "no_new_teammate_exposure_for_focal_player_in_requested_transition",
+            "available_transition_seasons": available_years,
+            "transition_season": int(transition_season),
         }
 
     def read_bool(value: Any) -> bool | None:
