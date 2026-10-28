@@ -2576,8 +2576,26 @@ class ChatScenarioEngine:
                         == global_id.casefold()
                     ]
                     if not focus_candidates.empty:
+                        focus_candidate = focus_candidates.iloc[-1]
+                        # The causal panel may resolve the canonical team move
+                        # even when the descriptive team-context history is
+                        # incomplete. Use it as the exact current transition,
+                        # never as a substitute for another season.
+                        if requested_player_transition is None:
+                            requested_player_transition = {
+                                "from_season": int(season - 1),
+                                "to_season": int(season),
+                                "from_team": str(focus_candidate.get("team_pre_id") or ""),
+                                "to_team": str(focus_candidate.get("team_post_id") or ""),
+                                "team_changed": bool(focus_candidate.get("team_changed")),
+                                "bb_rating_change_points": round(
+                                    float(focus_candidate.get("outcome"))
+                                    - float(focus_candidate.get("baseline_bb_rating")),
+                                    3,
+                                ),
+                            }
                         current_focus_games_played = _finite(
-                            focus_candidates.iloc[-1].get("games_played_outcome"), np.nan
+                            focus_candidate.get("games_played_outcome"), np.nan
                         )
                         if not math.isfinite(current_focus_games_played):
                             current_focus_games_played = None
