@@ -116,6 +116,14 @@ source data.
    calls already in flight finish first, and committed earlier steps are not
    rolled back.
 
+If the selected database has `AI.MetricDistribution`, the workflow records
+Metric Rating distributions as **skipped** and returns a partial overall status.
+The current repository backfill still relies on the CSV/POC path and the canonical
+contract has a documented NULL-to-zero issue for some metrics; do not refresh
+those distributions from the lossy canonical frame or treat this workflow as
+updating them. A production-safe DB backfill must be implemented/validated
+separately before new Metric Rating league-season contexts can be considered fresh.
+
 The ordinary recurring scheduler should continue using a single
 `refresh_context_seasonal` task for routine daily season updates. Do not run
 this onboarding workflow nightly.
