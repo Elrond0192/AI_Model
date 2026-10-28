@@ -914,6 +914,138 @@ def estimate_teammate_exposure_att(
     return result
 
 
+
+def discover_focal_new_teammates(
+    panel: pd.DataFrame,
+    *,
+    focal_global_id: str,
+    transition_season: int,
+    league_key: str | None = None,
+    competition: str | None = None,
+) -> dict[str, Any]:
+    """Find canonical teammates newly exposed to a focal player in one transition.
+
+    Discovery is deliberately exact-transition only: older exposures are not used
+    as a proxy for the requested season. A teammate is returned only when the
+    focal player was treated (shared team after, not before) and stayed with the
+    same team himself. Missing team-stability evidence is not treated as stable.
+    """
+    required = {"global_id", "teammate_global_id", "transition_season", "treatment"}
+    if not isinstance(panel, pd.DataFrame) or panel.empty:
+        return {
+            "available": False,
+            "teammate_global_ids": [],
+            "rows_considered": 0,
+            "reason": "teammate_panel_empty",
+        }
+    missing = sorted(required - set(panel.columns))
+    if missing:
+        return {
+            "available": False,
+            "teammate_global_ids": [],
+            "rows_considered": int(len(panel)),
+            "reason": "teammate_panel_missing_columns:" + ",".join(missing),
+        }
+
+    frame = panel.copy()
+    focal_key = str(focal_global_id or "").strip().casefold()
+    if not focal_key:
+        return {
+            "available": False,
+            "teammate_global_ids": [],
+            "rows_considered": 0,
+            "reason": "focal_canonical_global_id_required",
+        }
+    frame = frame[
+        frame["global_id"].fillna("").astype(str).str.strip().str.casefold().eq(focal_key)
+    ].copy()
+    years = pd.to_numeric(frame["transition_season"], errors="coerce")
+    frame = frame[years.eq(int(transition_season))].copy()
+    if league_key is not None and "league_key" in frame.columns:
+        frame = frame[
+            frame["league_key"].fillna("").astype(str).str.strip().str.upper()
+            .eq(str(league_key).strip().upper())
+        ].copy()
+    if competition is not None and "competition" in frame.columns:
+        frame = frame[
+            frame["competition"].fillna("").astype(str).str.strip().str.upper()
+            .eq(str(competition).strip().upper())
+        ].copy()
+    frame = frame[pd.to_numeric(frame["treatment"], errors="coerce").eq(1)].copy()
+    considered = int(len(frame))
+    if frame.empty:
+        return {
+            "available": False,
+            "teammate_global_ids": [],
+            "rows_considered": considered,
+            "reason": "no_new_teammate_exposure_for_focal_player_in_requested_transition",
+        }
+
+    def read_bool(value: Any) -> bool | None:
+        if value is None or (not isinstance(value, (dict, list)) and pd.isna(value)):
+            return None
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)) and value in (0, 1):
+            return bool(value)
+        raw = str(value).strip().casefold()
+        if raw in {"true", "1", "yes", "y"}:
+            return True
+        if raw in {"false", "0", "no", "n"}:
+            return False
+        return None
+
+    def details_value(value: Any, key: str) -> Any:
+        if isinstance(value, dict):
+            return value.get(key)
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return None
+            return parsed.get(key) if isinstance(parsed, dict) else None
+        return None
+
+    stable_rows = []
+    for _, row in frame.iterrows():
+        changed = read_bool(row.get("focal_team_changed"))
+        if changed is None:
+            changed = read_bool(details_value(row.get("details"), "focal_team_changed"))
+        if changed is None:
+            before, after = row.get("team_pre_id"), row.get("team_post_id")
+            try:
+                if pd.notna(before) and pd.notna(after):
+                    changed = str(before).strip() != str(after).strip()
+            except (TypeError, ValueError):
+                changed = None
+        if changed is False:
+            stable_rows.append(row)
+
+    if not stable_rows:
+        return {
+            "available": False,
+            "teammate_global_ids": [],
+            "rows_considered": considered,
+            "reason": "focal_team_stability_not_confirmed_for_requested_transition",
+        }
+
+    stable = pd.DataFrame(stable_rows)
+    ids = sorted({
+        str(value).strip()
+        for value in stable["teammate_global_id"].dropna().tolist()
+        if str(value).strip() and str(value).strip().casefold() != focal_key
+    }, key=str.casefold)
+    return {
+        "available": bool(ids),
+        "teammate_global_ids": ids,
+        "rows_considered": considered,
+        "reason": None if ids else "no_canonical_new_teammate_ids_for_requested_transition",
+        "transition_season": int(transition_season),
+        "focal_global_id": str(focal_global_id).strip(),
+        "team_stability_confirmed": True,
+    }
+
+
 def persist_causal_panel(
     panel: pd.DataFrame,
     engine: Any,
