@@ -138,9 +138,11 @@ def train_causal_attribution_candidate(
             )
             row = {
                 "league_id": int(league_id),
-                "league_key": str(context_stats["league_key"].dropna().iloc[0])
+                "league_key": (
+                    str(context_stats["league_key"].dropna().iloc[0])
                     if "league_key" in context_stats and not context_stats["league_key"].dropna().empty
-                    else str(league_id),
+                    else str(league_id)
+                ),
                 "competition": competition,
                 "transition_season": int(transition_year),
                 "panel_rows": int(len(panel)),
