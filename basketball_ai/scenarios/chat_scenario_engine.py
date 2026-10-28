@@ -6,6 +6,7 @@ Chat V3 can explain uncertainty instead of presenting heuristics as trained ML.
 """
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import asdict
 from typing import Any, Iterable
@@ -2789,6 +2790,23 @@ class ChatScenarioEngine:
                         teammate_panel.get("competition", pd.Series(index=teammate_panel.index, dtype=object))
                         .astype(str).str.upper().eq(normalize_competition(competition))
                     ] if "competition" in teammate_panel.columns else teammate_panel.iloc[0:0]
+                    if (
+                        "focal_team_changed" not in teammate_panel.columns
+                        and "details" in teammate_panel.columns
+                    ):
+                        def _read_focal_team_changed(value):
+                            if isinstance(value, dict):
+                                return value.get("focal_team_changed")
+                            if isinstance(value, str):
+                                try:
+                                    parsed = json.loads(value)
+                                    return parsed.get("focal_team_changed") if isinstance(parsed, dict) else None
+                                except (TypeError, ValueError, json.JSONDecodeError):
+                                    return None
+                            return None
+                        flags = teammate_panel["details"].map(_read_focal_team_changed)
+                        if flags.notna().any():
+                            teammate_panel["focal_team_changed"] = flags
                     teammate_exposure_estimate = estimate_teammate_exposure_att(
                         teammate_panel,
                         teammate_global_id=teammate_global_id,
