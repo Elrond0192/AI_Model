@@ -35,7 +35,10 @@ versioned protocol is the model contract governing that comparison.
    At chat time, the API also discovers all newly exposed canonical teammates for
    the focal player in the exact requested transition and returns a separate
    cohort estimate for each teammate. It never silently substitutes a different
-   season when that transition is absent from the persisted panel.
+   season when that transition is absent from the persisted panel. For the
+   in-progress season, it builds an isolated in-memory cohort and keeps only
+   players with at least three observed games; that provisional cohort is never
+   mixed with completed-season outcomes or used to validate/promote a release.
 3. The candidate is written under
    models_saved/candidates/causal-attribution/<candidate-id>/metadata.json.
    It records the protocol, source cutoff, per-context results, transition-season
