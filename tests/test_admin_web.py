@@ -277,6 +277,15 @@ def _reset_state():
             "cancel_requested": False, "output": None,
         }
     admin.DATA_ONBOARDING_CANCEL_EVENT.clear()
+    admin.CAUSAL_REFRESH_CANCEL_EVENT.clear()
+    with admin.CAUSAL_REFRESH_LOCK:
+        admin.CAUSAL_REFRESH_JOB.update(
+            status="idle", kind=None, stage="Ready", progress=0,
+            message="Nessun refresh causale eseguito.", results=[],
+            summary=None, error=None, cancel_requested=False,
+            started_at=None, finished_at=None,
+        )
+        admin.CAUSAL_SUPPORT_DIAGNOSTICS_ACTIVE = False
     with admin.DATA_ONBOARDING_LOCK:
         admin.DATA_ONBOARDING_JOB.update(
             status="idle", stage="Pronto", progress=0,
@@ -628,7 +637,7 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert "const {keepAlive=false,...requestOptions}=options;" in api_body
     assert "if(!keepAlive)App.controllers.add(controller);" in api_body
     assert "if(!requestOptions.signal&&!keepAlive)fetchOptions.signal=controller.signal;" in api_body
-    assert 'src="/assets/app.js?v=2.6.12"' in html
+    assert 'src="/assets/app.js?v=2.7.0"' in html
     assert 'class="dashboard-footer"' not in html
     assert "Stati e percentuali provengono dalle API operative." not in html
     assert "<footer>© AI Model Control Center v2.6.0</footer>" in html
@@ -2115,4 +2124,4 @@ def test_admin_navigation_uses_query_all_for_repeated_elements():
     assert "$$('.jump',root).forEach" in js
     assert "function activateNav(page){$('.nav-item').forEach" not in js
     assert "function showApp(user){App.user=user;$('#login-screen').classList.add('hidden');$('#app-shell').classList.remove('hidden');$('#user-name').textContent=user.username;$('#user-role').textContent=user.role==='admin'?'Administrator':user.role;$('#user-avatar').textContent=(user.username||'A')[0].toUpperCase();$('.admin-only').forEach" not in js
-    assert '/assets/app.js?v=2.6.12' in html
+    assert '/assets/app.js?v=2.7.0' in html
