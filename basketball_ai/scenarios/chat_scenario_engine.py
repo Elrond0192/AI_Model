@@ -982,6 +982,13 @@ class ChatScenarioEngine:
         league context, season and competition to reduce obvious context mixing.
         """
         stints = self.data.get("lineup_stints")
+        game_stints_source = self.data.get("lineup_game_stints")
+        has_game_stints_source = (
+            isinstance(game_stints_source, pd.DataFrame) and not game_stints_source.empty
+        )
+        if not isinstance(stints, pd.DataFrame) or stints.empty:
+            if has_game_stints_source:
+                stints = game_stints_source
         empty_result = {
             "status": "unavailable",
             "method": "within_team_season_lineup_presence_association",
@@ -1187,18 +1194,61 @@ class ChatScenarioEngine:
             reverse=True,
         )[:12]
 
-        # Estimate pair interactions after accounting for additive player
-        # indicators and team-season context. The source is season-aggregated,
-        # so these results are explicitly observational and never promoted as
-        # causal BB-Rating effects.
+        # Prefer game-level PBP-derived lineups for pair interaction analysis;
+        # keep the season-aggregated feed for legacy descriptive summaries.
+        complementarity_frame = frame
+        if has_game_stints_source:
+            game_frame = game_stints_source.copy()
+            if {"player_ids", "team_id", "season", "competition", "possessions", "net_rtg"}.issubset(game_frame.columns):
+                game_frame["_year"] = game_frame["season"].map(_year)
+                game_frame["_team_id"] = game_frame["team_id"].map(_to_int)
+                game_frame["_competition"] = game_frame["competition"].map(normalize_competition)
+                game_frame = game_frame[
+                    (game_frame["_year"] >= max(2000, int(season) - 3))
+                    & (game_frame["_year"] <= int(season))
+                    & (game_frame["_competition"] == competition)
+                    & game_frame["_team_id"].notna()
+                ].copy()
+                game_frame = game_frame[
+                    [
+                        (int(year), int(team_id)) in contexts
+                        if year is not None and team_id is not None else False
+                        for year, team_id in zip(game_frame["_year"], game_frame["_team_id"])
+                    ]
+                ].copy()
+                if (
+                    "league_key" in game_frame.columns
+                    and "league_key" in scoped_player_rows.columns
+                ):
+                    keys = {
+                        str(value).strip()
+                        for value in scoped_player_rows["league_key"].dropna().tolist()
+                        if str(value).strip()
+                    }
+                    if keys:
+                        game_frame = game_frame[
+                            game_frame["league_key"].astype(str).str.strip().isin(keys)
+                        ].copy()
+                if not game_frame.empty:
+                    game_frame["_lineup_player_ids"] = game_frame["player_ids"].map(lineup_ids)
+                    complementarity_frame = game_frame
+
+        # Estimate the pair interaction beyond additive player and team/game
+        # context. If game IDs are unavailable, the estimator only emits a
+        # season-aggregated exploratory association with no cluster interval.
         candidate_teammate_ids: set[int] = set()
-        for lineup in frame.loc[frame["_has_player"], "_lineup_player_ids"]:
+        focal_lineups = complementarity_frame[
+            complementarity_frame["_lineup_player_ids"].map(
+                lambda values: int(player_id) in values
+            )
+        ]["_lineup_player_ids"]
+        for lineup in focal_lineups:
             candidate_teammate_ids.update(
                 int(value) for value in lineup if int(value) != int(player_id)
             )
         pair_complementarity_model = [
             estimate_lineup_complementarity(
-                frame,
+                complementarity_frame,
                 focal_player_id=int(player_id),
                 teammate_player_id=int(teammate_id),
             )
