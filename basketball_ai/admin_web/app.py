@@ -2285,6 +2285,7 @@ def _cleanup_idle_incomplete_model_candidates() -> dict[str, list[str]]:
             "bb-rating-prediction": STATE.bb_rating_prediction_job.get("status"),
             "bb-rating": STATE.bb_rating.get("status"),
             "future-performance": STATE.future_performance.get("status"),
+            "causal-attribution": STATE.causal_model_job.get("status"),
         }
     removed: dict[str, list[str]] = {}
     for model, status in jobs.items():
