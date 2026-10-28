@@ -342,7 +342,15 @@ def train_causal_attribution_candidate(
     if passed_folds < int(policy["minimum_passed_folds"]):
         failures.append("insufficient_passing_transition_seasons")
     if not sensitivity_passed:
-        failures.append("propensity_specification_sensitivity_failed")
+        failures.append("team_switch_propensity_specification_sensitivity_failed")
+    if teammate_temporal_folds < int(policy["minimum_temporal_folds"]):
+        failures.append("insufficient_teammate_temporal_folds")
+    if teammate_validated_cohorts < int(policy["minimum_distinct_context_season_cohorts"]):
+        failures.append("insufficient_validated_teammate_context_season_cohorts")
+    if teammate_passed_folds < int(policy["minimum_passed_folds"]):
+        failures.append("insufficient_passing_teammate_transition_seasons")
+    if not teammate_sensitivity_passed:
+        failures.append("teammate_propensity_specification_sensitivity_failed")
 
     _check(cancel_check)
     now = datetime.now(timezone.utc)
@@ -360,6 +368,21 @@ def train_causal_attribution_candidate(
         "sensitivity_c_values": c_values,
         "transition_seasons": list(transitions_by_year.values()),
         "gate_failures": failures,
+        "teammate_exposure": {
+            "method": "named_teammate_historical_transition_cohort_temporal_validation",
+            "temporal_folds": int(teammate_temporal_folds),
+            "distinct_transition_seasons": int(teammate_temporal_folds),
+            "passed_folds": int(teammate_passed_folds),
+            "validated_context_season_cohorts": int(teammate_validated_cohorts),
+            "propensity_specification_sensitivity_passed": bool(teammate_sensitivity_passed),
+            "maximum_allowed_effect_spread_bb_rating_points": spread_limit,
+            "sensitivity_c_values": c_values,
+            "transition_seasons": list(teammate_transitions_by_year.values()),
+            "context_results": teammate_context_results,
+            "gate_failures": [
+                failure for failure in failures if "teammate" in failure
+            ],
+        },
     }
     artifact = {
         "model": MODEL_ARTIFACT_NAME,
@@ -374,10 +397,12 @@ def train_causal_attribution_candidate(
         "promotion_gate_passed": not failures,
         "validation": validation,
         "context_results": context_results,
+        "teammate_context_results": teammate_context_results,
         "notes": [
-            "The artifact versions the estimation protocol; it does not store universal player or team coefficients.",
-            "Nuisance models are fitted within each comparable league/competition cohort.",
+            "The artifact versions both team-switch and teammate-exposure estimands; it does not store universal player or team coefficients.",
+            "Nuisance models are fitted within comparable league/competition/transition and, for teammate exposure, named-teammate cohorts.",
             "A passing release does not remove the observational no-unmeasured-confounding assumption.",
+            "Both estimands must pass the temporal and propensity-sensitivity release gates.",
             "The current in-progress season is excluded from candidate validation.",
         ],
     }
