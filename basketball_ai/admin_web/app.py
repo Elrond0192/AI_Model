@@ -3568,17 +3568,29 @@ def _apply_onboarding_sql_contract(engine: Any, filename: str) -> None:
     raw_connection = engine.raw_connection()
     cursor = None
     driver_connection = getattr(raw_connection, "driver_connection", raw_connection)
+    original_autocommit = driver_connection.autocommit
     try:
         # The scripts contain multiple SQL statements and explicit BEGIN/COMMIT.
         driver_connection.autocommit = True
         cursor = raw_connection.cursor()
         cursor.execute(script, prepare=False)
     except Exception:
-        raw_connection.rollback()
+        try:
+            raw_connection.rollback()
+        except Exception:
+            pass
         raise
     finally:
         if cursor is not None:
             cursor.close()
+        # Restore the pooled connection setting before returning it to SQLAlchemy.
+        try:
+            driver_connection.autocommit = original_autocommit
+        except Exception:
+            try:
+                raw_connection.invalidate()
+            except Exception:
+                pass
         raw_connection.close()
 
 
