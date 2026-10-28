@@ -269,6 +269,134 @@ def _reset_state():
             "finished_at": None,
         }
 
+    with admin.STATE.lock:
+        admin.STATE.causal_model_job = {
+            "status": "idle", "stage": "Ready", "progress": 0,
+            "message": "Nessun training del Causal Attribution Model eseguito.",
+            "error": None, "started_at": None, "finished_at": None,
+            "cancel_requested": False, "output": None,
+        }
+    admin.DATA_ONBOARDING_CANCEL_EVENT.clear()
+    with admin.DATA_ONBOARDING_LOCK:
+        admin.DATA_ONBOARDING_JOB.update(
+            status="idle", stage="Pronto", progress=0,
+            message="Nessun aggiornamento completo eseguito.", seasons=[],
+            rebuild_source_contract=False, active_cancel_key=None,
+            results=[], warnings=[], training_failures=[], error=None,
+            cancel_requested=False, started_at=None, finished_at=None,
+        )
+
+
+def test_data_onboarding_payload_requires_unique_bounded_seasons():
+    assert admin.DataOnboardingPayload(seasons=[2024, 2025]).seasons == [2024, 2025]
+    with pytest.raises(Exception):
+        admin.DataOnboardingPayload(seasons=[])
+    with pytest.raises(Exception):
+        admin.DataOnboardingPayload(seasons=[2024] * 21)
+
+
+def test_data_onboarding_rejects_schema_rebuild_for_non_admin(monkeypatch):
+    _reset_state()
+    with admin.STATE.lock:
+        admin.STATE.active_profile = "production"
+    with pytest.raises(HTTPException) as exc:
+        admin.start_data_onboarding(
+            admin.DataOnboardingPayload(seasons=[2025], rebuild_source_contract=True),
+            {"username": "analyst", "role": "analyst", "token": "test"},
+        )
+    assert exc.value.status_code == 403
+    _reset_state()
+
+
+def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence(monkeypatch):
+    _reset_state()
+    calls = []
+
+    class Result:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return [{
+                "LeagueKey": "ITA1", "Season": 2025, "Status": "available",
+                "PbpRows": 10, "PbpEventRows": 20, "LineupRows": 3,
+                "ShotProfileRows": 1, "PlayTypeRows": 0, "Details": "",
+            }]
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, parameters=None):
+            sql = str(statement)
+            if "RefreshContextSeasonal" in sql:
+                calls.append("refresh:" + str(parameters["season"]))
+                return None
+            if "SimulationSourceRefreshState" in sql:
+                return Result()
+            raise AssertionError("SQL inatteso: " + sql)
+
+    class Engine:
+        def begin(self):
+            return Connection()
+
+        def dispose(self):
+            pass
+
+    monkeypatch.setattr(admin, "load_profiles", lambda: {"production": {"source_schema": "AI_Source"}})
+    monkeypatch.setattr(admin, "profile_url", lambda _name: "postgresql://test")
+    monkeypatch.setattr(admin, "get_engine", lambda _url: Engine())
+    monkeypatch.setattr(admin, "load_all_data", lambda *args, **kwargs: _data(range(2021, 2026)))
+    monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
+
+    def fake_causal(kind, _actor, _profile, _data_value):
+        calls.append("causal:" + kind)
+        with admin.CAUSAL_REFRESH_LOCK:
+            admin.CAUSAL_REFRESH_JOB.update(
+                status="complete", stage="Completato", progress=100,
+                message="refresh ok", error=None,
+                summary={"contexts_total": 1, "contexts_refreshed": 1, "contexts_failed": 0, "rows_written": 3},
+            )
+
+    monkeypatch.setattr(admin, "_run_causal_panel_refresh_all", fake_causal)
+
+    model_steps = [
+        ("bb_rating", "_bb_rating_worker", "BB-Rating calibration"),
+        ("bb_rating_prediction_job", "_bb_rating_prediction_job_worker", "BB Prediction Model (1–100)"),
+        ("future_performance", "_future_performance_worker", "Future Performance"),
+        ("causal_model_job", "_causal_model_training_worker", "Causal Attribution Model"),
+    ]
+    for attribute, function_name, label in model_steps:
+        def fake_worker(_profile, _actor, _event, attribute=attribute, label=label):
+            calls.append(label)
+            with admin.STATE.lock:
+                getattr(admin.STATE, attribute).update(
+                    status="complete", stage="Candidate validato", progress=100,
+                    message="ok", error=None, output={"candidate_id": label},
+                )
+        monkeypatch.setattr(admin, function_name, fake_worker)
+
+    admin._run_data_onboarding([2025], False, "production", "tester")
+
+    assert calls == [
+        "refresh:2025",
+        "causal:team_switch",
+        "causal:teammate_exposure",
+        "BB-Rating calibration",
+        "BB Prediction Model (1–100)",
+        "Future Performance",
+        "Causal Attribution Model",
+    ]
+    assert admin.DATA_ONBOARDING_JOB["status"] == "complete"
+    assert admin.DATA_ONBOARDING_JOB["progress"] == 100
+    assert not any("promote" in call.lower() for call in calls)
+    _reset_state()
+
+
+
 
 def test_model_release_promotion_passes_selected_candidate_id(monkeypatch, tmp_path):
     selected = {}
@@ -1972,7 +2100,7 @@ def test_login_form_uses_post_and_versioned_assets():
     html = (static_root / "index.html").read_text(encoding="utf-8")
     js = (static_root / "app.js").read_text(encoding="utf-8")
     assert 'id="login-form" class="login-card" method="post" action="/admin-api/login"' in html
-    assert '/assets/app.js?v=2.6.12' in html
+    assert '/assets/app.js?v=2.7.0' in html
     assert "URLSearchParams(window.location.search).get('login')" in js
 
 
