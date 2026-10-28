@@ -533,7 +533,7 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert "future-performance-overview-icon" not in html
     assert ".dashboard-v2 .dashboard-section-eyebrow i" in css
     assert ".dashboard-v2 .dashboard-section-eyebrow svg" not in css
-    assert 'href="/assets/app.css?v=2.6.8"' in html
+    assert 'href="/assets/app.css?v=2.6.9"' in html
     # Phosphor files live under STATIC_ROOT/assets/phosphor, while STATIC_ROOT is mounted at /assets.
     assert 'href="/assets/assets/phosphor/regular/style.css"' in html
     assert 'href="/assets/assets/phosphor/fill/style.css"' in html
@@ -626,6 +626,19 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     releases_start = html.index('<template id="page-model-releases">')
     releases_end = html.index("</template>", releases_start)
     releases_page = html[releases_start:releases_end]
+    causal_heading = releases_page.index("<h2>Causal Attribution Model</h2>")
+    causal_panel_start = releases_page.rfind('<section class="panel">', 0, causal_heading)
+    causal_panel_end = releases_page.index("</section>", causal_heading)
+    causal_panel = releases_page[causal_panel_start:causal_panel_end]
+    assert "<h2>Refresh pannelli causali</h2>" not in releases_page
+    assert 'id="causal-maintenance" class="causal-maintenance"' in causal_panel
+    assert "Manutenzione e diagnostica" in causal_panel
+    for control_id in (
+        "causal-refresh-team-switch", "causal-refresh-teammate", "causal-refresh-cancel",
+        "causal-refresh-progress", "causal-refresh-result", "causal-teammate-diagnose",
+        "causal-teammate-diagnostics-result", "causal-teammate-diagnostic-download",
+    ):
+        assert f'id="{control_id}"' in causal_panel
     assert 'id="causal-refresh-team-switch"' in releases_page
     assert 'id="causal-refresh-teammate"' in releases_page
     assert 'id="causal-refresh-progress"' in releases_page
