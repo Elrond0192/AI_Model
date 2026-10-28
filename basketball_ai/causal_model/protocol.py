@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-MODEL_SLUG = "causal-attribution"
+MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
 MODEL_VERSION = "1.0.0"
 FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
