@@ -141,6 +141,26 @@ CREATE TABLE IF NOT EXISTS "AI_Source"."SimulationLineupStints" (
     net_rtg double precision
 );
 
+-- Game-level lineup outcomes preserve the cluster unit needed for uncertainty
+-- checks of pair interactions. These rows are derived from PBP lineups, never
+-- copied from season-aggregated advanced lineup tables.
+CREATE TABLE IF NOT EXISTS "AI_Source"."SimulationLineupGameStints" (
+    game_id text NOT NULL,
+    player_ids text NOT NULL,
+    team_id bigint NOT NULL,
+    opponent_team_id bigint NOT NULL,
+    league_key text NOT NULL,
+    season integer NOT NULL,
+    competition text NOT NULL,
+    possessions double precision NOT NULL,
+    points double precision NOT NULL,
+    points_allowed double precision NOT NULL,
+    ortg double precision,
+    drtg double precision,
+    net_rtg double precision,
+    PRIMARY KEY (league_key, season, competition, game_id, team_id, player_ids)
+);
+
 CREATE TABLE IF NOT EXISTS "AI_Source"."SimulationPlayTypeStats" (
     player_id bigint,
     team_id bigint,
@@ -226,6 +246,8 @@ CREATE INDEX IF NOT EXISTS ix_simulation_pbp_matchup
        (offensive_player_id, defender_id, league_key, season, competition);
 CREATE INDEX IF NOT EXISTS ix_simulation_lineup_context
     ON "AI_Source"."SimulationLineupStints" (league_key, season, competition, team_id);
+CREATE INDEX IF NOT EXISTS ix_simulation_lineup_game_context
+    ON "AI_Source"."SimulationLineupGameStints" (league_key, season, competition, team_id, game_id);
 CREATE INDEX IF NOT EXISTS ix_simulation_shot_context
     ON "AI_Source"."SimulationShotProfiles" (league_key, season, competition, player_id);
 CREATE INDEX IF NOT EXISTS ix_simulation_play_context
@@ -320,6 +342,7 @@ DECLARE
     v_stage_rows bigint := 0;
     v_event_rows bigint := 0;
     v_lineup_rows bigint := 0;
+    v_game_lineup_rows bigint := 0;
     v_shot_rows bigint := 0;
     v_play_rows bigint := 0;
     v_status text := 'unavailable';
@@ -336,6 +359,8 @@ BEGIN
     DELETE FROM "AI_Source"."SimulationPbpEvents"
      WHERE league_key = v_league_key AND season = p_season;
     DELETE FROM "AI_Source"."SimulationLineupStints"
+     WHERE league_key = v_league_key AND season = p_season;
+    DELETE FROM "AI_Source"."SimulationLineupGameStints"
      WHERE league_key = v_league_key AND season = p_season;
     DELETE FROM "AI_Source"."SimulationPlayTypeStats"
      WHERE league_key = v_league_key AND season = p_season;
@@ -900,11 +925,86 @@ BEGIN
          WHERE greatest(off_possessions, def_possessions) > 0;
     END IF;
 
+    -- Keep one row per game/team/opponent/five-player lineup for the
+    -- additive-adjusted complementarity model. The older SimulationLineupStints
+    -- table remains season-aggregated for existing descriptive consumers.
+    INSERT INTO "AI_Source"."SimulationLineupGameStints" (
+        game_id, player_ids, team_id, opponent_team_id, league_key, season,
+        competition, possessions, points, points_allowed, ortg, drtg, net_rtg
+    )
+    WITH off_rows AS (
+        SELECT game_id, offensive_player_ids AS player_ids,
+               team_id, opponent_team_id, competition,
+               greatest(sum(
+                   CASE WHEN play_type IN ('2FGM','2FGA','3FGM','3FGA') THEN 1.0
+                        WHEN play_type IN ('FTM','FTA') AND NOT attempt_and1 THEN 0.44
+                        WHEN play_type = 'TOV' THEN 1.0
+                        WHEN play_type = 'ORB' THEN -1.0
+                        ELSE 0.0 END
+               ), 0) AS off_possessions,
+               sum(points) AS points
+          FROM pg_temp.simulation_pbp_stage
+         WHERE game_id IS NOT NULL
+           AND offensive_player_count = 5
+           AND team_id IS NOT NULL AND opponent_team_id IS NOT NULL
+         GROUP BY game_id, offensive_player_ids, team_id, opponent_team_id, competition
+    ),
+    def_rows AS (
+        SELECT game_id, defensive_player_ids AS player_ids,
+               opponent_team_id AS team_id, team_id AS opponent_team_id,
+               competition,
+               greatest(sum(
+                   CASE WHEN play_type IN ('2FGM','2FGA','3FGM','3FGA') THEN 1.0
+                        WHEN play_type IN ('FTM','FTA') AND NOT attempt_and1 THEN 0.44
+                        WHEN play_type = 'TOV' THEN 1.0
+                        WHEN play_type = 'ORB' THEN -1.0
+                        ELSE 0.0 END
+               ), 0) AS def_possessions,
+               sum(points) AS points_allowed
+          FROM pg_temp.simulation_pbp_stage
+         WHERE game_id IS NOT NULL
+           AND defensive_player_count = 5
+           AND team_id IS NOT NULL AND opponent_team_id IS NOT NULL
+         GROUP BY game_id, defensive_player_ids, opponent_team_id, team_id, competition
+    ),
+    combined AS (
+        SELECT coalesce(o.game_id, d.game_id) AS game_id,
+               coalesce(o.player_ids, d.player_ids) AS player_ids,
+               coalesce(o.team_id, d.team_id) AS team_id,
+               coalesce(o.opponent_team_id, d.opponent_team_id) AS opponent_team_id,
+               coalesce(o.competition, d.competition) AS competition,
+               coalesce(o.off_possessions, 0) AS off_possessions,
+               coalesce(d.def_possessions, 0) AS def_possessions,
+               coalesce(o.points, 0) AS points,
+               coalesce(d.points_allowed, 0) AS points_allowed
+          FROM off_rows o
+          FULL OUTER JOIN def_rows d
+            ON d.game_id=o.game_id AND d.player_ids=o.player_ids
+           AND d.team_id=o.team_id AND d.opponent_team_id=o.opponent_team_id
+           AND d.competition=o.competition
+    )
+    SELECT game_id, player_ids, team_id, opponent_team_id, v_league_key,
+           p_season, competition,
+           least(off_possessions, def_possessions),
+           points, points_allowed,
+           100.0 * points / nullif(off_possessions, 0),
+           100.0 * points_allowed / nullif(def_possessions, 0),
+           100.0 * points / nullif(off_possessions, 0)
+             - 100.0 * points_allowed / nullif(def_possessions, 0)
+      FROM combined
+     WHERE off_possessions > 0 AND def_possessions > 0
+       AND least(off_possessions, def_possessions) > 0;
+
+    GET DIAGNOSTICS v_game_lineup_rows = ROW_COUNT;
+
     SELECT count(*) INTO v_event_rows
       FROM "AI_Source"."SimulationPbpEvents"
      WHERE league_key=v_league_key AND season=p_season;
     SELECT count(*) INTO v_lineup_rows
       FROM "AI_Source"."SimulationLineupStints"
+     WHERE league_key=v_league_key AND season=p_season;
+    SELECT count(*) INTO v_game_lineup_rows
+      FROM "AI_Source"."SimulationLineupGameStints"
      WHERE league_key=v_league_key AND season=p_season;
     SELECT count(*) INTO v_shot_rows
       FROM "AI_Source"."SimulationShotProfiles"
@@ -915,12 +1015,12 @@ BEGIN
 
     v_status := CASE
         WHEN v_stage_rows = 0 THEN 'unavailable'
-        WHEN v_event_rows = 0 OR v_lineup_rows = 0 OR v_shot_rows = 0 OR v_play_rows = 0 THEN 'partial'
+        WHEN v_event_rows = 0 OR v_lineup_rows = 0 OR v_game_lineup_rows = 0 OR v_shot_rows = 0 OR v_play_rows = 0 THEN 'partial'
         ELSE 'available'
     END;
     v_details := format(
-        'PBP rows=%s; probabilistic defender exposures=%s; lineup aggregates=%s; shot-profile rows=%s; tactical play-type rows=%s. Shot locations are unknown without coordinates. Tactical labels require a separate recognized source taxonomy. SimulationCausalPanel is refreshed separately by the explicit guarded Model Releases cohort-refresh action; this Simulation refresh does not populate the causal panel.',
-        v_stage_rows, v_event_rows, v_lineup_rows, v_shot_rows, v_play_rows
+        'PBP rows=%s; probabilistic defender exposures=%s; season lineup aggregates=%s; game-level lineup rows=%s; shot-profile rows=%s; tactical play-type rows=%s. Shot locations are unknown without coordinates. Tactical labels require a separate recognized source taxonomy. SimulationCausalPanel is refreshed separately by the explicit guarded Model Releases cohort-refresh action; this Simulation refresh does not populate the causal panel.',
+        v_stage_rows, v_event_rows, v_lineup_rows, v_game_lineup_rows, v_shot_rows, v_play_rows
     );
 
     INSERT INTO "AI_Source"."SimulationSourceRefreshState" (
