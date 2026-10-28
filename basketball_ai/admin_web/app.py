@@ -3347,12 +3347,16 @@ def _causal_model_training_worker(
                 frame = data.get(key)
                 if isinstance(frame, pd.DataFrame) and "season" in frame.columns:
                     frame = frame.copy()
-                    frame["_causal_season_year"] = frame["season"].map(
-                        lambda value: (
-                            int(str(value).split("-")[0])
-                            if value is not None and str(value).strip() else None
-                        )
-                    )
+
+                    def _causal_season_year(value: Any) -> int | None:
+                        try:
+                            if value is None or pd.isna(value):
+                                return None
+                            return int(str(value).split("-")[0])
+                        except (TypeError, ValueError, OverflowError):
+                            return None
+
+                    frame["_causal_season_year"] = frame["season"].map(_causal_season_year)
                     data[key] = frame[
                         ~frame["_causal_season_year"].isin(excluded)
                     ].drop(columns=["_causal_season_year"]).reset_index(drop=True)
