@@ -202,13 +202,19 @@ def train_causal_attribution_candidate(
                     min(94, int(79 + 15 * teammate_completed / teammate_total)),
                     f"Validazione compagni {transition_year} · contesto {context_index + 1}/{len(contexts)}",
                 )
+            # Use the builder's latest eligible transition per focal player
+            # as of this historical cutoff. A named-teammate arrival usually
+            # affects fewer than 20 players in a single season, so the guarded
+            # teammate ATT intentionally pools distinct focal players across
+            # the available completed transitions up to the cutoff; each fold
+            # is rebuilt with no outcomes later than its cutoff.
             panel = engine._build_teammate_exposure_causal_panel(
                 league_id, competition, transition_year, None
             )
             if not isinstance(panel, pd.DataFrame) or panel.empty:
                 continue
             panel = panel[
-                pd.to_numeric(panel["transition_season"], errors="coerce") == transition_year
+                pd.to_numeric(panel["transition_season"], errors="coerce") <= transition_year
             ].copy()
             if panel.empty or "teammate_global_id" not in panel.columns:
                 continue
@@ -272,7 +278,12 @@ def train_causal_attribution_candidate(
                         else str(league_id)
                     ),
                     "competition": competition,
-                    "transition_season": int(transition_year),
+                    "validation_cutoff_season": int(transition_year),
+                    "observed_transition_seasons": sorted({
+                        int(value) for value in pd.to_numeric(
+                            cohort["transition_season"], errors="coerce"
+                        ).dropna().tolist()
+                    }),
                     "teammate_global_id": teammate_id,
                     "panel_rows": int(len(cohort)),
                     "raw_treated": raw_treated,
