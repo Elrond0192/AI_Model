@@ -18,7 +18,7 @@ from basketball_ai.models.competition_training import normalize_competition
 from basketball_ai.models.production_training import season_year
 from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
 from basketball_ai.scenarios.causal_attribution import estimate_team_switch_att
-from .protocol import DEFAULT_SPEC, FEATURE_VERSION, MODEL_ARTIFACT_NAME, MODEL_VERSION, default_model_spec
+from .protocol import FEATURE_VERSION, MODEL_ARTIFACT_NAME, MODEL_VERSION, default_model_spec
 
 
 def _check(cancel_check: Callable[[], None] | None) -> None:
