@@ -1,0 +1,174 @@
+"""Versioned causal-attribution protocol and active-release discovery.
+
+The "model" is the versioned estimation protocol, not a universal coefficient
+vector: propensity and outcome nuisance models are fit within each comparable
+league/competition/transition cohort. This avoids transporting coefficients
+blindly between different basketball contexts.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+MODEL_SLUG = "causal-attribution"
+MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
+MODEL_VERSION = "1.0.0"
+FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
+
+DEFAULT_SPEC: dict[str, Any] = {
+    "estimand": "average_treatment_effect_on_treated_team_switchers",
+    "estimator": "doubly_robust_AIPW_ATT",
+    "feature_version": FEATURE_VERSION,
+    "target": "change_in_next_observed_season_canonical_bb_rating_points",
+    "target_scale": [1, 100],
+    "features": [
+        "baseline_bb_rating",
+        "pretrend_delta_bb_rating",
+        "minutes_pre",
+        "usage_pre",
+        "age_pre",
+        "team_strength_pre",
+        "team_strength_pre_missing",
+        "role_pre",
+        "transition_season",
+    ],
+    "hyperparameters": {
+        "propensity_model": "LogisticRegression",
+        "propensity_c": 0.5,
+        "propensity_solver": "lbfgs",
+        "propensity_max_iter": 2000,
+        "outcome_model": "LinearRegression",
+    },
+    "gates": {
+        "minimum_total_rows": 60,
+        "minimum_per_arm": 20,
+        "propensity_overlap_lower": 0.05,
+        "propensity_overlap_upper": 0.95,
+        "minimum_treated_overlap_share": 0.80,
+        "minimum_control_effective_sample_size": 20.0,
+        "maximum_weighted_smd": 0.25,
+        "minimum_team_clusters": 10,
+        "minimum_pretrend_per_arm": 20,
+        "minimum_pretrend_control_ess": 20.0,
+        "maximum_pretrend_weighted_smd": 0.10,
+        "pretrend_equivalence_margin_bb_rating_points": 2.0,
+    },
+    "validation_policy": {
+        "minimum_temporal_folds": 5,
+        "minimum_distinct_transition_seasons": 3,
+        "minimum_passed_folds": 3,
+        "maximum_propensity_specification_effect_spread_bb_rating_points": 3.0,
+        "propensity_sensitivity_c_values": [0.25, 0.5, 1.0],
+    },
+}
+
+
+def default_model_spec() -> dict[str, Any]:
+    """Return an isolated copy so callers cannot mutate the global protocol."""
+    return copy.deepcopy(DEFAULT_SPEC)
+
+
+def resolve_model_root(root: str | Path | None = None) -> Path:
+    if root is not None:
+        return Path(root)
+    explicit = os.getenv("CAUSAL_ATTRIBUTION_MODEL_DIR", "").strip()
+    if explicit:
+        path = Path(explicit)
+        return path.parent if path.name == "metadata.json" else path
+    configured = Path(os.getenv("MODEL_DIR", "models_saved"))
+    candidates = [configured, configured.parent]
+    for candidate in candidates:
+        if (candidate / MODEL_SLUG / "metadata.json").is_file():
+            return candidate
+    # API runs with MODEL_DIR=/.../models_saved/production while the auxiliary
+    # registries live one level above; admin runs with MODEL_DIR=/.../models_saved.
+    return configured.parent if configured.name == "production" else configured
+
+
+def load_active_model(root: str | Path | None = None) -> dict[str, Any]:
+    """Load the promoted protocol, or safe built-in defaults before first promotion."""
+    model_root = resolve_model_root(root)
+    path = model_root / MODEL_SLUG / "metadata.json"
+    if not path.is_file():
+        return {
+            "model": MODEL_ARTIFACT_NAME,
+            "model_version": "builtin-" + MODEL_VERSION,
+            "release_status": "builtin_default",
+            "spec": default_model_spec(),
+        }
+    try:
+        artifact = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Promoted causal-attribution artifact is unreadable: {exc}") from exc
+    if not isinstance(artifact, dict) or artifact.get("model") != MODEL_ARTIFACT_NAME:
+        raise RuntimeError("Promoted causal-attribution artifact has an invalid model identifier")
+    spec = artifact.get("spec")
+    if not isinstance(spec, dict) or spec.get("feature_version") != FEATURE_VERSION:
+        raise RuntimeError("Promoted causal-attribution artifact has an incompatible feature contract")
+    if not artifact.get("model_version"):
+        raise RuntimeError("Promoted causal-attribution artifact is missing its model version")
+    return {
+        "model": MODEL_ARTIFACT_NAME,
+        "model_version": str(artifact["model_version"]),
+        "release_status": "promoted",
+        "spec": spec,
+    }
+
+
+def validate_model_artifact(artifact: Any) -> dict[str, Any]:
+    """Validate causal protocol metadata separately from causal identification."""
+    if not isinstance(artifact, dict):
+        return {"valid": False, "reason": "metadata.json must contain a JSON object"}
+    if artifact.get("model") != MODEL_ARTIFACT_NAME:
+        return {"valid": False, "reason": "Causal Attribution model identifier is missing or invalid"}
+    if not artifact.get("model_version"):
+        return {"valid": False, "reason": "Causal Attribution model version is missing"}
+    spec = artifact.get("spec")
+    if not isinstance(spec, dict):
+        return {"valid": False, "reason": "Versioned causal protocol spec is missing"}
+    if spec.get("estimator") != DEFAULT_SPEC["estimator"]:
+        return {"valid": False, "reason": "Unsupported causal estimator"}
+    if spec.get("feature_version") != FEATURE_VERSION:
+        return {"valid": False, "reason": "Causal feature contract version is incompatible"}
+    if spec.get("target_scale") != [1, 100]:
+        return {"valid": False, "reason": "Causal outcome must use canonical BB-Rating scale 1–100"}
+    gates = spec.get("gates")
+    hyper = spec.get("hyperparameters")
+    if not isinstance(gates, dict) or not isinstance(hyper, dict):
+        return {"valid": False, "reason": "Causal gates or hyperparameters are missing"}
+    for key, expected in DEFAULT_SPEC["gates"].items():
+        if key not in gates or gates[key] != expected:
+            return {"valid": False, "reason": f"Invalid or unsupported causal gate: {key}"}
+    for key, expected in DEFAULT_SPEC["hyperparameters"].items():
+        if key not in hyper or hyper[key] != expected:
+            return {"valid": False, "reason": f"Invalid or unsupported causal hyperparameter: {key}"}
+    validation = artifact.get("validation")
+    if not isinstance(validation, dict):
+        return {"valid": False, "reason": "Temporal validation report is missing"}
+    if not artifact.get("promotion_gate_passed"):
+        failures = validation.get("gate_failures") or []
+        detail = "; ".join(str(item) for item in failures[:3])
+        return {
+            "valid": False,
+            "reason": "Causal protocol promotion gates failed" + (f": {detail}" if detail else ""),
+        }
+    required = DEFAULT_SPEC["validation_policy"]
+    if int(validation.get("temporal_folds") or 0) < required["minimum_temporal_folds"]:
+        return {"valid": False, "reason": "Insufficient temporal validation folds"}
+    if int(validation.get("distinct_transition_seasons") or 0) < required["minimum_distinct_transition_seasons"]:
+        return {"valid": False, "reason": "Insufficient distinct transition seasons"}
+    if int(validation.get("passed_folds") or 0) < required["minimum_passed_folds"]:
+        return {"valid": False, "reason": "Insufficient passing temporal folds"}
+    if validation.get("propensity_specification_sensitivity_passed") is not True:
+        return {"valid": False, "reason": "Propensity specification sensitivity gate failed"}
+    return {
+        "valid": True,
+        "model": MODEL_SLUG,
+        "version": str(artifact["model_version"]),
+        "feature_version": FEATURE_VERSION,
+        "promotion_gate_passed": True,
+        "validation": validation,
+    }
