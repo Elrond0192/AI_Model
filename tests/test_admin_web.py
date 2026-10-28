@@ -332,6 +332,9 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
                 "ShotProfileRows": 1, "PlayTypeRows": 0, "Details": "",
             }]
 
+        def scalar(self):
+            return False
+
     class Connection:
         def __enter__(self):
             return self
@@ -345,6 +348,8 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
                 calls.append("refresh:" + str(parameters["season"]))
                 return None
             if "SimulationSourceRefreshState" in sql:
+                return Result()
+            if "to_regclass" in sql:
                 return Result()
             raise AssertionError("SQL inatteso: " + sql)
 
