@@ -1919,6 +1919,7 @@ class ChatScenarioEngine:
                 "pretrend_delta_bb_rating": pretrend_delta,
                 "team_pre_id": _nullable_int(before.get("_team_int")),
                 "team_post_id": team_after,
+                "focal_team_changed": bool(str(before.get("_team_key", "")).strip() != team_after_key),
                 "minutes_pre": _finite(before.get("minutes_per_game"), np.nan),
                 "usage_pre": _ratio(before.get("usg_pct"), np.nan),
                 "age_pre": age,
@@ -1961,6 +1962,7 @@ class ChatScenarioEngine:
                 records.append({
                     **common,
                     "teammate_global_id": named_teammate_id,
+                    "teammate_team_changed": bool(teammate_team_before != teammate_team_after),
                     "treatment": int(team_after_key == teammate_team_after),
                 })
         if not records:
