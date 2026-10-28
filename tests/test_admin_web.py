@@ -357,6 +357,9 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
         def begin(self):
             return Connection()
 
+        def connect(self):
+            return Connection()
+
         def dispose(self):
             pass
 
