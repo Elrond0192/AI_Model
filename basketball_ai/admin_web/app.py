@@ -2325,6 +2325,7 @@ def bb_rating_prediction_status(user: dict[str, str] = Depends(_operator)) -> di
 
 @app.post("/admin-api/bb-rating-prediction/train")
 def start_bb_rating_prediction(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     actor = user["username"]
     with STATE.lock:
         job, active_profile = dict(STATE.bb_rating_prediction_job), STATE.active_profile
@@ -3252,6 +3253,7 @@ def _run_causal_panel_refresh_all(kind: str, actor: str, active_profile: str, da
 def start_causal_panel_refresh_all(
     payload: CausalPanelBulkRefreshPayload, user: dict[str, str] = Depends(_csrf)
 ) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     with STATE.lock:
         data = STATE.data
         active_profile = STATE.active_profile
@@ -3460,6 +3462,7 @@ def model_releases(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 
 @app.post("/admin-api/causal-model/train")
 def start_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     actor = user["username"]
     with STATE.lock:
         job = dict(STATE.causal_model_job)
@@ -3993,6 +3996,7 @@ def bb_rating_status(user: dict[str, str] = Depends(_operator)) -> dict[str, Any
 
 @app.post("/admin-api/bb-rating/calibrate")
 def start_bb_rating_calibration(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     actor = user["username"]
     with STATE.lock:
         job = dict(STATE.bb_rating)
@@ -4029,6 +4033,7 @@ def future_performance_status(user: dict[str, str] = Depends(_operator)) -> dict
 def start_future_performance_training(
     user: dict[str, str] = Depends(_csrf),
 ) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     actor = user["username"]
     with STATE.lock:
         job = dict(STATE.future_performance)
@@ -4421,6 +4426,10 @@ def _scheduler_engine():
 
 
 def _execute_scheduled_task(task_key: str, parameters: dict[str, Any], actor: str) -> tuple[str, dict[str, Any]]:
+    with DATA_ONBOARDING_LOCK:
+        onboarding_active = DATA_ONBOARDING_JOB.get("status") in {"queued", "running"}
+    if onboarding_active:
+        raise RuntimeError("Aggiornamento completo di lega/stagione in corso; esecuzione pianificata rifiutata per evitare sovrapposizioni.")
     if task_key in {"bb_prediction_training", "bb_rating_calibration", "future_performance_training"}:
         endpoint = {
             "bb_prediction_training": start_bb_rating_prediction,
