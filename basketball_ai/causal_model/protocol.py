@@ -96,6 +96,10 @@ DEFAULT_SPEC: dict[str, Any] = {
             "minimum_lineup_rows_per_cell": 3,
             "minimum_possessions_per_cell": 100.0,
             "lineup_player_count": 5,
+            "minimum_distinct_games": 10,
+            "minimum_games_per_cell": 3,
+            "cluster_bootstrap_replicates": 100,
+            "minimum_successful_bootstrap_share": 0.8,
         },
         "identification_policy": {
             "causal_claim_allowed": False,
