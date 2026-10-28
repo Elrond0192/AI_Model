@@ -841,10 +841,17 @@ def estimate_teammate_exposure_att(
     # own transfer: primary teammate cohorts retain only focal players whose
     # team identity stayed stable across baseline and outcome seasons.
     if "focal_team_changed" in frame.columns:
-        changed = frame["focal_team_changed"].astype("string").str.strip().str.lower().isin(
-            {"true", "1", "yes"}
-        )
-        frame = frame[~changed].copy()
+        raw_flag = frame["focal_team_changed"].astype("string").str.strip().str.lower()
+        known_flag = raw_flag.isin({"true", "false", "1", "0", "yes", "no", "y", "n"})
+        if known_flag.any():
+            changed = raw_flag.isin({"true", "1", "yes", "y"})
+            frame = frame[known_flag & ~changed].copy()
+        elif {"team_pre_id", "team_post_id"}.issubset(frame.columns):
+            team_pre = pd.to_numeric(frame["team_pre_id"], errors="coerce")
+            team_post = pd.to_numeric(frame["team_post_id"], errors="coerce")
+            frame = frame[team_pre.notna() & team_post.notna() & team_pre.eq(team_post)].copy()
+        elif require_pretrend_validation:
+            return _unavailable("focal_team_stability_required_for_teammate_effect")
     elif {"team_pre_id", "team_post_id"}.issubset(frame.columns):
         team_pre = pd.to_numeric(frame["team_pre_id"], errors="coerce")
         team_post = pd.to_numeric(frame["team_post_id"], errors="coerce")
