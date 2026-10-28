@@ -1246,14 +1246,17 @@ class ChatScenarioEngine:
             candidate_teammate_ids.update(
                 int(value) for value in lineup if int(value) != int(player_id)
             )
-        pair_complementarity_model = [
-            estimate_lineup_complementarity(
+        pair_support = []
+        for teammate_id in sorted(candidate_teammate_ids):
+            estimate = estimate_lineup_complementarity(
                 complementarity_frame,
                 focal_player_id=int(player_id),
                 teammate_player_id=int(teammate_id),
             )
-            for teammate_id in sorted(candidate_teammate_ids)
-        ]
+            estimate["teammate"] = self._player_name(int(teammate_id))
+            estimate["focal_player"] = self._player_name(int(player_id))
+            pair_support.append(estimate)
+        pair_complementarity_model = pair_support
         pair_complementarity_model = sorted(
             pair_complementarity_model,
             key=lambda row: (
