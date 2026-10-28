@@ -554,7 +554,7 @@ input:focus,select:focus,textarea:focus{border-color:#4e7fc5!important;box-shado
 .data-onboarding-panel .field small{font-size:11px;line-height:1.5;color:var(--muted)}
 .data-onboarding-panel .field-checkbox{padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 .data-onboarding-panel .field-checkbox>span{display:flex;align-items:flex-start;gap:9px;line-height:1.45}
-.data-onboarding-panel .field-checkbox input{margin-top:3px;flex:0 0 auto}
+.data-onboarding-panel .field-checkbox input[type="checkbox"]{appearance:auto;-webkit-appearance:checkbox;width:16px;height:16px;min-width:16px;margin:3px 0 0;padding:0;border-radius:3px;flex:0 0 16px;accent-color:var(--blue)}
 .data-onboarding-panel .button-row{margin:12px 0}
 .data-onboarding-job{display:grid;gap:10px;margin-top:14px}
 .data-onboarding-results{display:grid;gap:0;border:1px solid var(--line);border-radius:10px;overflow:hidden}

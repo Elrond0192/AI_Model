@@ -16,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Version the roster-complementarity estimator in Causal Attribution Model 1.1.0. Build game-level lineup outcomes from play-by-play, estimate the focal–teammate interaction above additive player/context effects, and report game-cluster bootstrap uncertainty only when strict support gates pass; otherwise keep the result exploratory or unavailable.
 
 ### Fixed
+- Fix the league/season onboarding SQL-contract checkbox sizing so it stays a native 16×16 control instead of expanding to the full input width.
 - Preserve historical BB-Rating exclusion reasons in team-attribution responses. Expose per-season source, team-context and canonical-rating coverage, and return structured insufficient-evidence diagnostics when no historical season is evaluable instead of a generic missing-data answer.
 - Build team-switch and same-team context panels using canonical team identities when available, with local numeric IDs only as a fallback. This prevents source-local ID drift from fabricating transfers or dropping historical team-context scores.
 - Evaluate an explicitly requested in-progress current season in a separate provisional team-switch cohort, restricted to same-season outcomes and players with at least three games. Keep persisted refreshes completed-season-only, retain every overlap/balance/placebo/cluster gate, and report when the focal player lacks a usable current transition rather than substituting an older transition.
