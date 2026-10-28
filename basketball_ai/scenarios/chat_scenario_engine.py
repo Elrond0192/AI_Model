@@ -2967,9 +2967,14 @@ class ChatScenarioEngine:
                     ],
                 }
             else:
-                player_specific_team_attribution["reason"] = focus_counterfactual.get(
-                    "reason", focus_counterfactual.get("status", "counterfactual_not_available")
-                )
+                if not (
+                    provisional_current_season_requested
+                    and not current_focus_in_cohort
+                    and requested_player_transition is not None
+                ):
+                    player_specific_team_attribution["reason"] = focus_counterfactual.get(
+                        "reason", focus_counterfactual.get("status", "counterfactual_not_available")
+                    )
 
         if correlation is None:
             association_label = "insufficient_evidence"
@@ -3002,12 +3007,33 @@ class ChatScenarioEngine:
             limitations.append(
                 "Ci sono pochi cambi di squadra osservati per distinguere con affidabilità il contesto dalla variabilità individuale."
             )
-        causal_completed_cutoff = min(int(season), int(pd.Timestamp.utcnow().year) - 1)
-        if int(season) > causal_completed_cutoff:
+        requested_season_included_in_provisional_cohort = bool(
+            provisional_current_season_requested and current_cohort_eligible_rows > 0
+        )
+        causal_completed_cutoff = (
+            int(season)
+            if requested_season_included_in_provisional_cohort
+            else min(int(season), int(pd.Timestamp.utcnow().year) - 1)
+        )
+        if provisional_current_season_requested:
+            if requested_season_included_in_provisional_cohort:
+                limitations.append(
+                    f"La coorte {int(season)} è provvisoria e contiene solo giocatori con almeno 3 partite "
+                    "nella stagione corrente. L'esito parziale è confrontato con il precedente anno e non "
+                    "viene mescolato agli esiti delle stagioni complete; overlap, bilanciamento, placebo e "
+                    "supporto dei cluster restano obbligatori."
+                )
+            else:
+                limitations.append(
+                    f"La stagione {int(season)} è in corso, ma non è disponibile una coorte causale corrente "
+                    f"con supporto sufficiente per la soglia minima di 3 partite (righe candidate: "
+                    f"{current_cohort_candidate_rows}; righe eleggibili: {current_cohort_eligible_rows}). "
+                    "Non viene sostituita con una transizione storica più vecchia."
+                )
+        elif int(season) > causal_completed_cutoff:
             limitations.append(
-                f"La stagione {int(season)} è in corso o non ancora considerata completa: "
-                f"il pannello causale termina alla stagione {causal_completed_cutoff}. "
-                "La variazione osservata nella stagione richiesta non è attribuibile con questo controfattuale storico."
+                f"La stagione {int(season)} è in corso o non ancora considerata completa e non è inclusa "
+                f"nella coorte causale completata, che termina alla stagione {causal_completed_cutoff}."
             )
         if unavailable_bb_rating_seasons:
             limitations.append(
@@ -3050,9 +3076,19 @@ class ChatScenarioEngine:
                     "requested_season_excluded_from_causal_estimation": bool(
                         int(season) > causal_completed_cutoff
                     ),
+                    "requested_season_included_in_provisional_cohort": (
+                        requested_season_included_in_provisional_cohort
+                    ),
+                    "current_season_cohort_rows_before_game_gate": current_cohort_candidate_rows,
+                    "current_season_cohort_rows_after_game_gate": current_cohort_eligible_rows,
+                    "minimum_current_season_games": 3 if provisional_current_season_requested else None,
                     "interpretation": (
-                        "The causal counterfactual uses completed-season transitions only; "
-                        "an in-progress requested season is descriptive and is not causally attributed."
+                        "The current calendar season is evaluated in a separate provisional cohort using "
+                        "only players with at least three current-season games. It is never mixed with "
+                        "completed-season outcomes, and all causal support, overlap, balance and placebo "
+                        "gates remain mandatory."
+                        if provisional_current_season_requested
+                        else "The causal cohort uses completed-season transitions only."
                     ),
                 },
                 "causal_identification": "unavailable",
