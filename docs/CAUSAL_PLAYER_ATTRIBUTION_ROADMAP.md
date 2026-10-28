@@ -34,6 +34,25 @@ operator-triggered maintenance workflow: it is not a chat side effect and is not
 one of the recurring scheduler task types. A panel must not be assumed populated
 because its schema exists; inspect the refresh status and persisted-row counts.
 
+The **Causal Attribution Model** is now a separate versioned release in Model
+Releases. Its candidate-validation job evaluates completed historical transition
+cohorts separately by league and competition; it never pools different contexts
+to force overlap. The release freezes the ATT estimand, pre-treatment feature
+contract, nuisance-model specification and statistical gates. Propensity
+specification sensitivity is checked across C = 0.25, 0.5 and 1.0 within the
+same cohort. Candidate promotion is blocked unless temporal coverage, a minimum
+number of validated context-season cohorts, strict cohort gates and sensitivity
+criteria pass. A candidate that fails remains inspectable but cannot be promoted.
+
+This release is a versioned causal-estimation protocol, not a universal
+coefficient vector: propensity and outcome nuisance models are fitted within a
+comparable cohort at analysis time. The current-season provisional cohort is
+not included in historical candidate validation. Passing the release gates does
+not by itself prove the absence of unmeasured confounding or establish an
+individual player's causal effect; causal_team_effect remains partial until
+the remaining falsification, hidden-confounding sensitivity and production
+validation are satisfied.
+
 The existing `causal_effect` scenario can fall back to a constructed next-season
 panel based on changes in minutes; that fallback is not an acceptable source
 for team/teammate attribution and must never be reused as proof of the requested
