@@ -105,6 +105,58 @@ def test_causal_model_candidate_lifecycle_supports_promotion_and_rollback(tmp_pa
     assert load_active_model(tmp_path)["model_version"] == MODEL_VERSION
 
 
+def test_teammate_estimator_uses_promoted_teammate_estimand(monkeypatch):
+    from basketball_ai.causal_model import protocol
+
+    calls = {}
+
+    def fake_impl(panel, **kwargs):
+        calls.update(kwargs)
+        return {"available": True, "effect_bb_rating_points": -2.0}
+
+    spec = default_model_spec()
+    monkeypatch.setattr(protocol, "load_active_model", lambda: {
+        "model_version": "1.0.8",
+        "release_status": "promoted",
+        "spec": spec,
+    })
+    monkeypatch.setattr(causal_attribution, "_estimate_team_switch_att_impl", fake_impl)
+
+    panel = __import__("pandas").DataFrame({
+        "global_id": ["p1", "p2"],
+        "teammate_global_id": ["new-star", "new-star"],
+        "league_key": ["ITA1", "ITA1"],
+        "competition": ["RS", "RS"],
+        "treatment": [1, 0],
+        "team_pre_id": [10, 20],
+        "team_post_id": [10, 20],
+        "focal_team_changed": [False, False],
+    })
+    result = causal_attribution.estimate_teammate_exposure_att(
+        panel, teammate_global_id="new-star"
+    )
+    assert result["available"] is True
+    assert result["causal_model"]["version"] == "1.0.8"
+    assert result["causal_model"]["estimand"] == "average_treatment_effect_on_treated_new_teammate_exposures"
+    assert calls["treatment_label"] == "teammate_exposure"
+    assert calls["propensity_c"] == 0.5
+
+
+def test_candidate_promotion_requires_teammate_exposure_gates():
+    artifact = _passing_artifact()
+    artifact["validation"]["teammate_exposure"]["propensity_specification_sensitivity_passed"] = False
+    artifact["validation"]["teammate_exposure"]["gate_failures"] = [
+        "teammate_propensity_specification_sensitivity_failed"
+    ]
+    artifact["promotion_gate_passed"] = False
+    artifact["validation"]["gate_failures"] = [
+        "teammate_propensity_specification_sensitivity_failed"
+    ]
+    result = validate_model_artifact(artifact)
+    assert result["valid"] is False
+    assert "Promotion gates failed" in result["reason"]
+
+
 def test_team_switch_estimator_uses_active_protocol_hyperparameter(monkeypatch):
     from basketball_ai.causal_model import protocol
 
