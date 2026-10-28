@@ -786,6 +786,7 @@ def _add_current_season_team_switch_fixture(engine: ChatScenarioEngine, current_
     """Extend the small fixture with a real current-year team switch and history."""
     data = engine.data
     canonical_teams = {101: "TEAM-RED", 102: "TEAM-BLUE"}
+    data["players"]["age"] = data["players"]["id"].map(lambda value: 25 + int(value))
     data["players"]["global_id"] = data["players"]["id"].map(
         lambda value: f"PLAYER-{int(value)}"
     )
