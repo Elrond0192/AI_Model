@@ -366,6 +366,7 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
     monkeypatch.setattr(admin, "load_profiles", lambda: {"production": {"source_schema": "AI_Source"}})
     monkeypatch.setattr(admin, "profile_url", lambda _name: "postgresql://test")
     monkeypatch.setattr(admin, "get_engine", lambda _url: Engine())
+    monkeypatch.setattr(admin, "_apply_onboarding_sql_contract", lambda _engine, filename: calls.append("sql:" + filename))
     monkeypatch.setattr(admin, "load_all_data", lambda *args, **kwargs: _data(range(2021, 2026)))
     monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
 
@@ -396,9 +397,11 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
                 )
         monkeypatch.setattr(admin, function_name, fake_worker)
 
-    admin._run_data_onboarding([2025], False, "production", "tester")
+    admin._run_data_onboarding([2025], True, "production", "tester")
 
     assert calls == [
+        "sql:ai_source_full.sql",
+        "sql:ai_scenario_serving.sql",
         "refresh:2025",
         "causal:team_switch",
         "causal:teammate_exposure",
@@ -409,6 +412,10 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
     ]
     assert admin.DATA_ONBOARDING_JOB["status"] == "complete"
     assert admin.DATA_ONBOARDING_JOB["progress"] == 100
+    assert any(
+        item["step"] == "Metric Rating distributions" and item["status"] == "skipped"
+        for item in admin.DATA_ONBOARDING_JOB["results"]
+    )
     assert not any("promote" in call.lower() for call in calls)
     _reset_state()
 
