@@ -81,7 +81,7 @@ DEFAULT_SPEC: dict[str, Any] = {
     "lineup_complementarity": {
         "estimand": "additive_adjusted_focal_teammate_lineup_interaction",
         "feature_version": "lineup-pair-interaction-v1",
-        "estimator": "possession_weighted_ridge_with_team_season_and_player_membership_indicators",
+        "estimator": "possession_weighted_ridge_with_team_game_effects_and_player_membership_indicators_when_available",
         "outcome": "team_lineup_net_rating_points_per_100_possessions",
         "features": [
             "team_season_context", "opponent_if_available", "player_membership_indicators",
