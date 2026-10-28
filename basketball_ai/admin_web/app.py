@@ -1984,6 +1984,7 @@ def profiles(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 
 @app.post("/admin-api/profiles")
 def save_database_profile(payload: ProfilePayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     existing = load_profiles().get(payload.name, {})
     password = payload.password or str(existing.get("password", ""))
     if not password:
@@ -2022,6 +2023,7 @@ async def test_database_profile(name: str, user: dict[str, str] = Depends(_csrf)
 
 @app.post("/admin-api/profiles/{name}/load")
 async def load_database_profile(name: str, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     del user
     profiles_map = load_profiles()
     profile = profiles_map.get(name)
@@ -2057,6 +2059,7 @@ async def load_database_profile(name: str, user: dict[str, str] = Depends(_csrf)
 @app.post("/admin-api/auto-load")
 async def auto_load_database(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
     """Refresh core data and prepare a reproducible snapshot when the BO is opened."""
+    _ensure_no_data_onboarding_job()
     profiles_map = load_profiles()
     with STATE.lock:
         active = STATE.active_profile
@@ -2230,6 +2233,7 @@ def cancel_training_job(
     job_name: str,
     user: dict[str, str] = Depends(_csrf),
 ) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     del user
     attribute = _JOB_STATE_ATTRIBUTES.get(job_name)
     if attribute is None:
@@ -3290,6 +3294,7 @@ def get_causal_panel_refresh_all(user: dict[str, str] = Depends(_operator)) -> d
 
 @app.post("/admin-api/causal-panels/refresh-all/cancel")
 def cancel_causal_panel_refresh_all(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     with CAUSAL_REFRESH_LOCK:
         if CAUSAL_REFRESH_JOB.get("status") not in {"queued", "running"}:
             raise HTTPException(status_code=409, detail="Nessun refresh causale attivo da interrompere.")
@@ -3498,6 +3503,7 @@ def start_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[s
 
 @app.post("/admin-api/causal-model/cancel")
 def cancel_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     with STATE.lock:
         job = dict(STATE.causal_model_job)
         event = STATE.cancel_events.get("causal-attribution")
