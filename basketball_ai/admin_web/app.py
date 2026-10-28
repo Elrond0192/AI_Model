@@ -3571,6 +3571,288 @@ def _apply_onboarding_sql_contract(engine: Any, filename: str) -> None:
 
 
 
+def _onboarding_run_model_step(
+    *,
+    label: str,
+    progress: int,
+    cancel_key: str,
+    state_attribute: str,
+    worker: Any,
+    active_profile: str,
+    actor: str,
+) -> bool:
+    _check_data_onboarding_cancelled()
+    _set_data_onboarding(
+        stage=label,
+        progress=progress,
+        message=f"{label}: avvio del job previsto.",
+        active_cancel_key=cancel_key,
+    )
+    event = _new_cancel_event(cancel_key)
+    worker(active_profile, actor, event)
+    _set_data_onboarding(active_cancel_key=None)
+    with STATE.lock:
+        result = dict(getattr(STATE, state_attribute))
+    status = str(result.get("status", "failed"))
+    output = result.get("output") or {}
+    detail = {
+        "job_status": status,
+        "stage": result.get("stage"),
+        "error": result.get("error"),
+        "candidate_id": result.get("candidate_id") or output.get("candidate_id"),
+        "model_version": output.get("model_version") or result.get("bb_rating_version") or result.get("future_performance_version"),
+        "promotion_gate_passed": output.get("promotion_gate_passed"),
+    }
+    _record_data_onboarding_step(label, status, str(result.get("error") or result.get("message") or label), detail)
+    _check_data_onboarding_cancelled()
+    return status == "complete"
+
+
+def _run_data_onboarding(
+    seasons: list[int],
+    rebuild_source_contract: bool,
+    active_profile: str,
+    actor: str,
+) -> None:
+    engine = None
+    warnings: list[str] = []
+    training_failures: list[str] = []
+    causal_panels_ok = True
+    try:
+        _set_data_onboarding(
+            status="running",
+            stage="Verifica profilo e sorgenti",
+            progress=1,
+            message=f"Avvio sul profilo PostgreSQL {active_profile}; stagioni: {', '.join(map(str, seasons))}.",
+            active_cancel_key=None,
+            error=None,
+            started_at=DATA_ONBOARDING_JOB.get("started_at") or _utcnow(),
+        )
+        _check_data_onboarding_cancelled()
+        profile = load_profiles().get(active_profile)
+        if not profile:
+            raise RuntimeError(f"Profilo PostgreSQL '{active_profile}' non disponibile")
+        engine = get_engine(profile_url(active_profile))
+
+        if rebuild_source_contract:
+            for filename, progress, label in (
+                ("ai_source_full.sql", 3, "Ricostruzione sorgenti canoniche"),
+                ("ai_scenario_serving.sql", 7, "Aggiornamento contratti Simulation/Training"),
+            ):
+                _check_data_onboarding_cancelled()
+                _set_data_onboarding(stage=label, progress=progress, message=f"Esecuzione controllata di {filename}…")
+                _apply_onboarding_sql_contract(engine, filename)
+                _record_data_onboarding_step(filename, "complete", f"{filename} applicato.")
+        else:
+            _record_data_onboarding_step(
+                "Contratti SQL", "skipped",
+                "Contratti non ricostruiti: modalità aggiornamento stagione con sorgenti canoniche già aggiornate.",
+            )
+
+        for index, season in enumerate(seasons, start=1):
+            _check_data_onboarding_cancelled()
+            progress = 10 + int((index - 1) / len(seasons) * 20)
+            _set_data_onboarding(
+                stage=f"Refresh dati stagione {season}",
+                progress=progress,
+                message=f"Refresh di Simulation, Training e Scenario per tutti i contesti canonici della stagione {season}…",
+            )
+            with engine.begin() as connection:
+                connection.execute(
+                    text('CALL "AI_Source"."RefreshContextSeasonal"(:season)'),
+                    {"season": season},
+                )
+                state_rows = connection.execute(
+                    text(
+                        'SELECT "LeagueKey", "Season", "Status", "PbpRows", "PbpEventRows", '
+                        '"LineupRows", "ShotProfileRows", "PlayTypeRows", "Details" '
+                        'FROM "AI_Source"."SimulationSourceRefreshState" '
+                        'WHERE "Season" = :season ORDER BY "LeagueKey"'
+                    ),
+                    {"season": season},
+                ).mappings().all()
+            source_states = [
+                {
+                    "league": row.get("LeagueKey"),
+                    "season": row.get("Season"),
+                    "status": row.get("Status"),
+                    "pbp_rows": row.get("PbpRows"),
+                    "pbp_event_rows": row.get("PbpEventRows"),
+                    "lineup_rows": row.get("LineupRows"),
+                    "shot_profile_rows": row.get("ShotProfileRows"),
+                    "play_type_rows": row.get("PlayTypeRows"),
+                    "details": str(row.get("Details") or "")[:600],
+                }
+                for row in state_rows
+            ]
+            incomplete = [
+                f"{row.get('league')}={row.get('status')}"
+                for row in source_states
+                if str(row.get("status") or "").lower() not in {"available"}
+            ]
+            message = f"Refresh SQL completato per {season}; contesti registrati: {len(source_states)}."
+            if incomplete:
+                warning = f"Stagione {season}: feed Simulation non tutti available ({', '.join(incomplete[:12])})."
+                warnings.append(warning)
+                message += " " + warning
+            _record_data_onboarding_step(
+                f"RefreshContextSeasonal({season})",
+                "partial" if incomplete else "complete",
+                message,
+                {"contexts": len(source_states), "source_states": source_states[:100]},
+            )
+            _check_data_onboarding_cancelled()
+
+        _set_data_onboarding(
+            stage="Ricaricamento dati canonici",
+            progress=32,
+            message="Ricaricamento dal database delle statistiche aggiornate per la diagnostica causale e il training…",
+        )
+        fresh_data = load_all_data(
+            profile_url(active_profile),
+            str(profile.get("source_schema", "AI_Source")),
+            purpose="analysis",
+        )
+        if not isinstance(fresh_data.get("player_stats"), pd.DataFrame) or fresh_data["player_stats"].empty:
+            raise RuntimeError("Il refresh è terminato, ma PlayerCompetitionStats non restituisce dati utilizzabili.")
+        with STATE.lock:
+            STATE.data = fresh_data
+            STATE.summary = _summary(fresh_data)
+            STATE.active_profile = active_profile
+        _record_data_onboarding_step(
+            "Ricarica dati canonici",
+            "complete",
+            f"Ricaricati {len(fresh_data.get('player_stats', pd.DataFrame()))} record giocatore e {len(fresh_data.get('team_season_stats', pd.DataFrame()))} record squadra.",
+            {"summary": _summary(fresh_data)},
+        )
+        _check_data_onboarding_cancelled()
+
+        for kind, label, progress in (
+            ("team_switch", "Refresh coorti causal team-switch", 36),
+            ("teammate_exposure", "Refresh coorti causal teammate-exposure", 43),
+        ):
+            _check_data_onboarding_cancelled()
+            _set_data_onboarding(
+                stage=label,
+                progress=progress,
+                message=f"Aggiornamento globale delle coorti osservazionali: {label}…",
+                active_cancel_key="causal-panels",
+            )
+            CAUSAL_REFRESH_CANCEL_EVENT.clear()
+            with CAUSAL_REFRESH_LOCK:
+                if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
+                    raise RuntimeError("Un refresh causale separato è già in esecuzione.")
+            _run_causal_panel_refresh_all(kind, actor, active_profile, fresh_data)
+            with CAUSAL_REFRESH_LOCK:
+                panel_result = json.loads(json.dumps(CAUSAL_REFRESH_JOB, default=str))
+            _set_data_onboarding(active_cancel_key=None)
+            panel_status = str(panel_result.get("status", "failed"))
+            details = {
+                "contexts_total": (panel_result.get("summary") or {}).get("contexts_total"),
+                "contexts_refreshed": (panel_result.get("summary") or {}).get("contexts_refreshed"),
+                "contexts_failed": (panel_result.get("summary") or {}).get("contexts_failed"),
+                "rows_written": (panel_result.get("summary") or {}).get("rows_written"),
+                "error": panel_result.get("error"),
+            }
+            _record_data_onboarding_step(label, panel_status, str(panel_result.get("message") or label), details)
+            if panel_status != "complete":
+                causal_panels_ok = False
+                warnings.append(f"{label}: stato {panel_status}.")
+            _check_data_onboarding_cancelled()
+
+        model_steps = [
+            ("BB-Rating calibration", 53, "bb-rating", "bb_rating", _bb_rating_worker),
+            ("BB Prediction Model (1–100)", 64, "bb-rating-prediction", "bb_rating_prediction_job", _bb_rating_prediction_job_worker),
+            ("Future Performance", 75, "future-perf", "future_performance", _future_performance_worker),
+        ]
+        for label, progress, cancel_key, state_attribute, worker in model_steps:
+            _check_data_onboarding_cancelled()
+            _set_data_onboarding(message=f"Creazione candidate: {label}. I modelli in produzione non vengono modificati.")
+            if not _onboarding_run_model_step(
+                label=label, progress=progress, cancel_key=cancel_key,
+                state_attribute=state_attribute, worker=worker,
+                active_profile=active_profile, actor=actor,
+            ):
+                training_failures.append(label)
+
+        if causal_panels_ok:
+            _check_data_onboarding_cancelled()
+            if not _onboarding_run_model_step(
+                label="Causal Attribution Model", progress=87,
+                cancel_key="causal-attribution", state_attribute="causal_model_job",
+                worker=_causal_model_training_worker, active_profile=active_profile, actor=actor,
+            ):
+                training_failures.append("Causal Attribution Model")
+        else:
+            _record_data_onboarding_step(
+                "Causal Attribution Model", "skipped",
+                "Training causale saltato perché almeno uno dei refresh delle coorti è terminato con anomalie; correggere i pannelli e rilanciare la sequenza.",
+            )
+            training_failures.append("Causal Attribution Model (refresh coorti incompleto)")
+
+        _check_data_onboarding_cancelled()
+        if warnings or training_failures:
+            final_status = "partial"
+            final_message = (
+                "Aggiornamento dati terminato con avvisi. "
+                + (f"Problemi modelli: {', '.join(training_failures)}. " if training_failures else "")
+                + (f"Avvisi dati: {' | '.join(warnings[:6])}" if warnings else "")
+                + " Le candidate create non sono state promosse."
+            )
+        else:
+            final_status = "complete"
+            final_message = "Refresh database, coorti causali e training delle candidate completati. Nessuna release è stata promossa automaticamente."
+        _set_data_onboarding(
+            status=final_status,
+            stage="Completato" if final_status == "complete" else "Completato con avvisi",
+            progress=100,
+            message=final_message,
+            active_cancel_key=None,
+            warnings=warnings,
+            training_failures=training_failures,
+            finished_at=_utcnow(),
+        )
+        _audit(
+            "league_season_onboarding_completed" if final_status == "complete" else "league_season_onboarding_partial",
+            actor,
+            active_profile,
+            json.dumps({"seasons": seasons, "warnings": warnings, "training_failures": training_failures}, ensure_ascii=False),
+        )
+    except TrainingCancelled:
+        _set_data_onboarding(
+            status="cancelled",
+            stage="Interrotto dall'operatore",
+            progress=int(DATA_ONBOARDING_JOB.get("progress") or 0),
+            message="Aggiornamento interrotto in un punto sicuro. Le operazioni già concluse restano applicate; nessun candidate è stato promosso.",
+            active_cancel_key=None,
+            finished_at=_utcnow(),
+        )
+        _audit("league_season_onboarding_cancelled", actor, active_profile, json.dumps({"seasons": seasons}))
+    except Exception as exc:
+        error = _safe_error(exc)
+        _set_data_onboarding(
+            status="failed",
+            stage="Errore",
+            progress=int(DATA_ONBOARDING_JOB.get("progress") or 0),
+            message="Aggiornamento interrotto per un errore. Consulta i dettagli dell'ultimo passaggio.",
+            error=error,
+            active_cancel_key=None,
+            finished_at=_utcnow(),
+        )
+        _record_data_onboarding_step("Errore", "failed", error)
+        _audit("league_season_onboarding_failed", actor, active_profile, error)
+    finally:
+        _set_data_onboarding(active_cancel_key=None)
+        if engine is not None:
+            try:
+                engine.dispose()
+            except Exception:
+                pass
+        DATA_ONBOARDING_CANCEL_EVENT.clear()
+
+
+
+
 @app.post("/admin-api/model-releases/{model}/promote")
 def promote_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
     if not payload.confirm:
