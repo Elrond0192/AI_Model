@@ -333,10 +333,11 @@ def train_causal_attribution_candidate(
         1 for fold in teammate_transitions_by_year.values()
         if fold["contexts_passing_sensitivity"] > 0
     )
-    teammate_validated_cohorts = sum(
-        1 for row in teammate_context_results
+    teammate_validated_cohorts = len({
+        (row["league_id"], row["competition"], row["teammate_global_id"])
+        for row in teammate_context_results
         if row["nominal_available"] and row["sensitivity_passed"]
-    )
+    })
     teammate_sensitivity_passed = (
         teammate_validated_cohorts > 0
         and all(
@@ -356,8 +357,8 @@ def train_causal_attribution_candidate(
         failures.append("team_switch_propensity_specification_sensitivity_failed")
     if teammate_temporal_folds < int(policy["minimum_temporal_folds"]):
         failures.append("insufficient_teammate_temporal_folds")
-    if teammate_validated_cohorts < int(policy["minimum_distinct_context_season_cohorts"]):
-        failures.append("insufficient_validated_teammate_context_season_cohorts")
+    if teammate_validated_cohorts < int(policy["minimum_distinct_context_teammate_cohorts"]):
+        failures.append("insufficient_validated_context_teammate_cohorts")
     if teammate_passed_folds < int(policy["minimum_passed_folds"]):
         failures.append("insufficient_passing_teammate_transition_seasons")
     if not teammate_sensitivity_passed:
@@ -384,7 +385,7 @@ def train_causal_attribution_candidate(
             "temporal_folds": int(teammate_temporal_folds),
             "distinct_transition_seasons": int(teammate_temporal_folds),
             "passed_folds": int(teammate_passed_folds),
-            "validated_context_season_cohorts": int(teammate_validated_cohorts),
+            "validated_context_teammate_cohorts": int(teammate_validated_cohorts),
             "propensity_specification_sensitivity_passed": bool(teammate_sensitivity_passed),
             "maximum_allowed_effect_spread_bb_rating_points": spread_limit,
             "sensitivity_c_values": c_values,
