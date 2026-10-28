@@ -15,7 +15,7 @@ from typing import Any
 
 MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
-MODEL_VERSION = "1.0.0"
+MODEL_VERSION = "1.1.0"
 FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
 
 DEFAULT_SPEC: dict[str, Any] = {
@@ -77,6 +77,31 @@ DEFAULT_SPEC: dict[str, Any] = {
             "usage_pre", "age_pre", "team_strength_pre",
             "team_strength_pre_missing", "role_pre", "transition_season",
         ],
+    },
+    "lineup_complementarity": {
+        "estimand": "additive_adjusted_focal_teammate_lineup_interaction",
+        "feature_version": "lineup-pair-interaction-v1",
+        "estimator": "possession_weighted_ridge_with_team_season_and_player_membership_indicators",
+        "outcome": "team_lineup_net_rating_points_per_100_possessions",
+        "features": [
+            "team_season_context", "opponent_if_available", "player_membership_indicators",
+            "focal_teammate_pair_interaction",
+        ],
+        "hyperparameters": {
+            "ridge_alpha": 1.0,
+            "sample_weight": "possessions_over_median_clipped_0.25_to_4.0",
+        },
+        "gates": {
+            "minimum_total_lineups": 20,
+            "minimum_lineup_rows_per_cell": 3,
+            "minimum_possessions_per_cell": 100.0,
+            "lineup_player_count": 5,
+        },
+        "identification_policy": {
+            "causal_claim_allowed": False,
+            "confidence_interval_reported": False,
+            "reason": "season_aggregated_lineups_without_game_level_assignment_or_clusters",
+        },
     },
 }
 
@@ -158,6 +183,12 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
     for key, expected in DEFAULT_SPEC["teammate_exposure"].items():
         if key not in teammate_spec or teammate_spec[key] != expected:
             return {"valid": False, "reason": f"Invalid teammate-exposure protocol field: {key}"}
+    complementarity_spec = spec.get("lineup_complementarity")
+    if not isinstance(complementarity_spec, dict):
+        return {"valid": False, "reason": "Versioned lineup-complementarity estimator is missing"}
+    for key, expected in DEFAULT_SPEC["lineup_complementarity"].items():
+        if key not in complementarity_spec or complementarity_spec[key] != expected:
+            return {"valid": False, "reason": f"Invalid lineup-complementarity protocol field: {key}"}
     gates = spec.get("gates")
     hyper = spec.get("hyperparameters")
     policy = spec.get("validation_policy")
