@@ -3509,6 +3509,68 @@ def cancel_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[
     return {"ok": True, "job": current}
 
 
+class DataOnboardingPayload(BaseModel):
+    seasons: list[int] = Field(min_length=1, max_length=20)
+    rebuild_source_contract: bool = False
+
+
+def _set_data_onboarding(**updates: Any) -> None:
+    with DATA_ONBOARDING_LOCK:
+        DATA_ONBOARDING_JOB.update(updates)
+
+
+def _record_data_onboarding_step(
+    step: str, status: str, message: str, details: dict[str, Any] | None = None
+) -> None:
+    entry: dict[str, Any] = {"step": step, "status": status, "message": message, "at": _utcnow()}
+    if details:
+        entry["details"] = details
+    with DATA_ONBOARDING_LOCK:
+        DATA_ONBOARDING_JOB["results"] = (list(DATA_ONBOARDING_JOB.get("results") or []) + [entry])[-100:]
+
+
+def _check_data_onboarding_cancelled() -> None:
+    if DATA_ONBOARDING_CANCEL_EVENT.is_set():
+        raise TrainingCancelled("Aggiornamento completo interrotto dall'operatore.")
+
+
+def _ensure_no_data_onboarding_job() -> None:
+    with DATA_ONBOARDING_LOCK:
+        active = DATA_ONBOARDING_JOB.get("status") in {"queued", "running"}
+    if active:
+        raise HTTPException(
+            status_code=409,
+            detail="È in corso l'aggiornamento completo di lega/stagione. Attendi la fine o interrompilo prima di avviare un'altra operazione.",
+        )
+
+
+def _apply_onboarding_sql_contract(engine: Any, filename: str) -> None:
+    """Apply a trusted repository-owned contract using the selected DB profile."""
+    if filename not in {"ai_source_full.sql", "ai_scenario_serving.sql"}:
+        raise ValueError("Contratto SQL non autorizzato.")
+    sql_path = Path(__file__).resolve().parents[2] / "basketball_ai" / "data" / filename
+    if not sql_path.is_file():
+        raise RuntimeError(f"File SQL richiesto non trovato nell'immagine admin: {filename}")
+    script = sql_path.read_text(encoding="utf-8")
+    if not script.strip():
+        raise RuntimeError(f"Il file SQL è vuoto: {filename}")
+    raw_connection = engine.raw_connection()
+    cursor = None
+    try:
+        cursor = raw_connection.cursor()
+        # These trusted, version-controlled scripts carry their own transaction boundaries.
+        cursor.execute(script)
+        raw_connection.commit()
+    except Exception:
+        raw_connection.rollback()
+        raise
+    finally:
+        if cursor is not None:
+            cursor.close()
+        raw_connection.close()
+
+
+
 @app.post("/admin-api/model-releases/{model}/promote")
 def promote_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
     if not payload.confirm:
