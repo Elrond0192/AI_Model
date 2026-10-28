@@ -89,4 +89,4 @@ def test_discover_focal_new_teammates_does_not_backfill_an_older_transition():
 
     assert result["available"] is False
     assert result["teammate_global_ids"] == []
-    assert result["reason"] == "no_new_teammate_exposure_for_focal_player_in_requested_transition"
+    assert result["reason"] == "requested_transition_not_present_in_teammate_panel"
