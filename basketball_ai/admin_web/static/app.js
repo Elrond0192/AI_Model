@@ -484,14 +484,20 @@ async function renderModelReleases(){
     const active=['running','queued'].includes(current.status);
     const output=current.output||{};
     const validation=output.validation||{};
+    const teammate=validation.teammate_exposure||{};
+    const gateStatus=value=>value===true?'SUPERATA':value===false?'NON SUPERATA':'—';
     const rows=[
       ['Stato training',current.status||'idle'],
       ['Versione candidate',output.model_version||'—'],
-      ['Stagioni temporali valutate',validation.temporal_folds??'—'],
-      ['Coorti lega/competizione-stagione validate',validation.validated_context_season_cohorts??'—'],
-      ['Stagioni con gate superati',validation.passed_folds??'—'],
-      ['Sensibilità specifica propensione',validation.propensity_specification_sensitivity_passed===true?'SUPERATA':validation.propensity_specification_sensitivity_passed===false?'NON SUPERATA':'—'],
-      ['Promozione consentita',output.promotion_gate_passed===true?'SÌ':output.promotion_gate_passed===false?'NO':'—']
+      ['TEAM · stagioni temporali valutate',validation.temporal_folds??'—'],
+      ['TEAM · coorti validate',validation.validated_context_season_cohorts??'—'],
+      ['TEAM · stagioni con gate superati',validation.passed_folds??'—'],
+      ['TEAM · sensibilità modello',gateStatus(validation.propensity_specification_sensitivity_passed)],
+      ['COMPAGNI · stagioni temporali valutate',teammate.temporal_folds??'—'],
+      ['COMPAGNI · coorti nuovo-compagno validate',teammate.validated_context_season_cohorts??'—'],
+      ['COMPAGNI · stagioni con gate superati',teammate.passed_folds??'—'],
+      ['COMPAGNI · sensibilità modello',gateStatus(teammate.propensity_specification_sensitivity_passed)],
+      ['Promozione consentita (entrambi i meccanismi)',output.promotion_gate_passed===true?'SÌ':output.promotion_gate_passed===false?'NO':'—']
     ];
     if(causalModelJobNode){
       causalModelJobNode.innerHTML='<div class="job-head"><div><div class="job-status">'+esc(current.stage||'Nessun training eseguito')+'</div><div class="job-message">'+esc(current.error||current.message||'Avvia la validazione temporale per generare un candidate.')+'</div></div><span class="registry-badge '+(active?'candidate':'')+'">'+esc(current.status||'idle')+'</span></div>'+
