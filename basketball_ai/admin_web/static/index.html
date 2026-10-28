@@ -338,7 +338,7 @@
         <div class="panel-heading"><div><h2>Aggiornamento completo lega/stagione</h2><p class="microcopy">Esegue in sequenza i refresh PostgreSQL, le coorti causali e il training delle candidate per i modelli che dipendono dai dati aggiornati.</p></div></div>
         <div class="form-grid">
           <label class="field"><span>Stagioni da aggiornare (separate da virgola)</span><input id="data-onboarding-seasons" type="text" inputmode="numeric" placeholder="2018, 2019, 2020, …, 2026" autocomplete="off"><small>Inserisci tutte le stagioni interessate. Per una lega nuova con storico, includi ogni stagione disponibile per quella lega.</small></label>
-          <label class="field field-checkbox"><span><input id="data-onboarding-rebuild-contract" type="checkbox"> Nuova lega o sorgenti/schema cambiati: ricostruisci i contratti SQL</span><small>Applica ai_source_full.sql e ai_scenario_serving.sql prima dei refresh. Richiede un profilo PostgreSQL con privilegi di schema owner e ricostruisce le tabelle canoniche.</small></label>
+          <label class="field field-checkbox"><span><input id="data-onboarding-rebuild-contract" type="checkbox"> Nuova lega o sorgenti/schema cambiati: ricostruisci i contratti SQL</span><small>Applica ai_source_full.sql e ai_scenario_serving.sql prima dei refresh. Richiede un profilo PostgreSQL con privilegi DDL e aggiorna il contratto canonico e i serving. Non importa dati che l’ETL a monte non abbia già scritto.</small></label>
         </div>
         <div class="button-row">
           <button id="data-onboarding-start" class="btn btn-primary">Avvia aggiornamento completo</button>
