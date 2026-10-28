@@ -1906,7 +1906,16 @@ class ChatScenarioEngine:
             prior_bb_rating = self._bb_rating_for_season(
                 focal_global_id, source_league, before_year - 1, competition
             ) if before_year - 1 >= 1900 else None
+            older_bb_rating = self._bb_rating_for_season(
+                focal_global_id, source_league, before_year - 2, competition
+            ) if before_year - 2 >= 1900 else None
+            # Keep the adjustment trend and placebo falsification window distinct:
+            # earlier t-3->t-2 trend is covariate; t-2->t-1 is placebo.
             pretrend_delta = (
+                float(prior_bb_rating) - float(older_bb_rating)
+                if prior_bb_rating is not None and older_bb_rating is not None else np.nan
+            )
+            pretrend_placebo_delta = (
                 float(baseline) - float(prior_bb_rating)
                 if prior_bb_rating is not None else np.nan
             )
@@ -1918,6 +1927,7 @@ class ChatScenarioEngine:
                 "outcome": float(outcome),
                 "baseline_bb_rating": float(baseline),
                 "pretrend_delta_bb_rating": pretrend_delta,
+                "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
                 "team_pre_id": _nullable_int(before.get("_team_int")),
                 "team_post_id": team_after,
                 "focal_team_changed": bool(str(before.get("_team_key", "")).strip() != team_after_key),
