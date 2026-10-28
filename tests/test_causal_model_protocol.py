@@ -120,3 +120,105 @@ def test_team_switch_estimator_uses_active_protocol_hyperparameter(monkeypatch):
     assert calls["propensity_c"] == 1.0
     assert result["causal_model"]["version"] == "1.0.7"
     assert result["causal_model"]["propensity_c"] == 1.0
+
+
+def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitivity_gates(
+    monkeypatch, tmp_path
+):
+    import pandas as pd
+
+    from basketball_ai.causal_model import training
+
+    current_year = int(pd.Timestamp.utcnow().year)
+    seasons = list(range(current_year - 8, current_year + 1))
+    stats = pd.DataFrame({
+        "league_id": [1] * len(seasons),
+        "league_key": ["ITA1"] * len(seasons),
+        "competition": ["RS"] * len(seasons),
+        "season": seasons,
+    })
+
+    class FakeRatingEngine:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+    class FakeScenarioEngine:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
+            return pd.DataFrame({"transition_season": [transition_year]})
+
+    def fake_estimator(_panel, **kwargs):
+        effects = {0.25: 1.0, 0.5: 1.5, 1.0: 2.0}
+        value = float(kwargs["propensity_c"])
+        return {
+            "available": True,
+            "effect_bb_rating_points": effects[value],
+            "confidence_interval_95": [0.5, 2.5],
+            "diagnostics": {"rows": 100, "treated": 40, "control": 60},
+        }
+
+    monkeypatch.setattr(training, "BBRatingEngine", FakeRatingEngine)
+    monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
+    monkeypatch.setattr(training, "estimate_team_switch_att", fake_estimator)
+
+    result = training.train_causal_attribution_candidate(
+        {"player_stats": stats},
+        tmp_path,
+    )
+
+    artifact = result["artifact"]
+    validation = artifact["validation"]
+    assert artifact["promotion_gate_passed"] is True
+    assert validation["temporal_folds"] >= 5
+    assert validation["validated_context_season_cohorts"] >= 8
+    assert validation["passed_folds"] >= 3
+    assert validation["propensity_specification_sensitivity_passed"] is True
+    assert max(item["transition_season"] for item in validation["transition_seasons"]) == current_year - 1
+    assert (tmp_path / "candidates" / "causal-attribution" / result["candidate_id"] / "metadata.json").is_file()
+
+
+def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
+    monkeypatch, tmp_path
+):
+    import pandas as pd
+
+    from basketball_ai.causal_model import training
+
+    current_year = int(pd.Timestamp.utcnow().year)
+    seasons = list(range(current_year - 8, current_year + 1))
+    stats = pd.DataFrame({
+        "league_id": [1] * len(seasons),
+        "league_key": ["ITA1"] * len(seasons),
+        "competition": ["RS"] * len(seasons),
+        "season": seasons,
+    })
+
+    class FakeRatingEngine:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+    class FakeScenarioEngine:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
+            return pd.DataFrame({"transition_season": [transition_year]})
+
+    def unavailable_estimator(_panel, **_kwargs):
+        return {"available": False, "effect_bb_rating_points": None, "reason": "insufficient_overlap"}
+
+    monkeypatch.setattr(training, "BBRatingEngine", FakeRatingEngine)
+    monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
+    monkeypatch.setattr(training, "estimate_team_switch_att", unavailable_estimator)
+
+    result = training.train_causal_attribution_candidate(
+        {"player_stats": stats},
+        tmp_path,
+    )
+    artifact = result["artifact"]
+    assert artifact["promotion_gate_passed"] is False
+    assert "insufficient_validated_context_season_cohorts" in artifact["validation"]["gate_failures"]
+    assert "propensity_specification_sensitivity_failed" in artifact["validation"]["gate_failures"]
+    assert validate_model_artifact(artifact)["valid"] is False
