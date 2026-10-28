@@ -987,6 +987,11 @@ def persist_causal_panel(
         # Keep the reason attached to the persisted cohort row so the operator
         # can distinguish identity/context gaps from missing source metrics.
         # This uses the existing JSONB details column; no schema migration needed.
+        if source_type.strip() == "teammate_exposure":
+            for flag in ("focal_team_changed", "teammate_team_changed"):
+                value = row.get(flag)
+                if value is not None and not pd.isna(value):
+                    details[flag] = bool(value)
         diagnostic = row.get("_team_strength_diagnostic")
         if (
             source_type.strip() == "teammate_exposure"
