@@ -77,6 +77,7 @@ def _core_source_views(
 _OPTIONAL_SOURCE_VIEWS = {
     "pbp_events": "ScenarioDefenderMatchups",
     "lineup_stints": "ScenarioLineupStats",
+    "lineup_game_stints": "SimulationLineupGameStints",
     "play_type_stats": "ScenarioPlayTypeStats",
     "shot_profiles": "ScenarioShotProfiles",
     "causal_panel": "SimulationCausalPanel",
@@ -85,6 +86,7 @@ _OPTIONAL_SOURCE_VIEWS = {
 _OPTIONAL_COLUMNS = {
     "pbp_events": ("league_key", "season", "competition", "offensive_player_id", "team_id", "opponent_team_id", "defender_id", "assignment_probability", "possessions", "points", "turnovers_forced"),
     "lineup_stints": ("league_key", "season", "competition", "player_ids", "team_id", "opponent_team_id", "offense_player_id", "defense_player_id", "assignment_probability", "possessions", "points", "points_allowed", "turnovers_forced", "ortg", "drtg", "net_rtg"),
+    "lineup_game_stints": ("game_id", "player_ids", "team_id", "opponent_team_id", "league_key", "season", "competition", "possessions", "points", "points_allowed", "ortg", "drtg", "net_rtg"),
     "play_type_stats": ("player_id", "team_id", "opponent_team_id", "league_key", "season", "competition", "play_type", "possessions", "ppp", "ppp_allowed"),
     "shot_profiles": ("player_id", "team_id", "league_key", "season", "competition", "zone", "attempts", "fg_pct"),
     "causal_panel": (
@@ -107,8 +109,8 @@ _SCENARIO_FEEDS = {
     "roster_optimizer": ("lineup_stints",),
     "composite_scenario": ("pbp_events", "lineup_stints", "play_type_stats", "shot_profiles"),
     "causal_effect": ("causal_panel",),
-    "causal_team_effect": ("causal_panel", "lineup_stints"),
-    "player_intelligence_team_attribution": ("causal_panel", "lineup_stints"),
+    "causal_team_effect": ("causal_panel", "lineup_stints", "lineup_game_stints"),
+    "player_intelligence_team_attribution": ("causal_panel", "lineup_stints", "lineup_game_stints"),
 }
 
 _scenario_cache: dict[tuple[Any, ...], tuple[float, dict[str, pd.DataFrame]]] = {}
@@ -576,10 +578,23 @@ def load_scenario_feeds(
             name = f"player_{index}"
             params[name] = value
             entity_terms.extend(f"{column} = :{name}" for column in player_columns)
-            if feed == "lineup_stints":
-                params[f"player_token_{index}"] = f"%,{value},%"
+            if feed in {"lineup_stints", "lineup_game_stints"}:
+                token_name = f"player_token_{index}"
+                params[token_name] = f"%,{value},%"
                 entity_terms.append(
-                    f"(',' || player_ids || ',') LIKE :player_token_{index}"
+                    f"(',' || player_ids || ',') LIKE :{token_name}"
+                )
+                # Complementarity needs the counterfactual lineups where the
+                # focal player is absent. Load only lineups from team/season/
+                # competition contexts where that player actually appeared.
+                entity_terms.append(
+                    "EXISTS (SELECT 1 "
+                    f'FROM "{schema}"."{_OPTIONAL_SOURCE_VIEWS[feed]}" AS focus_lineup '
+                    'WHERE focus_lineup."season" = source_rows."season" '
+                    'AND upper(focus_lineup."competition") = upper(source_rows."competition") '
+                    'AND focus_lineup."league_key" = source_rows."league_key" '
+                    'AND focus_lineup."team_id" = source_rows."team_id" '
+                    f"AND (',' || focus_lineup.\"player_ids\" || ',') LIKE :{token_name})"
                 )
         for index, value in enumerate(teams):
             name = f"team_{index}"
@@ -591,7 +606,7 @@ def load_scenario_feeds(
         columns = ", ".join(f'"{column}"' for column in _OPTIONAL_COLUMNS[feed])
         view = _OPTIONAL_SOURCE_VIEWS[feed]
         statement = text(
-            f'SELECT {columns} FROM "{schema}"."{view}" WHERE '
+            f'SELECT {columns} FROM "{schema}"."{view}" AS source_rows WHERE '
             + " AND ".join(predicates)
         )
         try:
