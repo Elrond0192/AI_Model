@@ -1234,20 +1234,34 @@ class ChatScenarioEngine:
                     complementarity_frame = game_frame
 
         # Estimate the pair interaction beyond additive player and team/game
-        # context. If game IDs are unavailable, the estimator only emits a
-        # season-aggregated exploratory association with no cluster interval.
-        candidate_teammate_ids: set[int] = set()
-        focal_lineups = complementarity_frame[
-            complementarity_frame["_lineup_player_ids"].map(
-                lambda values: int(player_id) in values
+        # context. Rank candidates by observed shared possessions before fitting:
+        # the game-cluster bootstrap is expensive, so avoid fitting every short
+        # exposure found across several seasons.
+        candidate_shared_possessions: dict[int, float] = {}
+        for _, lineup_row in complementarity_frame.iterrows():
+            lineup = lineup_row.get("_lineup_player_ids", frozenset())
+            if int(player_id) not in lineup:
+                continue
+            possessions = _finite(
+                lineup_row.get("possessions", lineup_row.get("_possessions", 0.0)), 0.0
             )
-        ]["_lineup_player_ids"]
-        for lineup in focal_lineups:
-            candidate_teammate_ids.update(
-                int(value) for value in lineup if int(value) != int(player_id)
-            )
+            for value in lineup:
+                teammate_id = int(value)
+                if teammate_id == int(player_id):
+                    continue
+                candidate_shared_possessions[teammate_id] = (
+                    candidate_shared_possessions.get(teammate_id, 0.0)
+                    + max(0.0, possessions)
+                )
+        # Keep a deterministic, evidence-ranked shortlist for interactive latency.
+        candidate_teammate_ids = [
+            teammate_id for teammate_id, _ in sorted(
+                candidate_shared_possessions.items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:12]
+        ]
         pair_support = []
-        for teammate_id in sorted(candidate_teammate_ids):
+        for teammate_id in candidate_teammate_ids:
             estimate = estimate_lineup_complementarity(
                 complementarity_frame,
                 focal_player_id=int(player_id),
