@@ -6,6 +6,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ---
 
 ## [Unreleased]
+### Added
+- Introduce a first-class, versioned Causal Attribution Model release with a temporal candidate-validation workflow in Model Releases. It versions the doubly robust ATT specification and strict causal gates, evaluates completed historical cohorts separately by league/competition, runs propensity-C sensitivity checks, and blocks promotion when required evidence is insufficient. The artifact is isolated from BB-Rating, Future Performance and BB Prediction Model; promotion remains an explicit operator action.
+
 ### Fixed
 - Preserve historical BB-Rating exclusion reasons in team-attribution responses. Expose per-season source, team-context and canonical-rating coverage, and return structured insufficient-evidence diagnostics when no historical season is evaluable instead of a generic missing-data answer.
 - Build team-switch and same-team context panels using canonical team identities when available, with local numeric IDs only as a fallback. This prevents source-local ID drift from fabricating transfers or dropping historical team-context scores.
