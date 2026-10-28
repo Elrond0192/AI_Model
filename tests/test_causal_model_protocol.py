@@ -26,6 +26,14 @@ def _passing_artifact():
             "validated_context_season_cohorts": 8,
             "propensity_specification_sensitivity_passed": True,
             "gate_failures": [],
+            "teammate_exposure": {
+                "temporal_folds": 5,
+                "distinct_transition_seasons": 5,
+                "passed_folds": 3,
+                "validated_context_season_cohorts": 8,
+                "propensity_specification_sensitivity_passed": True,
+                "gate_failures": [],
+            },
         },
     }
 
