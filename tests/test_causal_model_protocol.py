@@ -157,6 +157,20 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
         def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
             return pd.DataFrame({"transition_season": [transition_year]})
 
+        def _build_teammate_exposure_causal_panel(self, _league, _competition, transition_year, _teammate):
+            rows = []
+            for teammate_index in range(8):
+                for focal_index in range(100):
+                    rows.append({
+                        "global_id": f"focal-{teammate_index}-{focal_index}",
+                        "teammate_global_id": f"teammate-{teammate_index}",
+                        "transition_season": transition_year,
+                        "treatment": 1 if focal_index < 40 else 0,
+                        "league_key": "ITA1",
+                        "competition": "RS",
+                    })
+            return pd.DataFrame(rows)
+
     def fake_estimator(_panel, **kwargs):
         effects = {0.25: 1.0, 0.5: 1.5, 1.0: 2.0}
         value = float(kwargs["propensity_c"])
@@ -170,6 +184,7 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
     monkeypatch.setattr(training, "BBRatingEngine", FakeRatingEngine)
     monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
     monkeypatch.setattr(training, "estimate_team_switch_att", fake_estimator)
+    monkeypatch.setattr(training, "estimate_teammate_exposure_att", fake_estimator)
 
     result = training.train_causal_attribution_candidate(
         {"player_stats": stats},
@@ -214,12 +229,27 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
         def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
             return pd.DataFrame({"transition_season": [transition_year]})
 
+        def _build_teammate_exposure_causal_panel(self, _league, _competition, transition_year, _teammate):
+            rows = []
+            for teammate_index in range(8):
+                for focal_index in range(100):
+                    rows.append({
+                        "global_id": f"focal-{teammate_index}-{focal_index}",
+                        "teammate_global_id": f"teammate-{teammate_index}",
+                        "transition_season": transition_year,
+                        "treatment": 1 if focal_index < 40 else 0,
+                        "league_key": "ITA1",
+                        "competition": "RS",
+                    })
+            return pd.DataFrame(rows)
+
     def unavailable_estimator(_panel, **_kwargs):
         return {"available": False, "effect_bb_rating_points": None, "reason": "insufficient_overlap"}
 
     monkeypatch.setattr(training, "BBRatingEngine", FakeRatingEngine)
     monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
     monkeypatch.setattr(training, "estimate_team_switch_att", unavailable_estimator)
+    monkeypatch.setattr(training, "estimate_teammate_exposure_att", unavailable_estimator)
 
     result = training.train_causal_attribution_candidate(
         {"player_stats": stats},
