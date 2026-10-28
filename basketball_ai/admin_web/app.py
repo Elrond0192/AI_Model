@@ -3587,15 +3587,54 @@ def _onboarding_run_model_step(
     actor: str,
 ) -> bool:
     _check_data_onboarding_cancelled()
+    event = _new_cancel_event(cancel_key)
     _set_data_onboarding(
         stage=label,
         progress=progress,
         message=f"{label}: avvio del job previsto.",
         active_cancel_key=cancel_key,
     )
-    event = _new_cancel_event(cancel_key)
-    worker(active_profile, actor, event)
+    if DATA_ONBOARDING_CANCEL_EVENT.is_set():
+        event.set()
+
+    worker_errors: list[BaseException] = []
+
+    def _run_worker() -> None:
+        try:
+            worker(active_profile, actor, event)
+        except BaseException as exc:
+            worker_errors.append(exc)
+
+    worker_thread = threading.Thread(
+        target=_run_worker,
+        name=f"data-onboarding-{cancel_key}",
+        daemon=True,
+    )
+    worker_thread.start()
+    progress_span = {
+        "bb-rating": 10,
+        "bb-rating-prediction": 10,
+        "future-perf": 10,
+        "causal-attribution": 10,
+    }.get(cancel_key, 8)
+    while worker_thread.is_alive():
+        worker_thread.join(timeout=1.0)
+        if DATA_ONBOARDING_CANCEL_EVENT.is_set():
+            event.set()
+        with STATE.lock:
+            current = dict(getattr(STATE, state_attribute))
+        inner_progress = max(0, min(100, int(current.get("progress") or 0)))
+        scaled_progress = min(98, progress + int(progress_span * inner_progress / 100))
+        stage = str(current.get("stage") or label)
+        message = str(current.get("error") or current.get("message") or label)
+        _set_data_onboarding(
+            progress=max(progress, scaled_progress),
+            stage=label,
+            message=f"{label} · {stage}: {message}",
+        )
     _set_data_onboarding(active_cancel_key=None)
+    if worker_errors:
+        raise worker_errors[0]
     with STATE.lock:
         result = dict(getattr(STATE, state_attribute))
     status = str(result.get("status", "failed"))
@@ -3739,17 +3778,45 @@ def _run_data_onboarding(
             ("teammate_exposure", "Refresh coorti causal teammate-exposure", 43),
         ):
             _check_data_onboarding_cancelled()
+            CAUSAL_REFRESH_CANCEL_EVENT.clear()
             _set_data_onboarding(
                 stage=label,
                 progress=progress,
                 message=f"Aggiornamento globale delle coorti osservazionali: {label}…",
                 active_cancel_key="causal-panels",
             )
-            CAUSAL_REFRESH_CANCEL_EVENT.clear()
+            _check_data_onboarding_cancelled()
             with CAUSAL_REFRESH_LOCK:
                 if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
                     raise RuntimeError("Un refresh causale separato è già in esecuzione.")
-            _run_causal_panel_refresh_all(kind, actor, active_profile, fresh_data)
+            causal_errors: list[BaseException] = []
+
+            def _run_causal_refresh(kind_value: str = kind) -> None:
+                try:
+                    _run_causal_panel_refresh_all(kind_value, actor, active_profile, fresh_data)
+                except BaseException as exc:
+                    causal_errors.append(exc)
+
+            causal_thread = threading.Thread(
+                target=_run_causal_refresh,
+                name=f"data-onboarding-causal-{kind}",
+                daemon=True,
+            )
+            causal_thread.start()
+            while causal_thread.is_alive():
+                causal_thread.join(timeout=1.0)
+                if DATA_ONBOARDING_CANCEL_EVENT.is_set():
+                    CAUSAL_REFRESH_CANCEL_EVENT.set()
+                with CAUSAL_REFRESH_LOCK:
+                    panel_live = dict(CAUSAL_REFRESH_JOB)
+                child_progress = max(0, min(100, int(panel_live.get("progress") or 0)))
+                _set_data_onboarding(
+                    progress=min(progress + 6, progress + int(6 * child_progress / 100)),
+                    stage=label,
+                    message=f"{label} · {panel_live.get('stage') or 'in corso'}: {panel_live.get('message') or ''}",
+                )
+            if causal_errors:
+                raise causal_errors[0]
             with CAUSAL_REFRESH_LOCK:
                 panel_result = json.loads(json.dumps(CAUSAL_REFRESH_JOB, default=str))
             _set_data_onboarding(active_cancel_key=None)
