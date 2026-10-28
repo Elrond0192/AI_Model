@@ -402,6 +402,9 @@ async function renderBBRating(){
 async function renderModelReleases(){
   const data=await api('/admin-api/model-releases');
   const prediction=await api('/admin-api/bb-rating-prediction');
+  const onboarding=await api('/admin-api/data-onboarding');
+  const onboardingJob=onboarding.job||onboarding;
+  const onboardingActive=['queued','running'].includes(onboardingJob.status);
   let health={};
   try{health=await api('/admin-api/api-health');}catch(_){health={};}
   const models=data.models||{};
@@ -432,6 +435,69 @@ async function renderModelReleases(){
     ['Automatic API restart',data.automatic_api_restart_configured?'Configured (restart + readiness check)':'Not configured (API_KEY missing)'],
   ];
   $('#model-release-serving').innerHTML=summaryRows(servingRows);
+  const onboardingNode=$('#data-onboarding-job');
+  const onboardingStart=$('#data-onboarding-start');
+  const onboardingCancel=$('#data-onboarding-cancel');
+  const onboardingSeasons=$('#data-onboarding-seasons');
+  const onboardingRebuild=$('#data-onboarding-rebuild-contract');
+  const renderOnboardingJob=current=>{
+    if(!onboardingNode||!current)return;
+    const active=['queued','running'].includes(current.status);
+    const rows=(current.results||[]).map(step=>{
+      const detail=step.details||{};
+      const suffix=detail.error||detail.candidate_id||(detail.contexts!==undefined?'contesti: '+detail.contexts:'');
+      return '<div class="summary-row"><span>'+esc(step.step||'Passaggio')+'<small>'+esc(step.message||'')+'</small></span><strong>'+esc((step.status||'—')+(suffix?' · '+suffix:''))+'</strong></div>';
+    }).join('');
+    onboardingNode.innerHTML=
+      '<div class="job-head"><div><div class="job-status">'+esc(current.stage||'Aggiornamento non avviato')+'</div><div class="job-message">'+esc(current.error||current.message||'Nessuna operazione eseguita.')+'</div></div><span class="registry-badge '+(active?'candidate':'')+'">'+esc(current.status||'idle')+'</span></div>'+
+      progressMarkup(current)+
+      (rows?'<div class="data-onboarding-results">'+rows+'</div>':'')+
+      ((current.warnings||[]).length?'<div class="job-message">Avvisi: '+esc(current.warnings.join(' · '))+'</div>':'')+
+      ((current.training_failures||[]).length?'<div class="job-message">Modelli da verificare: '+esc(current.training_failures.join(' · '))+'</div>':'');
+    if(onboardingStart){
+      onboardingStart.disabled=active;
+      onboardingStart.textContent=active?'Aggiornamento in corso…':'Avvia aggiornamento completo';
+    }
+    if(onboardingCancel){
+      onboardingCancel.classList.toggle('hidden',!active);
+      onboardingCancel.disabled=!active||!!current.cancel_requested;
+      onboardingCancel.textContent=current.cancel_requested?'Interruzione richiesta…':'Interrompi sequenza';
+    }
+    if(onboardingSeasons&&Array.isArray(current.seasons)&&current.seasons.length&&!onboardingSeasons.value){
+      onboardingSeasons.value=current.seasons.join(', ');
+    }
+    if(onboardingSeasons)onboardingSeasons.disabled=active;
+    if(onboardingRebuild)onboardingRebuild.disabled=active;
+  };
+  renderOnboardingJob(onboardingJob);
+  if(onboardingStart)onboardingStart.onclick=async()=>{
+    const raw=String(onboardingSeasons?.value||'').trim();
+    const tokens=raw.split(',').map(value=>value.trim()).filter(Boolean);
+    const seasons=tokens.map(value=>Number(value));
+    if(!seasons.length||seasons.some(value=>!Number.isInteger(value)||value<2000||value>2100)||new Set(seasons).size!==seasons.length||seasons.length>20){
+      toast('Inserisci da 1 a 20 stagioni valide, separate da virgola e senza duplicati.','error');
+      return;
+    }
+    const rebuild=!!onboardingRebuild?.checked;
+    const message=rebuild
+      ?'La procedura applicherà ai_source_full.sql e ai_scenario_serving.sql, aggiornando il contratto canonico e i serving (non importa dati assenti dall’ETL). Poi aggiornerà le stagioni '+seasons.join(', ')+' e creerà candidate per tutti i modelli previsti. Nessuna release verrà promossa. Continuare?'
+      :'La procedura aggiornerà le stagioni '+seasons.join(', ')+', ricostruirà le coorti causali e creerà candidate per i modelli previsti. Nessuna release verrà promossa. Continuare?';
+    if(!confirm(message))return;
+    onboardingStart.disabled=true;
+    try{
+      await api('/admin-api/data-onboarding/start',{method:'POST',body:{seasons,rebuild_source_contract:rebuild}});
+      toast('Aggiornamento completo avviato');
+      await renderModelReleases();
+    }catch(e){toast(e.message,'error');onboardingStart.disabled=false;}
+  };
+  if(onboardingCancel)onboardingCancel.onclick=async()=>{
+    onboardingCancel.disabled=true;
+    try{
+      const result=await api('/admin-api/data-onboarding/cancel',{method:'POST',body:{}});
+      renderOnboardingJob(result.job||{});
+      toast('Interruzione richiesta; il passaggio attivo verrà concluso in sicurezza.');
+    }catch(e){toast(e.message,'error');onboardingCancel.disabled=false;}
+  };
   $('#release-bb-rating').innerHTML=fmtRelease(models['bb-rating']||{});
   $('#release-future-performance').innerHTML=fmtRelease(models['future-performance']||{});
   $('#bb-rating-prediction-release').innerHTML=fmtRelease(release);
@@ -461,13 +527,13 @@ async function renderModelReleases(){
   $('#bb-rating-prediction-job').innerHTML='<div class="job-head"><div><div class="job-status">'+esc(job.stage||'Ready')+'</div><div class="job-message">'+esc(job.error||job.message||'Nessun training eseguito.')+'</div></div><span class="registry-badge '+(['running','queued'].includes(job.status)?'candidate':'')+'">'+esc(job.status||'idle')+'</span></div>'+
     outputMarkup+
     progressMarkup(job);
-  if(['running','queued'].includes(job.status)) {
+  if(['running','queued'].includes(job.status)&&!onboardingActive) {
     $('#bb-rating-prediction-job').insertAdjacentHTML('beforeend','<div class="button-row"><button id="bb-rating-prediction-cancel" class="btn btn-danger btn-small" '+(job.cancel_requested?'disabled':'')+'>'+(job.cancel_requested?'Interruzione richiesta…':'Interrompi training')+'</button></div>');
     const cancel=$('#bb-rating-prediction-cancel');
     cancel.onclick=async()=>{cancel.disabled=true;try{await api('/admin-api/jobs/bb-rating-prediction/cancel',{method:'POST',body:{}});toast('Interruzione training richiesta');await renderModelReleases();}catch(e){toast(e.message,'error');cancel.disabled=false;}};
   }
   const start=$('#bb-rating-prediction-start');
-  start.disabled=['running','queued'].includes(job.status);
+  start.disabled=onboardingActive||['running','queued'].includes(job.status);
   start.textContent=['running','queued'].includes(job.status)?'Training in corso…':'Allena candidate';
   start.onclick=async()=>{
     start.disabled=true;
@@ -506,12 +572,12 @@ async function renderModelReleases(){
         ((validation.gate_failures||[]).length?'<div class="job-message"><strong>Gate bloccanti:</strong> '+esc(validation.gate_failures.join(' · '))+'</div>':'');
     }
     if(causalModelTrainButton){
-      causalModelTrainButton.disabled=active;
+      causalModelTrainButton.disabled=active||onboardingActive;
       causalModelTrainButton.textContent=active?'Validazione in corso…':'Valida / crea candidate';
     }
     if(causalModelCancelButton){
-      causalModelCancelButton.classList.toggle('hidden',!active);
-      causalModelCancelButton.disabled=!active||!!current.cancel_requested;
+      causalModelCancelButton.classList.toggle('hidden',!active||onboardingActive);
+      causalModelCancelButton.disabled=onboardingActive||!active||!!current.cancel_requested;
       causalModelCancelButton.textContent=current.cancel_requested?'Interruzione richiesta…':'Interrompi training';
     }
   };
@@ -543,9 +609,9 @@ async function renderModelReleases(){
     if(causalProgress)causalProgress.innerHTML=progressMarkup(job);
     const cancelAvailable=['queued','running'].includes(job.status);
     if(causalCancel){
-      causalCancel.classList.toggle('hidden',!cancelAvailable);
-      causalCancel.disabled=!cancelAvailable||!!job.cancel_requested;
-      causalCancel.textContent=job.cancel_requested?'Interruzione richiesta…':'Interrompi refresh';
+      causalCancel.classList.toggle('hidden',!cancelAvailable||onboardingActive);
+      causalCancel.disabled=!cancelAvailable||onboardingActive||!!job.cancel_requested;
+      causalCancel.textContent=onboardingActive?'Usa Interrompi sequenza':job.cancel_requested?'Interruzione richiesta…':'Interrompi refresh';
     }
     const lines=[job.message||'Refresh causale in attesa.'];
     if(job.stage)lines.unshift(job.stage+(Number.isFinite(Number(job.progress))?' · '+Number(job.progress)+'%':''));
@@ -558,7 +624,7 @@ async function renderModelReleases(){
     if(issues.length)lines.push('Contesti con anomalie:\n'+issues.slice(0,12).map(row=>row.league+'/'+row.competition+' ('+row.through_season+'): '+(row.reason||row.status)).join('\n'));
     causalResult.textContent=lines.join('\n');
     const active=['queued','running'].includes(job.status);
-    causalButtons.forEach(button=>button.disabled=active);
+    causalButtons.forEach(button=>button.disabled=active||onboardingActive);
   };
   const pollCausalJob=async()=>{
     const job=await api('/admin-api/causal-panels/refresh-all');
@@ -772,7 +838,7 @@ async function renderModelReleases(){
   $$('.release-promote').forEach(button=>{
     const model=button.dataset.model;
     const item=models[model]||{};
-    button.disabled=!(item.candidate&&item.candidate.valid);
+    button.disabled=onboardingActive||!(item.candidate&&item.candidate.valid);
     button.onclick=async()=>{
       if(!confirm('Promuovere il candidate '+model+'? Il sistema riavvierà automaticamente l’API e verificherà la readiness.'))return;
       button.disabled=true;
@@ -783,7 +849,7 @@ async function renderModelReleases(){
   $$('.release-rollback').forEach(button=>{
     const model=button.dataset.model;
     const item=models[model]||{};
-    button.disabled=!(item.previous&&item.previous.valid);
+    button.disabled=onboardingActive||!(item.previous&&item.previous.valid);
     button.onclick=async()=>{
       if(!confirm('Ripristinare la release precedente di '+model+'? Il sistema riavvierà automaticamente l’API e verificherà la readiness.'))return;
       button.disabled=true;
@@ -793,6 +859,10 @@ async function renderModelReleases(){
   });
   if(['running','queued'].includes(job.status)&&App.page==='model-releases')App.bbRatingPredictionTimer=setTimeout(()=>renderModelReleases().catch(e=>toast(e.message,'error')),2500);
   if(['running','queued'].includes(causalModelJob.status)&&App.page==='model-releases')App.causalModelTimer=setTimeout(()=>renderModelReleases().catch(e=>toast(e.message,'error')),2500);
+  if(onboardingActive&&App.page==='model-releases'){
+    if(App.dataOnboardingTimer)clearTimeout(App.dataOnboardingTimer);
+    App.dataOnboardingTimer=setTimeout(()=>renderModelReleases().catch(e=>toast(e.message,'error')),2000);
+  }
 }
 
 function chartSvg(points){if(!points||points.length<1)return empty('⌁','Dati non disponibili','I fold walk-forward appariranno dopo il training.');const vals=points.map(p=>Number(p.rmse)).filter(Number.isFinite);if(!vals.length)return '';const min=Math.min(...vals),max=Math.max(...vals),range=Math.max(max-min,.001),w=640,h=210,pad=34;const coords=points.map((p,i)=>{const x=pad+(i*(w-pad*2)/Math.max(1,points.length-1));const y=h-pad-((Number(p.rmse)-min)/range)*(h-pad*2);return{x,y,p};});return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><line class="chart-grid-line" x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}"/><line class="chart-grid-line" x1="${pad}" y1="${pad}" x2="${w-pad}" y2="${pad}"/><polyline class="chart-line" points="${coords.map(c=>`${c.x},${c.y}`).join(' ')}"/>${coords.map(c=>`<circle class="chart-dot" cx="${c.x}" cy="${c.y}" r="5"/><text class="chart-label" x="${c.x}" y="${h-9}" text-anchor="middle">${esc(c.p.target_season??'')}</text>`).join('')}</svg>`;}

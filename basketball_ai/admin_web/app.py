@@ -189,6 +189,17 @@ CAUSAL_REFRESH_JOB: dict[str, Any] = {
     "finished_at": None,
 }
 
+
+DATA_ONBOARDING_LOCK = threading.RLock()
+DATA_ONBOARDING_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-admin-data-onboarding")
+DATA_ONBOARDING_CANCEL_EVENT = threading.Event()
+DATA_ONBOARDING_JOB: dict[str, Any] = {
+    "status": "idle", "stage": "Pronto", "progress": 0,
+    "message": "Nessun aggiornamento completo eseguito.", "seasons": [],
+    "rebuild_source_contract": False, "active_cancel_key": None,
+    "results": [], "error": None, "started_at": None, "finished_at": None,
+}
+
 app = FastAPI(title="AI Model Control Center", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/assets", StaticFiles(directory=str(STATIC_ROOT)), name="assets")
 
@@ -1973,6 +1984,7 @@ def profiles(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 
 @app.post("/admin-api/profiles")
 def save_database_profile(payload: ProfilePayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     existing = load_profiles().get(payload.name, {})
     password = payload.password or str(existing.get("password", ""))
     if not password:
@@ -2011,6 +2023,7 @@ async def test_database_profile(name: str, user: dict[str, str] = Depends(_csrf)
 
 @app.post("/admin-api/profiles/{name}/load")
 async def load_database_profile(name: str, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     del user
     profiles_map = load_profiles()
     profile = profiles_map.get(name)
@@ -2046,6 +2059,7 @@ async def load_database_profile(name: str, user: dict[str, str] = Depends(_csrf)
 @app.post("/admin-api/auto-load")
 async def auto_load_database(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
     """Refresh core data and prepare a reproducible snapshot when the BO is opened."""
+    _ensure_no_data_onboarding_job()
     profiles_map = load_profiles()
     with STATE.lock:
         active = STATE.active_profile
@@ -2168,6 +2182,7 @@ def training(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 
 @app.post("/admin-api/training/start")
 def start_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     with STATE.lock:
         if STATE.data is None:
             raise HTTPException(status_code=400, detail="Carica prima un profilo database")
@@ -2218,6 +2233,7 @@ def cancel_training_job(
     job_name: str,
     user: dict[str, str] = Depends(_csrf),
 ) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     del user
     attribute = _JOB_STATE_ATTRIBUTES.get(job_name)
     if attribute is None:
@@ -2314,6 +2330,7 @@ def bb_rating_prediction_status(user: dict[str, str] = Depends(_operator)) -> di
 
 @app.post("/admin-api/bb-rating-prediction/train")
 def start_bb_rating_prediction(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     actor = user["username"]
     with STATE.lock:
         job, active_profile = dict(STATE.bb_rating_prediction_job), STATE.active_profile
@@ -2953,6 +2970,7 @@ def run_teammate_support_diagnostics(
     user: dict[str, str] = Depends(_csrf),
 ) -> dict[str, Any]:
     """Audit teammate support by named identity and exact league/competition/season."""
+    _ensure_no_data_onboarding_job()
     global CAUSAL_SUPPORT_DIAGNOSTICS_ACTIVE
     with CAUSAL_REFRESH_LOCK:
         if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
@@ -3241,6 +3259,7 @@ def _run_causal_panel_refresh_all(kind: str, actor: str, active_profile: str, da
 def start_causal_panel_refresh_all(
     payload: CausalPanelBulkRefreshPayload, user: dict[str, str] = Depends(_csrf)
 ) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     with STATE.lock:
         data = STATE.data
         active_profile = STATE.active_profile
@@ -3275,6 +3294,7 @@ def get_causal_panel_refresh_all(user: dict[str, str] = Depends(_operator)) -> d
 
 @app.post("/admin-api/causal-panels/refresh-all/cancel")
 def cancel_causal_panel_refresh_all(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     with CAUSAL_REFRESH_LOCK:
         if CAUSAL_REFRESH_JOB.get("status") not in {"queued", "running"}:
             raise HTTPException(status_code=409, detail="Nessun refresh causale attivo da interrompere.")
@@ -3449,6 +3469,7 @@ def model_releases(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 
 @app.post("/admin-api/causal-model/train")
 def start_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     actor = user["username"]
     with STATE.lock:
         job = dict(STATE.causal_model_job)
@@ -3482,6 +3503,7 @@ def start_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[s
 
 @app.post("/admin-api/causal-model/cancel")
 def cancel_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     with STATE.lock:
         job = dict(STATE.causal_model_job)
         event = STATE.cancel_events.get("causal-attribution")
@@ -3498,8 +3520,596 @@ def cancel_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[
     return {"ok": True, "job": current}
 
 
+class DataOnboardingPayload(BaseModel):
+    seasons: list[int] = Field(min_length=1, max_length=20)
+    rebuild_source_contract: bool = False
+
+
+def _set_data_onboarding(**updates: Any) -> None:
+    with DATA_ONBOARDING_LOCK:
+        DATA_ONBOARDING_JOB.update(updates)
+
+
+def _record_data_onboarding_step(
+    step: str, status: str, message: str, details: dict[str, Any] | None = None
+) -> None:
+    entry: dict[str, Any] = {"step": step, "status": status, "message": message, "at": _utcnow()}
+    if details:
+        entry["details"] = details
+    with DATA_ONBOARDING_LOCK:
+        DATA_ONBOARDING_JOB["results"] = (list(DATA_ONBOARDING_JOB.get("results") or []) + [entry])[-100:]
+
+
+def _check_data_onboarding_cancelled() -> None:
+    if DATA_ONBOARDING_CANCEL_EVENT.is_set():
+        raise TrainingCancelled("Aggiornamento completo interrotto dall'operatore.")
+
+
+def _ensure_no_data_onboarding_job() -> None:
+    with DATA_ONBOARDING_LOCK:
+        active = DATA_ONBOARDING_JOB.get("status") in {"queued", "running"}
+    if active:
+        raise HTTPException(
+            status_code=409,
+            detail="È in corso l'aggiornamento completo di lega/stagione. Attendi la fine o interrompilo prima di avviare un'altra operazione.",
+        )
+
+
+def _apply_onboarding_sql_contract(engine: Any, filename: str) -> None:
+    """Apply a trusted repository-owned contract using the selected DB profile."""
+    if filename not in {"ai_source_full.sql", "ai_scenario_serving.sql"}:
+        raise ValueError("Contratto SQL non autorizzato.")
+    sql_path = Path(__file__).resolve().parents[2] / "basketball_ai" / "data" / filename
+    if not sql_path.is_file():
+        raise RuntimeError(f"File SQL richiesto non trovato nell'immagine admin: {filename}")
+    script = sql_path.read_text(encoding="utf-8")
+    if not script.strip():
+        raise RuntimeError(f"Il file SQL è vuoto: {filename}")
+    raw_connection = engine.raw_connection()
+    cursor = None
+    driver_connection = getattr(raw_connection, "driver_connection", raw_connection)
+    original_autocommit = driver_connection.autocommit
+    try:
+        # The scripts contain multiple SQL statements and explicit BEGIN/COMMIT.
+        driver_connection.autocommit = True
+        cursor = raw_connection.cursor()
+        cursor.execute(script, prepare=False)
+    except Exception:
+        try:
+            raw_connection.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        if cursor is not None:
+            cursor.close()
+        # Restore the pooled connection setting before returning it to SQLAlchemy.
+        try:
+            driver_connection.autocommit = original_autocommit
+        except Exception:
+            try:
+                raw_connection.invalidate()
+            except Exception:
+                pass
+        raw_connection.close()
+
+
+
+def _onboarding_run_model_step(
+    *,
+    label: str,
+    progress: int,
+    cancel_key: str,
+    state_attribute: str,
+    worker: Any,
+    active_profile: str,
+    actor: str,
+) -> bool:
+    _check_data_onboarding_cancelled()
+    event = _new_cancel_event(cancel_key)
+    with STATE.lock:
+        getattr(STATE, state_attribute).update(
+            status="queued",
+            stage="In coda",
+            progress=0,
+            message=f"{label}: job accodato dal flusso completo.",
+            error=None,
+            cancel_requested=False,
+            started_at=_utcnow(),
+            finished_at=None,
+        )
+    _set_data_onboarding(
+        stage=label,
+        progress=progress,
+        message=f"{label}: avvio del job previsto.",
+        active_cancel_key=cancel_key,
+    )
+    if DATA_ONBOARDING_CANCEL_EVENT.is_set():
+        event.set()
+
+    worker_errors: list[BaseException] = []
+
+    def _run_worker() -> None:
+        try:
+            worker(active_profile, actor, event)
+        except BaseException as exc:
+            worker_errors.append(exc)
+
+    worker_thread = threading.Thread(
+        target=_run_worker,
+        name=f"data-onboarding-{cancel_key}",
+        daemon=True,
+    )
+    worker_thread.start()
+    progress_span = {
+        "bb-rating": 10,
+        "bb-rating-prediction": 10,
+        "future-performance": 10,
+        "causal-attribution": 10,
+    }.get(cancel_key, 8)
+    while worker_thread.is_alive():
+        worker_thread.join(timeout=1.0)
+        if DATA_ONBOARDING_CANCEL_EVENT.is_set():
+            event.set()
+        with STATE.lock:
+            current = dict(getattr(STATE, state_attribute))
+        inner_progress = max(0, min(100, int(current.get("progress") or 0)))
+        scaled_progress = min(98, progress + int(progress_span * inner_progress / 100))
+        stage = str(current.get("stage") or label)
+        message = str(current.get("error") or current.get("message") or label)
+        _set_data_onboarding(
+            progress=max(progress, scaled_progress),
+            stage=label,
+            message=f"{label} · {stage}: {message}",
+        )
+    _set_data_onboarding(active_cancel_key=None)
+    if worker_errors:
+        raise worker_errors[0]
+    with STATE.lock:
+        result = dict(getattr(STATE, state_attribute))
+    status = str(result.get("status", "failed"))
+    output = result.get("output") or {}
+    detail = {
+        "job_status": status,
+        "stage": result.get("stage"),
+        "error": result.get("error"),
+        "candidate_id": result.get("candidate_id") or output.get("candidate_id"),
+        "model_version": output.get("model_version") or result.get("bb_rating_version") or result.get("future_performance_version"),
+        "promotion_gate_passed": output.get("promotion_gate_passed"),
+    }
+    _record_data_onboarding_step(label, status, str(result.get("error") or result.get("message") or label), detail)
+    _check_data_onboarding_cancelled()
+    return status == "complete"
+
+
+def _run_data_onboarding(
+    seasons: list[int],
+    rebuild_source_contract: bool,
+    active_profile: str,
+    actor: str,
+) -> None:
+    engine = None
+    warnings: list[str] = []
+    training_failures: list[str] = []
+    causal_panels_ok = True
+    try:
+        _set_data_onboarding(
+            status="running",
+            stage="Verifica profilo e sorgenti",
+            progress=1,
+            message=f"Avvio sul profilo PostgreSQL {active_profile}; stagioni: {', '.join(map(str, seasons))}.",
+            active_cancel_key=None,
+            error=None,
+            started_at=DATA_ONBOARDING_JOB.get("started_at") or _utcnow(),
+        )
+        _check_data_onboarding_cancelled()
+        profile = load_profiles().get(active_profile)
+        if not profile:
+            raise RuntimeError(f"Profilo PostgreSQL '{active_profile}' non disponibile")
+        engine = get_engine(profile_url(active_profile))
+
+        if rebuild_source_contract:
+            for filename, progress, label in (
+                ("ai_source_full.sql", 3, "Ricostruzione sorgenti canoniche"),
+                ("ai_scenario_serving.sql", 7, "Aggiornamento contratti Simulation/Training"),
+            ):
+                _check_data_onboarding_cancelled()
+                _set_data_onboarding(stage=label, progress=progress, message=f"Esecuzione controllata di {filename}…")
+                _apply_onboarding_sql_contract(engine, filename)
+                _record_data_onboarding_step(filename, "complete", f"{filename} applicato.")
+        else:
+            _record_data_onboarding_step(
+                "Contratti SQL", "skipped",
+                "Contratti non ricostruiti: modalità aggiornamento stagione con sorgenti canoniche già aggiornate.",
+            )
+
+        for index, season in enumerate(seasons, start=1):
+            _check_data_onboarding_cancelled()
+            progress = 10 + int((index - 1) / len(seasons) * 20)
+            _set_data_onboarding(
+                stage=f"Refresh dati stagione {season}",
+                progress=progress,
+                message=f"Refresh di Simulation, Training e Scenario per tutti i contesti canonici della stagione {season}…",
+            )
+            with engine.begin() as connection:
+                connection.execute(
+                    text('CALL "AI_Source"."RefreshContextSeasonal"(:season)'),
+                    {"season": season},
+                )
+                state_rows = connection.execute(
+                    text(
+                        'SELECT "LeagueKey", "Season", "Status", "PbpRows", "PbpEventRows", '
+                        '"LineupRows", "ShotProfileRows", "PlayTypeRows", "Details" '
+                        'FROM "AI_Source"."SimulationSourceRefreshState" '
+                        'WHERE "Season" = :season ORDER BY "LeagueKey"'
+                    ),
+                    {"season": season},
+                ).mappings().all()
+            source_states = [
+                {
+                    "league": row.get("LeagueKey"),
+                    "season": row.get("Season"),
+                    "status": row.get("Status"),
+                    "pbp_rows": row.get("PbpRows"),
+                    "pbp_event_rows": row.get("PbpEventRows"),
+                    "lineup_rows": row.get("LineupRows"),
+                    "shot_profile_rows": row.get("ShotProfileRows"),
+                    "play_type_rows": row.get("PlayTypeRows"),
+                    "details": str(row.get("Details") or "")[:600],
+                }
+                for row in state_rows
+            ]
+            partial_sources = [
+                f"{row.get('league')}={row.get('status')}"
+                for row in source_states
+                if str(row.get("status") or "").lower() == "partial"
+            ]
+            unavailable_sources = [
+                f"{row.get('league')}={row.get('status')}"
+                for row in source_states
+                if str(row.get("status") or "").lower() == "unavailable"
+            ]
+            no_source_states = not source_states
+            message = f"Refresh SQL completato per {season}; contesti registrati: {len(source_states)}."
+            if partial_sources:
+                message += (
+                    f" Feed opzionali parziali in {len(partial_sources)} contesti; "
+                    "controlla Details se servono PBP, quintetti o dati tattici."
+                )
+            if unavailable_sources or no_source_states:
+                issue_list = unavailable_sources[:12] or ["nessun contesto registrato in SimulationSourceRefreshState"]
+                warning = f"Stagione {season}: feed Simulation non disponibili ({', '.join(issue_list)})."
+                warnings.append(warning)
+                message += " " + warning
+            refresh_status = (
+                "unavailable" if unavailable_sources or no_source_states
+                else "partial" if partial_sources
+                else "complete"
+            )
+            _record_data_onboarding_step(
+                f"RefreshContextSeasonal({season})",
+                refresh_status,
+                message,
+                {"contexts": len(source_states), "source_states": source_states[:100]},
+            )
+            _check_data_onboarding_cancelled()
+
+        _set_data_onboarding(
+            stage="Ricaricamento dati canonici",
+            progress=32,
+            message="Ricaricamento dal database delle statistiche aggiornate per la diagnostica causale e il training…",
+        )
+        fresh_data = load_all_data(
+            profile_url(active_profile),
+            str(profile.get("source_schema", "AI_Source")),
+            purpose="analysis",
+        )
+        if not isinstance(fresh_data.get("player_stats"), pd.DataFrame) or fresh_data["player_stats"].empty:
+            raise RuntimeError("Il refresh è terminato, ma PlayerCompetitionStats non restituisce dati utilizzabili.")
+        with STATE.lock:
+            STATE.data = fresh_data
+            STATE.summary = _summary(fresh_data)
+            STATE.active_profile = active_profile
+        _record_data_onboarding_step(
+            "Ricarica dati canonici",
+            "complete",
+            f"Ricaricati {len(fresh_data.get('player_stats', pd.DataFrame()))} record giocatore e {len(fresh_data.get('team_season_stats', pd.DataFrame()))} record squadra.",
+            {"summary": _summary(fresh_data)},
+        )
+        _check_data_onboarding_cancelled()
+
+        with engine.connect() as connection:
+            metric_rating_store_present = bool(
+                connection.execute(
+                    text('SELECT to_regclass(\'"AI"."MetricDistribution"\') IS NOT NULL')
+                ).scalar()
+            )
+        if metric_rating_store_present:
+            metric_warning = (
+                "AI.MetricDistribution esiste, ma le distribuzioni Metric Rating (RAPTOR/LEBRON/VORP) "
+                "non sono state ricalcolate: il backfill repository attuale è basato su CSV/POC e "
+                "la sorgente canonica ha ancora la limitazione NULL→0 per alcuni valori metrici. "
+                "Serve il backfill DB production-safe separato prima di servire la nuova distribuzione."
+            )
+            warnings.append(metric_warning)
+            _record_data_onboarding_step(
+                "Metric Rating distributions",
+                "skipped",
+                metric_warning,
+                {"store_present": True, "refreshed": False},
+            )
+        else:
+            _record_data_onboarding_step(
+                "Metric Rating distributions",
+                "skipped",
+                "Store AI.MetricDistribution non presente: Metric Rating Engine non risulta installato nel profilo selezionato.",
+                {"store_present": False, "refreshed": False},
+            )
+
+        for kind, label, progress in (
+            ("team_switch", "Refresh coorti causal team-switch", 36),
+            ("teammate_exposure", "Refresh coorti causal teammate-exposure", 43),
+        ):
+            _check_data_onboarding_cancelled()
+            CAUSAL_REFRESH_CANCEL_EVENT.clear()
+            with CAUSAL_REFRESH_LOCK:
+                if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
+                    raise RuntimeError("Un refresh causale separato è già in esecuzione.")
+                CAUSAL_REFRESH_JOB.update(
+                    status="queued", kind=kind, stage="In coda", progress=0,
+                    message=f"{label} accodato dal flusso completo.",
+                    results=[], summary=None, error=None,
+                    cancel_requested=False, started_at=_utcnow(), finished_at=None,
+                )
+            _set_data_onboarding(
+                stage=label,
+                progress=progress,
+                message=f"Aggiornamento globale delle coorti osservazionali: {label}…",
+                active_cancel_key="causal-panels",
+            )
+            _check_data_onboarding_cancelled()
+            causal_errors: list[BaseException] = []
+
+            def _run_causal_refresh(kind_value: str = kind) -> None:
+                try:
+                    _run_causal_panel_refresh_all(kind_value, actor, active_profile, fresh_data)
+                except BaseException as exc:
+                    causal_errors.append(exc)
+
+            causal_thread = threading.Thread(
+                target=_run_causal_refresh,
+                name=f"data-onboarding-causal-{kind}",
+                daemon=True,
+            )
+            causal_thread.start()
+            while causal_thread.is_alive():
+                causal_thread.join(timeout=1.0)
+                if DATA_ONBOARDING_CANCEL_EVENT.is_set():
+                    CAUSAL_REFRESH_CANCEL_EVENT.set()
+                with CAUSAL_REFRESH_LOCK:
+                    panel_live = dict(CAUSAL_REFRESH_JOB)
+                child_progress = max(0, min(100, int(panel_live.get("progress") or 0)))
+                _set_data_onboarding(
+                    progress=min(progress + 6, progress + int(6 * child_progress / 100)),
+                    stage=label,
+                    message=f"{label} · {panel_live.get('stage') or 'in corso'}: {panel_live.get('message') or ''}",
+                )
+            if causal_errors:
+                raise causal_errors[0]
+            with CAUSAL_REFRESH_LOCK:
+                panel_result = json.loads(json.dumps(CAUSAL_REFRESH_JOB, default=str))
+            _set_data_onboarding(active_cancel_key=None)
+            panel_status = str(panel_result.get("status", "failed"))
+            details = {
+                "contexts_total": (panel_result.get("summary") or {}).get("contexts_total"),
+                "contexts_refreshed": (panel_result.get("summary") or {}).get("contexts_refreshed"),
+                "contexts_failed": (panel_result.get("summary") or {}).get("contexts_failed"),
+                "rows_written": (panel_result.get("summary") or {}).get("rows_written"),
+                "error": panel_result.get("error"),
+            }
+            _record_data_onboarding_step(label, panel_status, str(panel_result.get("message") or label), details)
+            if panel_status != "complete":
+                causal_panels_ok = False
+                warnings.append(f"{label}: stato {panel_status}.")
+            _check_data_onboarding_cancelled()
+
+        model_steps = [
+            ("BB-Rating calibration", 53, "bb-rating", "bb_rating", _bb_rating_worker),
+            ("BB Prediction Model (1–100)", 64, "bb-rating-prediction", "bb_rating_prediction_job", _bb_rating_prediction_job_worker),
+            ("Future Performance", 75, "future-performance", "future_performance", _future_performance_worker),
+        ]
+        for label, progress, cancel_key, state_attribute, worker in model_steps:
+            _check_data_onboarding_cancelled()
+            _set_data_onboarding(message=f"Creazione candidate: {label}. I modelli in produzione non vengono modificati.")
+            if not _onboarding_run_model_step(
+                label=label, progress=progress, cancel_key=cancel_key,
+                state_attribute=state_attribute, worker=worker,
+                active_profile=active_profile, actor=actor,
+            ):
+                training_failures.append(label)
+
+        if causal_panels_ok:
+            _check_data_onboarding_cancelled()
+            if not _onboarding_run_model_step(
+                label="Causal Attribution Model", progress=87,
+                cancel_key="causal-attribution", state_attribute="causal_model_job",
+                worker=_causal_model_training_worker, active_profile=active_profile, actor=actor,
+            ):
+                training_failures.append("Causal Attribution Model")
+        else:
+            _record_data_onboarding_step(
+                "Causal Attribution Model", "skipped",
+                "Training causale saltato perché almeno uno dei refresh delle coorti è terminato con anomalie; correggere i pannelli e rilanciare la sequenza.",
+            )
+            training_failures.append("Causal Attribution Model (refresh coorti incompleto)")
+
+        _check_data_onboarding_cancelled()
+        if warnings or training_failures:
+            final_status = "partial"
+            final_message = (
+                "Aggiornamento dati terminato con avvisi. "
+                + (f"Problemi modelli: {', '.join(training_failures)}. " if training_failures else "")
+                + (f"Avvisi dati: {' | '.join(warnings[:6])}" if warnings else "")
+                + " Le candidate create non sono state promosse."
+            )
+        else:
+            final_status = "complete"
+            final_message = "Refresh database, coorti causali e training delle candidate completati. Nessuna release è stata promossa automaticamente."
+        _set_data_onboarding(
+            status=final_status,
+            stage="Completato" if final_status == "complete" else "Completato con avvisi",
+            progress=100,
+            message=final_message,
+            active_cancel_key=None,
+            warnings=warnings,
+            training_failures=training_failures,
+            cancel_requested=False,
+            finished_at=_utcnow(),
+        )
+        _audit(
+            "league_season_onboarding_completed" if final_status == "complete" else "league_season_onboarding_partial",
+            actor,
+            active_profile,
+            json.dumps({"seasons": seasons, "warnings": warnings, "training_failures": training_failures}, ensure_ascii=False),
+        )
+    except TrainingCancelled:
+        _set_data_onboarding(
+            status="cancelled",
+            stage="Interrotto dall'operatore",
+            progress=int(DATA_ONBOARDING_JOB.get("progress") or 0),
+            message="Aggiornamento interrotto in un punto sicuro. Le operazioni già concluse restano applicate; nessun candidate è stato promosso.",
+            active_cancel_key=None,
+            cancel_requested=False,
+            finished_at=_utcnow(),
+        )
+        _audit("league_season_onboarding_cancelled", actor, active_profile, json.dumps({"seasons": seasons}))
+    except Exception as exc:
+        error = _safe_error(exc)
+        _set_data_onboarding(
+            status="failed",
+            stage="Errore",
+            progress=int(DATA_ONBOARDING_JOB.get("progress") or 0),
+            message="Aggiornamento interrotto per un errore. Consulta i dettagli dell'ultimo passaggio.",
+            error=error,
+            active_cancel_key=None,
+            cancel_requested=False,
+            finished_at=_utcnow(),
+        )
+        _record_data_onboarding_step("Errore", "failed", error)
+        _audit("league_season_onboarding_failed", actor, active_profile, error)
+    finally:
+        _set_data_onboarding(active_cancel_key=None)
+        if engine is not None:
+            try:
+                engine.dispose()
+            except Exception:
+                pass
+        DATA_ONBOARDING_CANCEL_EVENT.clear()
+
+
+
+
+@app.post("/admin-api/data-onboarding/start")
+def start_data_onboarding(
+    payload: DataOnboardingPayload,
+    user: dict[str, str] = Depends(_csrf),
+) -> dict[str, Any]:
+    seasons = sorted(set(payload.seasons))
+    if len(seasons) != len(payload.seasons):
+        raise HTTPException(status_code=422, detail="Inserisci ogni stagione una sola volta.")
+    if any(season < 2000 or season > 2100 for season in seasons):
+        raise HTTPException(status_code=422, detail="Le stagioni devono essere comprese tra 2000 e 2100.")
+    if payload.rebuild_source_contract and user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Solo un amministratore può ricostruire i contratti SQL del database.")
+    with STATE.lock:
+        active_profile = STATE.active_profile
+        existing_jobs = {
+            "Prediction Model legacy": STATE.training,
+            "BB-Rating": STATE.bb_rating,
+            "Future Performance": STATE.future_performance,
+            "BB Prediction Model": STATE.bb_rating_prediction_job,
+            "Causal Attribution Model": STATE.causal_model_job,
+        }
+        busy = [label for label, job in existing_jobs.items() if job.get("status") in {"queued", "running"}]
+    with CAUSAL_REFRESH_LOCK:
+        if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
+            busy.append("refresh causale")
+        if CAUSAL_SUPPORT_DIAGNOSTICS_ACTIVE:
+            busy.append("diagnostica causale")
+    if busy:
+        raise HTTPException(status_code=409, detail="Operazione già in corso: " + ", ".join(busy))
+    if not active_profile:
+        raise HTTPException(status_code=400, detail="Seleziona prima un profilo PostgreSQL.")
+    with DATA_ONBOARDING_LOCK:
+        if DATA_ONBOARDING_JOB.get("status") in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="Aggiornamento completo già in corso.")
+        DATA_ONBOARDING_CANCEL_EVENT.clear()
+        DATA_ONBOARDING_JOB.update(
+            status="queued",
+            stage="In coda",
+            progress=0,
+            message="Aggiornamento completo accodato.",
+            seasons=seasons,
+            rebuild_source_contract=payload.rebuild_source_contract,
+            active_cancel_key=None,
+            results=[],
+            warnings=[],
+            training_failures=[],
+            cancel_requested=False,
+            error=None,
+            started_at=_utcnow(),
+            finished_at=None,
+        )
+        DATA_ONBOARDING_EXECUTOR.submit(
+            _run_data_onboarding,
+            seasons,
+            payload.rebuild_source_contract,
+            active_profile,
+            user["username"],
+        )
+        snapshot = json.loads(json.dumps(DATA_ONBOARDING_JOB, default=str))
+    _audit(
+        "league_season_onboarding_started",
+        user["username"],
+        active_profile,
+        json.dumps({"seasons": seasons, "rebuild_source_contract": payload.rebuild_source_contract}),
+    )
+    return {"ok": True, "profile": active_profile, "job": snapshot}
+
+
+@app.get("/admin-api/data-onboarding")
+def get_data_onboarding(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
+    del user
+    with DATA_ONBOARDING_LOCK:
+        return json.loads(json.dumps(DATA_ONBOARDING_JOB, default=str))
+
+
+@app.post("/admin-api/data-onboarding/cancel")
+def cancel_data_onboarding(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    with DATA_ONBOARDING_LOCK:
+        if DATA_ONBOARDING_JOB.get("status") not in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="Nessun aggiornamento completo attivo.")
+        DATA_ONBOARDING_CANCEL_EVENT.set()
+        active_key = DATA_ONBOARDING_JOB.get("active_cancel_key")
+        DATA_ONBOARDING_JOB["cancel_requested"] = True
+        DATA_ONBOARDING_JOB["message"] = "Interruzione richiesta; verrà applicata al prossimo checkpoint sicuro."
+    if active_key == "causal-panels":
+        CAUSAL_REFRESH_CANCEL_EVENT.set()
+    elif active_key:
+        with STATE.lock:
+            event = STATE.cancel_events.get(str(active_key))
+        if event is not None:
+            event.set()
+    _audit("league_season_onboarding_cancel_requested", user["username"], active_key or "between-steps")
+    with DATA_ONBOARDING_LOCK:
+        snapshot = json.loads(json.dumps(DATA_ONBOARDING_JOB, default=str))
+    return {"ok": True, "job": snapshot}
+
+
+
 @app.post("/admin-api/model-releases/{model}/promote")
 def promote_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Conferma richiesta")
     try:
@@ -3517,6 +4127,7 @@ def promote_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str,
 
 @app.post("/admin-api/model-releases/{model}/rollback")
 def rollback_auxiliary_model(model: str, payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Conferma richiesta")
     try:
@@ -3540,6 +4151,7 @@ def bb_rating_status(user: dict[str, str] = Depends(_operator)) -> dict[str, Any
 
 @app.post("/admin-api/bb-rating/calibrate")
 def start_bb_rating_calibration(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     actor = user["username"]
     with STATE.lock:
         job = dict(STATE.bb_rating)
@@ -3576,6 +4188,7 @@ def future_performance_status(user: dict[str, str] = Depends(_operator)) -> dict
 def start_future_performance_training(
     user: dict[str, str] = Depends(_csrf),
 ) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     actor = user["username"]
     with STATE.lock:
         job = dict(STATE.future_performance)
@@ -3615,6 +4228,7 @@ def registry(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 
 @app.post("/admin-api/registry/promote")
 def promote(payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     del user
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Conferma richiesta")
@@ -3629,6 +4243,7 @@ def promote(payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> d
 
 @app.post("/admin-api/registry/rollback")
 def rollback(payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    _ensure_no_data_onboarding_job()
     del user
     if not payload.confirm:
         raise HTTPException(status_code=400, detail="Conferma richiesta")
@@ -3968,6 +4583,10 @@ def _scheduler_engine():
 
 
 def _execute_scheduled_task(task_key: str, parameters: dict[str, Any], actor: str) -> tuple[str, dict[str, Any]]:
+    with DATA_ONBOARDING_LOCK:
+        onboarding_active = DATA_ONBOARDING_JOB.get("status") in {"queued", "running"}
+    if onboarding_active:
+        raise RuntimeError("Aggiornamento completo di lega/stagione in corso; esecuzione pianificata rifiutata per evitare sovrapposizioni.")
     if task_key in {"bb_prediction_training", "bb_rating_calibration", "future_performance_training"}:
         endpoint = {
             "bb_prediction_training": start_bb_rating_prediction,

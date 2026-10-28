@@ -88,6 +88,46 @@ Production access is through `https://admin-ai.bballstat.com`. The main flow is:
 
 The GUI runs long training in a dedicated background worker so the browser remains responsive. Production is never changed automatically by training.
 
+### Aggiornamento completo nuova lega/stagione
+
+In **Model Releases → Aggiornamento completo lega/stagione**, use the single
+workflow after the upstream HoopmetricsEngine/ETL has committed its canonical
+source data.
+
+1. Enter every season that needs refreshing, comma-separated. For a season-only
+   update, leave **Nuova lega o sorgenti/schema cambiati** unchecked.
+2. For a genuinely new league or changed source schema, an administrator can
+   enable that option. The workflow applies `ai_source_full.sql` and then
+   `ai_scenario_serving.sql` using the selected PostgreSQL profile. This rebuilds
+   canonical source tables and requires that profile to have schema-owner DDL
+   privileges; it is not a data-ingestion step.
+3. The workflow calls `RefreshContextSeasonal(season)` once per selected season,
+   reads canonical statistics back into the admin state, refreshes the
+   team-switch and teammate-exposure observational causal panels, then trains
+   candidates in this order: BB-Rating calibration, BB Prediction Model (1–100),
+   Future Performance and Causal Attribution Model.
+4. Follow the progress log. A failed independent model training is recorded and
+   later independent candidates are still attempted. Causal candidate training
+   is skipped if the causal-panel refreshes report errors. Partial or unavailable
+   Simulation feeds must be reviewed in `SimulationSourceRefreshState`.
+5. The workflow **does not promote candidates**, restart the inference API, or
+   train the retired/native Prediction Model. Review each candidate's own gate
+   and promote approved releases explicitly. Cancellation is cooperative: SQL
+   calls already in flight finish first, and committed earlier steps are not
+   rolled back.
+
+If the selected database has `AI.MetricDistribution`, the workflow records
+Metric Rating distributions as **skipped** and returns a partial overall status.
+The current repository backfill still relies on the CSV/POC path and the canonical
+contract has a documented NULL-to-zero issue for some metrics; do not refresh
+those distributions from the lossy canonical frame or treat this workflow as
+updating them. A production-safe DB backfill must be implemented/validated
+separately before new Metric Rating league-season contexts can be considered fresh.
+
+The ordinary recurring scheduler should continue using a single
+`refresh_context_seasonal` task for routine daily season updates. Do not run
+this onboarding workflow nightly.
+
 ### Pianificazioni ricorrenti
 
 The **Pianificazioni** panel persists jobs in `"AI_Source"."AIModelScheduledJob"`
