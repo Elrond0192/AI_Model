@@ -64,6 +64,19 @@ DEFAULT_SPEC: dict[str, Any] = {
         "maximum_propensity_specification_effect_spread_bb_rating_points": 3.0,
         "propensity_sensitivity_c_values": [0.25, 0.5, 1.0],
     },
+    "teammate_exposure": {
+        "estimand": "average_treatment_effect_on_treated_new_teammate_exposures",
+        "treatment": "newly_observed_shared_team_relationship_between_completed_seasons",
+        "feature_version": FEATURE_VERSION,
+        "estimator": "doubly_robust_AIPW_ATT",
+        "target": "change_in_next_observed_season_canonical_bb_rating_points",
+        "target_scale": [1, 100],
+        "features": [
+            "baseline_bb_rating", "pretrend_delta_bb_rating", "minutes_pre",
+            "usage_pre", "age_pre", "team_strength_pre",
+            "team_strength_pre_missing", "role_pre", "transition_season",
+        ],
+    },
 }
 
 
@@ -138,6 +151,12 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         return {"valid": False, "reason": "Causal outcome definition is incompatible"}
     if spec.get("features") != DEFAULT_SPEC["features"]:
         return {"valid": False, "reason": "Causal pre-treatment feature contract is incompatible"}
+    teammate_spec = spec.get("teammate_exposure")
+    if not isinstance(teammate_spec, dict):
+        return {"valid": False, "reason": "Versioned teammate-exposure estimand is missing"}
+    for key, expected in DEFAULT_SPEC["teammate_exposure"].items():
+        if key not in teammate_spec or teammate_spec[key] != expected:
+            return {"valid": False, "reason": f"Invalid teammate-exposure protocol field: {key}"}
     gates = spec.get("gates")
     hyper = spec.get("hyperparameters")
     policy = spec.get("validation_policy")
@@ -172,7 +191,20 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
     if int(validation.get("passed_folds") or 0) < required["minimum_passed_folds"]:
         return {"valid": False, "reason": "Insufficient passing temporal folds"}
     if validation.get("propensity_specification_sensitivity_passed") is not True:
-        return {"valid": False, "reason": "Propensity specification sensitivity gate failed"}
+        return {"valid": False, "reason": "Team-switch propensity specification sensitivity gate failed"}
+    teammate_validation = validation.get("teammate_exposure")
+    if not isinstance(teammate_validation, dict):
+        return {"valid": False, "reason": "Teammate-exposure temporal validation report is missing"}
+    if int(teammate_validation.get("temporal_folds") or 0) < required["minimum_temporal_folds"]:
+        return {"valid": False, "reason": "Insufficient teammate-exposure temporal folds"}
+    if int(teammate_validation.get("distinct_transition_seasons") or 0) < required["minimum_distinct_transition_seasons"]:
+        return {"valid": False, "reason": "Insufficient teammate-exposure transition seasons"}
+    if int(teammate_validation.get("validated_context_season_cohorts") or 0) < required["minimum_distinct_context_season_cohorts"]:
+        return {"valid": False, "reason": "Insufficient validated teammate context-season cohorts"}
+    if int(teammate_validation.get("passed_folds") or 0) < required["minimum_passed_folds"]:
+        return {"valid": False, "reason": "Insufficient teammate-exposure passing transition seasons"}
+    if teammate_validation.get("propensity_specification_sensitivity_passed") is not True:
+        return {"valid": False, "reason": "Teammate-exposure propensity specification sensitivity gate failed"}
     return {
         "valid": True,
         "model": MODEL_SLUG,
