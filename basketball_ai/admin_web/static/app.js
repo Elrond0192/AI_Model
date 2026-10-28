@@ -100,6 +100,7 @@ async function navigate(page){
   clearTimeout(App.bbRatingTimer);
   clearTimeout(App.futurePerformanceTimer);
   clearTimeout(App.bbRatingPredictionTimer);
+  clearTimeout(App.causalModelTimer);
   App.page=page;
   activateNav(page);
   mountTemplate(page);
@@ -404,6 +405,7 @@ async function renderModelReleases(){
   let health={};
   try{health=await api('/admin-api/api-health');}catch(_){health={};}
   const models=data.models||{};
+  const causalModelJob=data.causal_model_job||{};
   const job=prediction.job||{};
   const release=prediction.release||{};
   const fmtRelease=(m)=>{
@@ -433,6 +435,7 @@ async function renderModelReleases(){
   $('#release-bb-rating').innerHTML=fmtRelease(models['bb-rating']||{});
   $('#release-future-performance').innerHTML=fmtRelease(models['future-performance']||{});
   $('#bb-rating-prediction-release').innerHTML=fmtRelease(release);
+  $('#release-causal-attribution').innerHTML=fmtRelease(models['causal-attribution']||{});
   const support=job.output?.oof_support||{};
   const outputRows=job.output?[
     ['Righe OOF valutate',job.output.oof_samples??'—'],
@@ -472,6 +475,58 @@ async function renderModelReleases(){
     catch(e){toast(e.message,'error');start.disabled=false;}
   };
   $('#model-releases-refresh').onclick=()=>renderModelReleases().catch(e=>toast(e.message,'error'));
+
+  const causalModelJobNode=$('#causal-model-job');
+  const causalModelTrainButton=$('#causal-model-train');
+  const causalModelCancelButton=$('#causal-model-cancel');
+  const renderCausalModelJob=jobValue=>{
+    const current=jobValue||{};
+    const active=['running','queued'].includes(current.status);
+    const output=current.output||{};
+    const validation=output.validation||{};
+    const rows=[
+      ['Stato training',current.status||'idle'],
+      ['Versione candidate',output.model_version||'—'],
+      ['Stagioni temporali valutate',validation.temporal_folds??'—'],
+      ['Coorti lega/competizione-stagione validate',validation.validated_context_season_cohorts??'—'],
+      ['Stagioni con gate superati',validation.passed_folds??'—'],
+      ['Sensibilità specifica propensione',validation.propensity_specification_sensitivity_passed===true?'SUPERATA':validation.propensity_specification_sensitivity_passed===false?'NON SUPERATA':'—'],
+      ['Promozione consentita',output.promotion_gate_passed===true?'SÌ':output.promotion_gate_passed===false?'NO':'—']
+    ];
+    if(causalModelJobNode){
+      causalModelJobNode.innerHTML='<div class="job-head"><div><div class="job-status">'+esc(current.stage||'Nessun training eseguito')+'</div><div class="job-message">'+esc(current.error||current.message||'Avvia la validazione temporale per generare un candidate.')+'</div></div><span class="registry-badge '+(active?'candidate':'')+'">'+esc(current.status||'idle')+'</span></div>'+
+        (current.progress!==undefined?progressMarkup(current):'')+
+        (current.output?'<div class="summary-list">'+rows.map(([label,value])=>'<div class="summary-row"><span>'+esc(label)+'</span><strong>'+esc(value??'—')+'</strong></div>').join('')+'</div>':'')+
+        ((validation.gate_failures||[]).length?'<div class="job-message"><strong>Gate bloccanti:</strong> '+esc(validation.gate_failures.join(' · '))+'</div>':'');
+    }
+    if(causalModelTrainButton){
+      causalModelTrainButton.disabled=active;
+      causalModelTrainButton.textContent=active?'Validazione in corso…':'Valida / crea candidate';
+    }
+    if(causalModelCancelButton){
+      causalModelCancelButton.classList.toggle('hidden',!active);
+      causalModelCancelButton.disabled=!active||!!current.cancel_requested;
+      causalModelCancelButton.textContent=current.cancel_requested?'Interruzione richiesta…':'Interrompi training';
+    }
+  };
+  renderCausalModelJob(causalModelJob);
+  causalModelTrainButton?.addEventListener('click',async()=>{
+    causalModelTrainButton.disabled=true;
+    try{
+      const started=await api('/admin-api/causal-model/train',{method:'POST',body:{}});
+      renderCausalModelJob(started.job||{});
+      toast('Validazione del Causal Attribution Model avviata');
+      await renderModelReleases();
+    }catch(e){toast(e.message,'error');causalModelTrainButton.disabled=false;}
+  });
+  if(causalModelCancelButton)causalModelCancelButton.onclick=async()=>{
+    causalModelCancelButton.disabled=true;
+    try{
+      const result=await api('/admin-api/causal-model/cancel',{method:'POST',body:{}});
+      renderCausalModelJob(result.job||{});
+      toast('Interruzione del training causale richiesta');
+    }catch(e){toast(e.message,'error');causalModelCancelButton.disabled=false;}
+  };
 
   const causalButtons=[$('#causal-refresh-team-switch'),$('#causal-refresh-teammate'),$('#causal-teammate-diagnose')].filter(Boolean);
   const causalResult=$('#causal-refresh-result');
@@ -731,6 +786,7 @@ async function renderModelReleases(){
     };
   });
   if(['running','queued'].includes(job.status)&&App.page==='model-releases')App.bbRatingPredictionTimer=setTimeout(()=>renderModelReleases().catch(e=>toast(e.message,'error')),2500);
+  if(['running','queued'].includes(causalModelJob.status)&&App.page==='model-releases')App.causalModelTimer=setTimeout(()=>renderModelReleases().catch(e=>toast(e.message,'error')),2500);
 }
 
 function chartSvg(points){if(!points||points.length<1)return empty('⌁','Dati non disponibili','I fold walk-forward appariranno dopo il training.');const vals=points.map(p=>Number(p.rmse)).filter(Number.isFinite);if(!vals.length)return '';const min=Math.min(...vals),max=Math.max(...vals),range=Math.max(max-min,.001),w=640,h=210,pad=34;const coords=points.map((p,i)=>{const x=pad+(i*(w-pad*2)/Math.max(1,points.length-1));const y=h-pad-((Number(p.rmse)-min)/range)*(h-pad*2);return{x,y,p};});return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><line class="chart-grid-line" x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}"/><line class="chart-grid-line" x1="${pad}" y1="${pad}" x2="${w-pad}" y2="${pad}"/><polyline class="chart-line" points="${coords.map(c=>`${c.x},${c.y}`).join(' ')}"/>${coords.map(c=>`<circle class="chart-dot" cx="${c.x}" cy="${c.y}" r="5"/><text class="chart-label" x="${c.x}" y="${h-9}" text-anchor="middle">${esc(c.p.target_season??'')}</text>`).join('')}</svg>`;}
