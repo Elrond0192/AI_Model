@@ -40,6 +40,7 @@ from basketball_ai.models.strict_production import (
 )
 from basketball_ai.scenarios.advanced_simulation_engine import AdvancedSimulationEngine
 from basketball_ai.scenarios.provenance import build_scenario_provenance
+from basketball_ai.causal_model.complementarity import estimate_lineup_complementarity
 from basketball_ai.scenarios.causal_attribution import (
     discover_focal_new_teammates,
     estimate_team_switch_att,
@@ -994,6 +995,7 @@ class ChatScenarioEngine:
             "difference": None,
             "by_season": [],
             "teammate_associations": [],
+            "pair_complementarity_model": [],
         }
         if not isinstance(stints, pd.DataFrame) or stints.empty:
             return {**empty_result, "reason": "Lineup stint data is unavailable for this context."}
@@ -1185,6 +1187,33 @@ class ChatScenarioEngine:
             reverse=True,
         )[:12]
 
+        # Estimate pair interactions after accounting for additive player
+        # indicators and team-season context. The source is season-aggregated,
+        # so these results are explicitly observational and never promoted as
+        # causal BB-Rating effects.
+        candidate_teammate_ids: set[int] = set()
+        for lineup in frame.loc[frame["_has_player"], "_lineup_player_ids"]:
+            candidate_teammate_ids.update(
+                int(value) for value in lineup if int(value) != int(player_id)
+            )
+        pair_complementarity_model = [
+            estimate_lineup_complementarity(
+                frame,
+                focal_player_id=int(player_id),
+                teammate_player_id=int(teammate_id),
+            )
+            for teammate_id in sorted(candidate_teammate_ids)
+        ]
+        pair_complementarity_model = sorted(
+            pair_complementarity_model,
+            key=lambda row: (
+                row.get("status") == "exploratory_adjusted_interaction",
+                row.get("diagnostics", {}).get("teammate_cell_possessions", 0.0),
+                row.get("teammate_player_id", 0),
+            ),
+            reverse=True,
+        )[:12]
+
         adequately_supported = (
             len(by_season) >= 2
             and with_possessions >= 100
@@ -1205,6 +1234,11 @@ class ChatScenarioEngine:
             "difference": round(with_net - without_net, 3) if adequately_supported and with_net is not None and without_net is not None else None,
             "by_season": sorted(by_season, key=lambda row: row["season"]),
             "teammate_associations": teammate_associations,
+            "pair_complementarity_model": pair_complementarity_model,
+            "complementarity_interpretation": (
+                "Interaction additive-aggiustata sul Net Rating dei quintetti; evidenza osservazionale, "
+                "non effetto causale sul BB-Rating individuale e non sommabile agli ATT."
+            ),
         }
 
     def _build_team_switch_causal_panel(
