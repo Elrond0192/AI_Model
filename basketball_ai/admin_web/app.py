@@ -145,6 +145,25 @@ class AdminState:
             thread_name_prefix="ai-admin-future-performance",
         )
     )
+    causal_model_job: dict[str, Any] = field(
+        default_factory=lambda: {
+            "status": "idle",
+            "stage": "Ready",
+            "progress": 0,
+            "message": "Nessun training del Causal Attribution Model eseguito.",
+            "error": None,
+            "started_at": None,
+            "finished_at": None,
+            "cancel_requested": False,
+            "output": None,
+        }
+    )
+    causal_model_executor: ThreadPoolExecutor = field(
+        default_factory=lambda: ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="ai-admin-causal-model",
+        )
+    )
 
 
 STATE = AdminState()
@@ -482,6 +501,11 @@ def _set_future_performance(**updates: Any) -> None:
         STATE.future_performance.update(updates)
 
 
+def _set_causal_model_job(**updates: Any) -> None:
+    with STATE.lock:
+        STATE.causal_model_job.update(updates)
+
+
 class TrainingCancelled(RuntimeError):
     """Raised when an operator requests cancellation at a safe checkpoint."""
 
@@ -491,6 +515,7 @@ _JOB_STATE_ATTRIBUTES = {
     "bb-rating": "bb_rating",
     "future-performance": "future_performance",
     "bb-rating-prediction": "bb_rating_prediction_job",
+    "causal-attribution": "causal_model_job",
 }
 
 
@@ -2260,6 +2285,7 @@ def _cleanup_idle_incomplete_model_candidates() -> dict[str, list[str]]:
             "bb-rating-prediction": STATE.bb_rating_prediction_job.get("status"),
             "bb-rating": STATE.bb_rating.get("status"),
             "future-performance": STATE.future_performance.get("status"),
+            "causal-attribution": STATE.causal_model_job.get("status"),
         }
     removed: dict[str, list[str]] = {}
     for model, status in jobs.items():
@@ -3274,11 +3300,202 @@ def cancel_causal_panel_refresh_all(user: dict[str, str] = Depends(_csrf)) -> di
     }
 
 
+def _causal_model_training_worker(
+    active_profile: str | None,
+    actor: str,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    candidate_dir: Path | None = None
+    try:
+        _check_cancelled(cancel_event)
+        if not active_profile:
+            raise RuntimeError("Seleziona prima un profilo PostgreSQL")
+        profile = load_profiles().get(active_profile)
+        if not profile:
+            raise RuntimeError(f"Profilo PostgreSQL '{active_profile}' non disponibile")
+
+        _set_causal_model_job(
+            status="running",
+            stage="Caricamento dati canonici",
+            progress=5,
+            message=f"Caricamento dati per Causal Attribution Model dal profilo {active_profile}…",
+            error=None,
+            started_at=_utcnow(),
+            finished_at=None,
+            cancel_requested=False,
+        )
+        _audit("causal_model_training_started", actor, active_profile)
+        data = load_all_data(
+            profile_url(active_profile),
+            str(profile.get("source_schema", "AI_Source")),
+            purpose="training",
+        )
+        _check_cancelled(cancel_event)
+        observed_seasons = _seasons(data)
+        _, excluded_latest, blocking_seasons = _future_performance_training_seasons(observed_seasons)
+        if blocking_seasons:
+            raise RuntimeError(
+                "Il ciclo di vita stagionale contiene stagioni bloccate o non valide: "
+                + ", ".join(map(str, blocking_seasons))
+                + ". Correggi il registro prima della validazione causale."
+            )
+        if excluded_latest:
+            data = dict(data)
+            data["causal_excluded_seasons"] = list(excluded_latest)
+            excluded = set(excluded_latest)
+            for key in ("player_stats", "team_season_stats"):
+                frame = data.get(key)
+                if isinstance(frame, pd.DataFrame) and "season" in frame.columns:
+                    frame = frame.copy()
+
+                    def _causal_season_year(value: Any) -> int | None:
+                        try:
+                            if value is None or pd.isna(value):
+                                return None
+                            return int(str(value).split("-")[0])
+                        except (TypeError, ValueError, OverflowError):
+                            return None
+
+                    frame["_causal_season_year"] = frame["season"].map(_causal_season_year)
+                    data[key] = frame[
+                        ~frame["_causal_season_year"].isin(excluded)
+                    ].drop(columns=["_causal_season_year"]).reset_index(drop=True)
+        if not isinstance(data.get("player_stats"), pd.DataFrame) or data["player_stats"].empty:
+            raise RuntimeError("Nessuna stagione storica idonea dopo i controlli sul ciclo di vita")
+
+        def report_progress(value: int, message: str) -> None:
+            _set_causal_model_job(
+                stage="Validazione temporale",
+                progress=int(max(5, min(95, value))),
+                message=message,
+            )
+
+        from basketball_ai.causal_model.training import train_causal_attribution_candidate
+
+        result = train_causal_attribution_candidate(
+            data,
+            MODEL_ROOT,
+            progress=report_progress,
+            cancel_check=lambda: _check_cancelled(cancel_event),
+        )
+        candidate_dir = Path(result["candidate_dir"])
+        artifact = result["artifact"]
+        summary = {
+            "candidate_id": result["candidate_id"],
+            "promotion_gate_passed": artifact.get("promotion_gate_passed"),
+            "model_version": artifact.get("model_version"),
+            "validation": result.get("validation", {}),
+            "gate_failures": (result.get("validation") or {}).get("gate_failures", []),
+        }
+        _audit(
+            "causal_model_training_completed",
+            actor,
+            active_profile,
+            json.dumps(summary, ensure_ascii=False, default=str),
+        )
+        _set_causal_model_job(
+            status="complete",
+            stage="Candidate pronto per validazione/promozione",
+            progress=100,
+            message=(
+                "Candidate creato. Promozione consentita solo se i gate temporali, "
+                "di supporto e di sensibilità risultano superati."
+            ),
+            error=None,
+            finished_at=_utcnow(),
+            cancel_requested=False,
+            output=summary,
+        )
+    except TrainingCancelled:
+        if candidate_dir is not None:
+            shutil.rmtree(candidate_dir, ignore_errors=True)
+        _audit("causal_model_training_cancelled", actor, active_profile or "", "Cancelled by operator")
+        if cancel_event is not None:
+            _mark_job_cancelled("causal-attribution", cancel_event)
+    except Exception as exc:
+        _audit(
+            "causal_model_training_failed",
+            actor,
+            active_profile or "",
+            str(exc)[:1000],
+        )
+        _set_causal_model_job(
+            status="failed",
+            stage="Errore training",
+            progress=100,
+            message="Il training/validazione del Causal Attribution Model non è riuscito.",
+            error=str(exc)[:1000],
+            finished_at=_utcnow(),
+            cancel_requested=False,
+        )
+
+
 @app.get("/admin-api/model-releases")
 def model_releases(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
     del user
     _cleanup_idle_incomplete_model_candidates()
-    return {"models": {model: inspect_model(MODEL_ROOT, model) for model in ("bb-rating", "future-performance", "bb-rating-prediction")}, "automatic_api_restart_configured": bool(os.environ.get("API_KEY", "").strip()), "note": "Promotions and rollbacks request an API restart automatically and wait for readiness; candidate training does not restart production."}
+    with STATE.lock:
+        causal_job = dict(STATE.causal_model_job)
+    return {
+        "models": {
+            model: inspect_model(MODEL_ROOT, model)
+            for model in ("bb-rating", "future-performance", "bb-rating-prediction", "causal-attribution")
+        },
+        "causal_model_job": causal_job,
+        "automatic_api_restart_configured": bool(os.environ.get("API_KEY", "").strip()),
+        "note": "Promotions and rollbacks request an API restart automatically and wait for readiness; training only creates a candidate.",
+    }
+
+
+@app.post("/admin-api/causal-model/train")
+def start_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    actor = user["username"]
+    with STATE.lock:
+        job = dict(STATE.causal_model_job)
+        active_profile = STATE.active_profile
+    if job.get("status") in {"running", "queued"}:
+        raise HTTPException(status_code=409, detail="Causal Attribution Model training is already running")
+    if not active_profile:
+        raise HTTPException(status_code=400, detail="Seleziona prima un profilo PostgreSQL")
+    _set_causal_model_job(
+        status="queued",
+        stage="In coda",
+        progress=0,
+        message="Training/validazione temporale del Causal Attribution Model accodati.",
+        error=None,
+        started_at=_utcnow(),
+        finished_at=None,
+        cancel_requested=False,
+        output=None,
+    )
+    cancel_event = _new_cancel_event("causal-attribution")
+    STATE.causal_model_executor.submit(
+        _causal_model_training_worker,
+        active_profile,
+        actor,
+        cancel_event,
+    )
+    with STATE.lock:
+        current = dict(STATE.causal_model_job)
+    return {"ok": True, "profile": active_profile, "job": current}
+
+
+@app.post("/admin-api/causal-model/cancel")
+def cancel_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
+    with STATE.lock:
+        job = dict(STATE.causal_model_job)
+        event = STATE.cancel_events.get("causal-attribution")
+    if job.get("status") not in {"queued", "running"} or event is None:
+        raise HTTPException(status_code=409, detail="Nessun training causale attivo")
+    event.set()
+    _set_causal_model_job(
+        cancel_requested=True,
+        message="Interruzione richiesta: il training si fermerà al prossimo checkpoint sicuro.",
+    )
+    _audit("causal_model_training_cancel_requested", user["username"], "causal-attribution")
+    with STATE.lock:
+        current = dict(STATE.causal_model_job)
+    return {"ok": True, "job": current}
 
 
 @app.post("/admin-api/model-releases/{model}/promote")

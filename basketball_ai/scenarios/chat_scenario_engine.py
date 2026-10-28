@@ -6,6 +6,7 @@ Chat V3 can explain uncertainty instead of presenting heuristics as trained ML.
 """
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import asdict
 from typing import Any, Iterable
@@ -39,7 +40,9 @@ from basketball_ai.models.strict_production import (
 )
 from basketball_ai.scenarios.advanced_simulation_engine import AdvancedSimulationEngine
 from basketball_ai.scenarios.provenance import build_scenario_provenance
+from basketball_ai.causal_model.complementarity import estimate_lineup_complementarity
 from basketball_ai.scenarios.causal_attribution import (
+    discover_focal_new_teammates,
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
     persist_causal_panel,
@@ -979,6 +982,13 @@ class ChatScenarioEngine:
         league context, season and competition to reduce obvious context mixing.
         """
         stints = self.data.get("lineup_stints")
+        game_stints_source = self.data.get("lineup_game_stints")
+        has_game_stints_source = (
+            isinstance(game_stints_source, pd.DataFrame) and not game_stints_source.empty
+        )
+        if not isinstance(stints, pd.DataFrame) or stints.empty:
+            if has_game_stints_source:
+                stints = game_stints_source
         empty_result = {
             "status": "unavailable",
             "method": "within_team_season_lineup_presence_association",
@@ -992,6 +1002,7 @@ class ChatScenarioEngine:
             "difference": None,
             "by_season": [],
             "teammate_associations": [],
+            "pair_complementarity_model": [],
         }
         if not isinstance(stints, pd.DataFrame) or stints.empty:
             return {**empty_result, "reason": "Lineup stint data is unavailable for this context."}
@@ -1183,6 +1194,95 @@ class ChatScenarioEngine:
             reverse=True,
         )[:12]
 
+        # Prefer game-level PBP-derived lineups for pair interaction analysis;
+        # keep the season-aggregated feed for legacy descriptive summaries.
+        complementarity_frame = frame
+        if has_game_stints_source:
+            game_frame = game_stints_source.copy()
+            if {"player_ids", "team_id", "season", "competition", "possessions", "net_rtg"}.issubset(game_frame.columns):
+                game_frame["_year"] = game_frame["season"].map(_year)
+                game_frame["_team_id"] = game_frame["team_id"].map(_to_int)
+                game_frame["_competition"] = game_frame["competition"].map(normalize_competition)
+                game_frame = game_frame[
+                    (game_frame["_year"] >= max(2000, int(season) - 3))
+                    & (game_frame["_year"] <= int(season))
+                    & (game_frame["_competition"] == competition)
+                    & game_frame["_team_id"].notna()
+                ].copy()
+                game_frame = game_frame[
+                    [
+                        (int(year), int(team_id)) in contexts
+                        if year is not None and team_id is not None else False
+                        for year, team_id in zip(game_frame["_year"], game_frame["_team_id"])
+                    ]
+                ].copy()
+                if (
+                    "league_key" in game_frame.columns
+                    and "league_key" in scoped_player_rows.columns
+                ):
+                    keys = {
+                        str(value).strip()
+                        for value in scoped_player_rows["league_key"].dropna().tolist()
+                        if str(value).strip()
+                    }
+                    if keys:
+                        game_frame = game_frame[
+                            game_frame["league_key"].astype(str).str.strip().isin(keys)
+                        ].copy()
+                if not game_frame.empty:
+                    game_frame["_lineup_player_ids"] = game_frame["player_ids"].map(lineup_ids)
+                    complementarity_frame = game_frame
+
+        # Estimate the pair interaction beyond additive player and team/game
+        # context. Rank candidates by observed shared possessions before fitting:
+        # the game-cluster bootstrap is expensive, so avoid fitting every short
+        # exposure found across several seasons.
+        candidate_shared_possessions: dict[int, float] = {}
+        for _, lineup_row in complementarity_frame.iterrows():
+            lineup = lineup_row.get("_lineup_player_ids", frozenset())
+            if int(player_id) not in lineup:
+                continue
+            possessions = _finite(
+                lineup_row.get("possessions", lineup_row.get("_possessions", 0.0)), 0.0
+            )
+            for value in lineup:
+                teammate_id = int(value)
+                if teammate_id == int(player_id):
+                    continue
+                candidate_shared_possessions[teammate_id] = (
+                    candidate_shared_possessions.get(teammate_id, 0.0)
+                    + max(0.0, possessions)
+                )
+        # Keep a deterministic, evidence-ranked shortlist for interactive latency.
+        candidate_teammate_ids = [
+            teammate_id for teammate_id, _ in sorted(
+                candidate_shared_possessions.items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:12]
+        ]
+        pair_support = []
+        for teammate_id in candidate_teammate_ids:
+            estimate = estimate_lineup_complementarity(
+                complementarity_frame,
+                focal_player_id=int(player_id),
+                teammate_player_id=int(teammate_id),
+            )
+            estimate["teammate"] = self._player_name(int(teammate_id))
+            estimate["focal_player"] = self._player_name(int(player_id))
+            estimate["data_cutoff_season"] = int(season)
+            estimate["is_provisional"] = int(season) == int(pd.Timestamp.utcnow().year)
+            pair_support.append(estimate)
+        pair_complementarity_model = pair_support
+        pair_complementarity_model = sorted(
+            pair_complementarity_model,
+            key=lambda row: (
+                row.get("status") == "exploratory_adjusted_interaction",
+                row.get("diagnostics", {}).get("teammate_cell_possessions", 0.0),
+                row.get("teammate_player_id", 0),
+            ),
+            reverse=True,
+        )[:12]
+
         adequately_supported = (
             len(by_season) >= 2
             and with_possessions >= 100
@@ -1203,6 +1303,11 @@ class ChatScenarioEngine:
             "difference": round(with_net - without_net, 3) if adequately_supported and with_net is not None and without_net is not None else None,
             "by_season": sorted(by_season, key=lambda row: row["season"]),
             "teammate_associations": teammate_associations,
+            "pair_complementarity_model": pair_complementarity_model,
+            "complementarity_interpretation": (
+                "Interaction additive-aggiustata sul Net Rating dei quintetti; evidenza osservazionale, "
+                "non effetto causale sul BB-Rating individuale e non sommabile agli ATT."
+            ),
         }
 
     def _build_team_switch_causal_panel(
@@ -1627,7 +1732,8 @@ class ChatScenarioEngine:
         )
 
     def _build_teammate_exposure_causal_panel(
-        self, source_league, competition, through_season, teammate_global_id: str | None
+        self, source_league, competition, through_season, teammate_global_id: str | None,
+        *, include_in_progress_outcome: bool = False,
     ) -> pd.DataFrame:
         """Build named-teammate cohorts, or all teammates for one context.
 
@@ -1658,7 +1764,11 @@ class ChatScenarioEngine:
         frame = frame[frame["_year"].notna() & frame["_league_int"].notna()].copy()
         if frame.empty:
             return pd.DataFrame()
-        cutoff = min(int(through_season), int(pd.Timestamp.utcnow().year) - 1)
+        current_calendar_year = int(pd.Timestamp.utcnow().year)
+        latest_eligible_year = (
+            current_calendar_year if include_in_progress_outcome else current_calendar_year - 1
+        )
+        cutoff = min(int(through_season), latest_eligible_year)
         frame = frame[
             (frame["_league_int"] == _nullable_int(source_league))
             & (frame["_comp"] == normalize_competition(competition))
@@ -1905,7 +2015,16 @@ class ChatScenarioEngine:
             prior_bb_rating = self._bb_rating_for_season(
                 focal_global_id, source_league, before_year - 1, competition
             ) if before_year - 1 >= 1900 else None
+            older_bb_rating = self._bb_rating_for_season(
+                focal_global_id, source_league, before_year - 2, competition
+            ) if before_year - 2 >= 1900 else None
+            # Keep the adjustment trend and placebo falsification window distinct:
+            # earlier t-3->t-2 trend is covariate; t-2->t-1 is placebo.
             pretrend_delta = (
+                float(prior_bb_rating) - float(older_bb_rating)
+                if prior_bb_rating is not None and older_bb_rating is not None else np.nan
+            )
+            pretrend_placebo_delta = (
                 float(baseline) - float(prior_bb_rating)
                 if prior_bb_rating is not None else np.nan
             )
@@ -1915,10 +2034,13 @@ class ChatScenarioEngine:
                 "competition": normalize_competition(competition),
                 "transition_season": after_year,
                 "outcome": float(outcome),
+                "games_played_outcome": _finite(after.get("games_played"), np.nan),
                 "baseline_bb_rating": float(baseline),
                 "pretrend_delta_bb_rating": pretrend_delta,
+                "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
                 "team_pre_id": _nullable_int(before.get("_team_int")),
                 "team_post_id": team_after,
+                "focal_team_changed": bool(str(before.get("_team_key", "")).strip() != team_after_key),
                 "minutes_pre": _finite(before.get("minutes_per_game"), np.nan),
                 "usage_pre": _ratio(before.get("usg_pct"), np.nan),
                 "age_pre": age,
@@ -1961,6 +2083,7 @@ class ChatScenarioEngine:
                 records.append({
                     **common,
                     "teammate_global_id": named_teammate_id,
+                    "teammate_team_changed": bool(teammate_team_before != teammate_team_after),
                     "treatment": int(team_after_key == teammate_team_after),
                 })
         if not records:
@@ -2533,6 +2656,7 @@ class ChatScenarioEngine:
             "identification": "unavailable",
             "reason": "named_teammate_not_requested",
         }
+        teammate_exposure_cohort_ats: list[dict[str, Any]] = []
         team_context_decline_estimate = {
             "available": False,
             "estimand": "average_treatment_effect_on_treated_team_context_decliners",
@@ -2767,34 +2891,207 @@ class ChatScenarioEngine:
                 }
 
             teammate_global_id = str(parameters.get("teammate_global_id", "")).strip()
-            if teammate_global_id:
-                stored_panel = self.data.get("causal_panel", pd.DataFrame())
-                if isinstance(stored_panel, pd.DataFrame) and not stored_panel.empty:
-                    teammate_panel = stored_panel.copy()
-                    if "next_outcome" in teammate_panel.columns and "outcome" not in teammate_panel.columns:
-                        teammate_panel = teammate_panel.rename(columns={"next_outcome": "outcome"})
-                    if "treatment" in teammate_panel.columns:
-                        teammate_panel["treatment"] = pd.to_numeric(teammate_panel["treatment"], errors="coerce")
-                    teammate_panel = teammate_panel[
-                        teammate_panel.get("source_type", pd.Series(index=teammate_panel.index, dtype=object))
-                        .astype(str).eq("teammate_exposure")
-                    ] if "source_type" in teammate_panel.columns else teammate_panel.iloc[0:0]
-                    teammate_panel = teammate_panel[
-                        teammate_panel.get("league_key", pd.Series(index=teammate_panel.index, dtype=object))
-                        .astype(str).str.upper().eq(str(self._league_key(source_league)).upper())
-                    ] if "league_key" in teammate_panel.columns else teammate_panel.iloc[0:0]
-                    teammate_panel = teammate_panel[
-                        teammate_panel.get("competition", pd.Series(index=teammate_panel.index, dtype=object))
-                        .astype(str).str.upper().eq(normalize_competition(competition))
-                    ] if "competition" in teammate_panel.columns else teammate_panel.iloc[0:0]
-                    teammate_exposure_estimate = estimate_teammate_exposure_att(
-                        teammate_panel, teammate_global_id=teammate_global_id
-                    )
-                else:
-                    teammate_exposure_estimate["reason"] = "persisted_teammate_panel_empty_or_unavailable"
-        else:
-            cohort_switch_estimate["reason"] = "cohort_estimate_not_requested_for_descriptive_attribution"
+            stored_panel = self.data.get("causal_panel", pd.DataFrame())
+            discovery = {
+                "available": False,
+                "teammate_global_ids": [],
+                "reason": "persisted_teammate_panel_empty_or_unavailable",
+            }
+            teammate_panel = pd.DataFrame()
+            if isinstance(stored_panel, pd.DataFrame) and not stored_panel.empty:
+                teammate_panel = stored_panel.copy()
+                if "next_outcome" in teammate_panel.columns and "outcome" not in teammate_panel.columns:
+                    teammate_panel = teammate_panel.rename(columns={"next_outcome": "outcome"})
+                if "treatment" in teammate_panel.columns:
+                    teammate_panel["treatment"] = pd.to_numeric(teammate_panel["treatment"], errors="coerce")
+                teammate_panel = teammate_panel[
+                    teammate_panel.get("source_type", pd.Series(index=teammate_panel.index, dtype=object))
+                    .astype(str).eq("teammate_exposure")
+                ] if "source_type" in teammate_panel.columns else teammate_panel.iloc[0:0]
+                teammate_panel = teammate_panel[
+                    teammate_panel.get("league_key", pd.Series(index=teammate_panel.index, dtype=object))
+                    .astype(str).str.upper().eq(str(self._league_key(source_league)).upper())
+                ] if "league_key" in teammate_panel.columns else teammate_panel.iloc[0:0]
+                teammate_panel = teammate_panel[
+                    teammate_panel.get("competition", pd.Series(index=teammate_panel.index, dtype=object))
+                    .astype(str).str.upper().eq(normalize_competition(competition))
+                ] if "competition" in teammate_panel.columns else teammate_panel.iloc[0:0]
+                if (
+                    "focal_team_changed" not in teammate_panel.columns
+                    and "details" in teammate_panel.columns
+                ):
+                    def _read_focal_team_changed(value):
+                        if isinstance(value, dict):
+                            return value.get("focal_team_changed")
+                        if isinstance(value, str):
+                            try:
+                                parsed = json.loads(value)
+                                return parsed.get("focal_team_changed") if isinstance(parsed, dict) else None
+                            except (TypeError, ValueError, json.JSONDecodeError):
+                                return None
+                        return None
+                    flags = teammate_panel["details"].map(_read_focal_team_changed)
+                    if flags.notna().any():
+                        teammate_panel["focal_team_changed"] = flags
 
+            provisional_teammate_rows_before_game_gate = 0
+            provisional_teammate_rows_after_game_gate = 0
+            provisional_teammate_panel_error = None
+            if provisional_current_season_requested:
+                # Build a separate in-memory partial-season panel. Never mix
+                # its incomplete 2026 outcomes with persisted completed seasons.
+                try:
+                    raw_current_teammate_panel = self._build_teammate_exposure_causal_panel(
+                        source_league,
+                        competition,
+                        season,
+                        None,
+                        include_in_progress_outcome=True,
+                    )
+                    if (
+                        isinstance(raw_current_teammate_panel, pd.DataFrame)
+                        and not raw_current_teammate_panel.empty
+                        and "transition_season" in raw_current_teammate_panel.columns
+                    ):
+                        raw_current_teammate_panel = raw_current_teammate_panel[
+                            pd.to_numeric(
+                                raw_current_teammate_panel["transition_season"], errors="coerce"
+                            ).eq(int(season))
+                        ].copy()
+                    else:
+                        raw_current_teammate_panel = pd.DataFrame()
+                    provisional_teammate_rows_before_game_gate = int(
+                        len(raw_current_teammate_panel)
+                    )
+                    if (
+                        not raw_current_teammate_panel.empty
+                        and "games_played_outcome" in raw_current_teammate_panel.columns
+                    ):
+                        current_teammate_games = pd.to_numeric(
+                            raw_current_teammate_panel["games_played_outcome"], errors="coerce"
+                        )
+                        teammate_panel = raw_current_teammate_panel[
+                            current_teammate_games >= 3
+                        ].copy()
+                    else:
+                        teammate_panel = pd.DataFrame()
+                    provisional_teammate_rows_after_game_gate = int(len(teammate_panel))
+                    if provisional_teammate_rows_before_game_gate and teammate_panel.empty:
+                        provisional_teammate_panel_error = (
+                            "current_teammate_panel_failed_minimum_three_games_or_game_count_missing"
+                        )
+                    elif teammate_panel.empty:
+                        provisional_teammate_panel_error = (
+                            "current_teammate_panel_unavailable_for_requested_transition"
+                        )
+                except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                    teammate_panel = pd.DataFrame()
+                    provisional_teammate_panel_error = (
+                        "current_teammate_panel_build_failed:" + str(exc)[:180]
+                    )
+
+            discovery = discover_focal_new_teammates(
+                teammate_panel,
+                focal_global_id=global_id,
+                transition_season=season,
+                league_key=str(self._league_key(source_league)).upper(),
+                competition=normalize_competition(competition),
+            )
+
+            # By default, evaluate every newly exposed canonical teammate for this
+            # exact transition. A supplied ID remains available for focused cohort
+            # analysis, but is not silently substituted for another season.
+            teammate_ids = (
+                [teammate_global_id]
+                if teammate_global_id
+                else list(discovery.get("teammate_global_ids", []))
+            )
+            seen_teammate_ids: set[str] = set()
+            for candidate_teammate_id in teammate_ids:
+                canonical_teammate_id = str(candidate_teammate_id).strip()
+                if (
+                    not canonical_teammate_id
+                    or canonical_teammate_id.casefold() in seen_teammate_ids
+                ):
+                    continue
+                seen_teammate_ids.add(canonical_teammate_id.casefold())
+                estimate = estimate_teammate_exposure_att(
+                    teammate_panel,
+                    teammate_global_id=canonical_teammate_id,
+                    require_pretrend_validation=True,
+                ) if not teammate_panel.empty else {
+                    "available": False,
+                    "estimand": "observational_teammate_exposure_ATT",
+                    "effect_bb_rating_points": None,
+                    "confidence_interval_95": None,
+                    "identification": "unavailable",
+                    "reason": "persisted_teammate_panel_empty_or_unavailable",
+                }
+                estimate["teammate_global_id"] = canonical_teammate_id
+                estimate["focus_player_new_teammate_exposure"] = (
+                    canonical_teammate_id.casefold()
+                    in {
+                        str(value).strip().casefold()
+                        for value in discovery.get("teammate_global_ids", [])
+                    }
+                )
+                estimate["requested_transition_season"] = int(season)
+                teammate_exposure_cohort_ats.append(estimate)
+
+            if teammate_global_id:
+                teammate_exposure_estimate = (
+                    teammate_exposure_cohort_ats[0]
+                    if teammate_exposure_cohort_ats
+                    else {
+                        "available": False,
+                        "estimand": "observational_teammate_exposure_ATT",
+                        "effect_bb_rating_points": None,
+                        "confidence_interval_95": None,
+                        "identification": "unavailable",
+                        "reason": discovery.get("reason", "requested_teammate_not_evaluable"),
+                        "teammate_global_id": teammate_global_id,
+                    }
+                )
+            else:
+                supported_teammate_estimates = [
+                    item for item in teammate_exposure_cohort_ats
+                    if item.get("available") is True
+                ]
+                teammate_exposure_estimate = {
+                    "available": bool(supported_teammate_estimates),
+                    "estimand": "named_teammate_exposure_ATT_list",
+                    "method": "automatic_new_teammate_discovery_for_exact_focal_transition",
+                    "identification": (
+                        "observational_cohort_att" if supported_teammate_estimates else "unavailable"
+                    ),
+                    "requested_transition_season": int(season),
+                    "teammates_detected": list(discovery.get("teammate_global_ids", [])),
+                    "teammates_evaluated": int(len(teammate_exposure_cohort_ats)),
+                    "supported_teammates": int(len(supported_teammate_estimates)),
+                    "effects_are_additive": False,
+                    "reason": (
+                        None if supported_teammate_estimates
+                        else provisional_teammate_panel_error
+                        if provisional_current_season_requested and provisional_teammate_panel_error
+                        else discovery.get("reason")
+                        if not discovery.get("teammate_global_ids")
+                        else "all_named_teammate_cohorts_failed_support_or_identification_gates"
+                    ),
+                }
+                if provisional_current_season_requested:
+                    teammate_exposure_estimate.update({
+                        "is_provisional": True,
+                        "minimum_current_season_games": 3,
+                        "current_season_rows_before_game_gate": provisional_teammate_rows_before_game_gate,
+                        "current_season_rows_after_game_gate": provisional_teammate_rows_after_game_gate,
+                    })
+                    for teammate_estimate in teammate_exposure_cohort_ats:
+                        teammate_estimate.update({
+                            "is_provisional": True,
+                            "minimum_current_season_games": 3,
+                            "current_season_rows_before_game_gate": provisional_teammate_rows_before_game_gate,
+                            "current_season_rows_after_game_gate": provisional_teammate_rows_after_game_gate,
+                        })
         latest = history.iloc[-1]
         previous = history.iloc[-2] if len(history) >= 2 else None
         observed_change_decomposition = {
@@ -2848,6 +3145,36 @@ class ChatScenarioEngine:
             ),
             "reason": player_attribution_estimate.get("reason", "counterfactual_not_available"),
         }
+        if causal_estimate_requested:
+            supported_teammate_estimates = [
+                item for item in teammate_exposure_cohort_ats if item.get("available") is True
+            ]
+            player_specific_team_attribution["teammate_exposure_evidence"] = {
+                "status": (
+                    "cohort_evidence_available" if supported_teammate_estimates
+                    else "insufficient_evidence"
+                ),
+                "teammate_estimates": [
+                    {
+                        "teammate_global_id": item.get("teammate_global_id"),
+                        "available": bool(item.get("available")),
+                        "effect_bb_rating_points": item.get("effect_bb_rating_points"),
+                        "confidence_interval_95": item.get("confidence_interval_95"),
+                        "reason": item.get("reason"),
+                        "is_new_teammate_for_focus_transition": bool(
+                            item.get("focus_player_new_teammate_exposure")
+                        ),
+                    }
+                    for item in teammate_exposure_cohort_ats
+                ],
+                "effects_are_individual_causal_effects": False,
+                "effects_must_not_be_summed": True,
+                "interpretation": (
+                    "Le stime sono ATT osservazionali di coorte per ciascun compagno; non dimostrano "
+                    "l'effetto individuale sul giocatore e non vanno sommate tra compagni o al cambio squadra."
+                ),
+                "reason": teammate_exposure_estimate.get("reason"),
+            }
         if provisional_current_season_requested:
             player_specific_team_attribution["is_provisional"] = True
             player_specific_team_attribution["minimum_current_season_games"] = 3
@@ -3153,6 +3480,7 @@ class ChatScenarioEngine:
                 "team_context_decline_cohort_att": team_context_decline_estimate,
                 "player_specific_team_attribution": player_specific_team_attribution,
                 "teammate_exposure_cohort_att": teammate_exposure_estimate,
+                "teammate_exposure_cohort_ats": teammate_exposure_cohort_ats,
                 "association": {
                     "label": association_label,
                     "bb_rating_vs_team_context_correlation": round(correlation, 3) if correlation is not None else None,

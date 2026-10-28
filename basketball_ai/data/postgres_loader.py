@@ -77,6 +77,7 @@ def _core_source_views(
 _OPTIONAL_SOURCE_VIEWS = {
     "pbp_events": "ScenarioDefenderMatchups",
     "lineup_stints": "ScenarioLineupStats",
+    "lineup_game_stints": "SimulationLineupGameStints",
     "play_type_stats": "ScenarioPlayTypeStats",
     "shot_profiles": "ScenarioShotProfiles",
     "causal_panel": "SimulationCausalPanel",
@@ -85,6 +86,7 @@ _OPTIONAL_SOURCE_VIEWS = {
 _OPTIONAL_COLUMNS = {
     "pbp_events": ("league_key", "season", "competition", "offensive_player_id", "team_id", "opponent_team_id", "defender_id", "assignment_probability", "possessions", "points", "turnovers_forced"),
     "lineup_stints": ("league_key", "season", "competition", "player_ids", "team_id", "opponent_team_id", "offense_player_id", "defense_player_id", "assignment_probability", "possessions", "points", "points_allowed", "turnovers_forced", "ortg", "drtg", "net_rtg"),
+    "lineup_game_stints": ("game_id", "player_ids", "team_id", "opponent_team_id", "league_key", "season", "competition", "possessions", "points", "points_allowed", "ortg", "drtg", "net_rtg"),
     "play_type_stats": ("player_id", "team_id", "opponent_team_id", "league_key", "season", "competition", "play_type", "possessions", "ppp", "ppp_allowed"),
     "shot_profiles": ("player_id", "team_id", "league_key", "season", "competition", "zone", "attempts", "fg_pct"),
     "causal_panel": (
@@ -107,8 +109,8 @@ _SCENARIO_FEEDS = {
     "roster_optimizer": ("lineup_stints",),
     "composite_scenario": ("pbp_events", "lineup_stints", "play_type_stats", "shot_profiles"),
     "causal_effect": ("causal_panel",),
-    "causal_team_effect": ("lineup_stints",),
-    "player_intelligence_team_attribution": ("lineup_stints",),
+    "causal_team_effect": ("causal_panel", "lineup_stints", "lineup_game_stints"),
+    "player_intelligence_team_attribution": ("causal_panel", "lineup_stints", "lineup_game_stints"),
 }
 
 _scenario_cache: dict[tuple[Any, ...], tuple[float, dict[str, pd.DataFrame]]] = {}
@@ -390,6 +392,7 @@ def _normalise_ids(data: dict[str, pd.DataFrame]) -> None:
     optional_id_columns = {
         "pbp_events": ("player_id", "offensive_player_id", "defender_id", "team_id", "opponent_team_id"),
         "lineup_stints": ("team_id", "opponent_team_id", "offense_player_id", "defense_player_id"),
+        "lineup_game_stints": ("team_id", "opponent_team_id"),
         "play_type_stats": ("player_id", "team_id", "opponent_team_id"),
         "shot_profiles": ("player_id", "team_id"),
     }
@@ -524,19 +527,33 @@ def load_scenario_feeds(
             return {**empty, **{key: frame.copy() for key, frame in cached[1].items()}}
 
     def read(feed: str) -> pd.DataFrame:
-        # The governed causal panel currently has no context keys. Do not ever
-        # issue an unbounded read; the engine safely falls back to core history.
+        # The causal panel is bounded on persisted context columns, rather than
+        # loading the table unfiltered. Completed-season estimators must not
+        # consume the in-progress season even when chat asks about the current year.
         if feed == "causal_panel":
-            return pd.DataFrame(columns=_OPTIONAL_COLUMNS[feed])
-        params: dict[str, Any] = {
-            "season_min": int(season) - 3,
-            "season_max": int(season),
-            "competition": str(competition).upper(),
-        }
-        predicates = [
-            "season BETWEEN :season_min AND :season_max",
-            "upper(competition) = :competition",
-        ]
+            season_max = min(int(season), int(pd.Timestamp.utcnow().year) - 1)
+            params: dict[str, Any] = {
+                "season_min": season_max - 3,
+                "season_max": season_max,
+                "competition": str(competition).upper(),
+                "team_switch_source": "team_switch",
+                "teammate_exposure_source": "teammate_exposure",
+            }
+            predicates = [
+                "transition_season BETWEEN :season_min AND :season_max",
+                "upper(competition) = :competition",
+                "source_type IN (:team_switch_source, :teammate_exposure_source)",
+            ]
+        else:
+            params = {
+                "season_min": int(season) - 3,
+                "season_max": int(season),
+                "competition": str(competition).upper(),
+            }
+            predicates = [
+                "season BETWEEN :season_min AND :season_max",
+                "upper(competition) = :competition",
+            ]
         if leagues:
             names = []
             for index, value in enumerate(leagues):
@@ -555,6 +572,7 @@ def load_scenario_feeds(
         team_columns = {
             "pbp_events": ("team_id", "opponent_team_id"),
             "lineup_stints": ("team_id", "opponent_team_id"),
+            "lineup_game_stints": ("team_id", "opponent_team_id"),
             "play_type_stats": ("team_id", "opponent_team_id"),
             "shot_profiles": ("team_id",),
         }.get(feed, ())
@@ -562,10 +580,23 @@ def load_scenario_feeds(
             name = f"player_{index}"
             params[name] = value
             entity_terms.extend(f"{column} = :{name}" for column in player_columns)
-            if feed == "lineup_stints":
-                params[f"player_token_{index}"] = f"%,{value},%"
+            if feed in {"lineup_stints", "lineup_game_stints"}:
+                token_name = f"player_token_{index}"
+                params[token_name] = f"%,{value},%"
                 entity_terms.append(
-                    f"(',' || player_ids || ',') LIKE :player_token_{index}"
+                    f"(',' || player_ids || ',') LIKE :{token_name}"
+                )
+                # Complementarity needs the counterfactual lineups where the
+                # focal player is absent. Load only lineups from team/season/
+                # competition contexts where that player actually appeared.
+                entity_terms.append(
+                    "EXISTS (SELECT 1 "
+                    f'FROM "{schema}"."{_OPTIONAL_SOURCE_VIEWS[feed]}" AS focus_lineup '
+                    'WHERE focus_lineup."season" = source_rows."season" '
+                    'AND upper(focus_lineup."competition") = upper(source_rows."competition") '
+                    'AND focus_lineup."league_key" = source_rows."league_key" '
+                    'AND focus_lineup."team_id" = source_rows."team_id" '
+                    f"AND (',' || focus_lineup.\"player_ids\" || ',') LIKE :{token_name})"
                 )
         for index, value in enumerate(teams):
             name = f"team_{index}"
@@ -577,7 +608,7 @@ def load_scenario_feeds(
         columns = ", ".join(f'"{column}"' for column in _OPTIONAL_COLUMNS[feed])
         view = _OPTIONAL_SOURCE_VIEWS[feed]
         statement = text(
-            f'SELECT {columns} FROM "{schema}"."{view}" WHERE '
+            f'SELECT {columns} FROM "{schema}"."{view}" AS source_rows WHERE '
             + " AND ".join(predicates)
         )
         try:

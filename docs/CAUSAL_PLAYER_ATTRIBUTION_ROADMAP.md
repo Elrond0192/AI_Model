@@ -34,6 +34,28 @@ operator-triggered maintenance workflow: it is not a chat side effect and is not
 one of the recurring scheduler task types. A panel must not be assumed populated
 because its schema exists; inspect the refresh status and persisted-row counts.
 
+The **Causal Attribution Model** is now a separate versioned release in Model
+Releases. Its candidate-validation job evaluates completed historical transition
+cohorts separately by league and competition; it never pools different contexts
+to force overlap. It contains two separate estimands: team-switch ATT and named
+teammate-exposure ATT. For teammate exposure, each cohort is further separated
+by canonical teammate identity, and the same focal player is not duplicated
+within one named-teammate risk set. The release freezes the ATT estimands,
+pre-treatment feature contract, nuisance-model specification and statistical
+gates. Propensity specification sensitivity is checked across C = 0.25, 0.5 and
+1.0 within each cohort. Candidate promotion is blocked unless both mechanisms
+meet their temporal coverage, validated-cohort, strict cohort and sensitivity
+criteria. A candidate that fails remains inspectable but cannot be promoted.
+
+This release is a versioned causal-estimation protocol, not a universal
+coefficient vector: propensity and outcome nuisance models are fitted within a
+comparable cohort at analysis time. The current-season provisional cohort is
+not included in historical candidate validation. Passing the release gates does
+not by itself prove the absence of unmeasured confounding or establish an
+individual player's causal effect; causal_team_effect remains partial until
+the remaining falsification, hidden-confounding sensitivity and production
+validation are satisfied.
+
 The existing `causal_effect` scenario can fall back to a constructed next-season
 panel based on changes in minutes; that fallback is not an acceptable source
 for team/teammate attribution and must never be reused as proof of the requested
@@ -41,11 +63,25 @@ causal effect. Production rollout still requires confirming SQL migration,
 database permissions, persisted panel coverage and row-level invariants in the
 target database.
 
-The current lineup source can support descriptive stint-level comparisons. It
-does not by itself provide a randomized assignment of teammates or lineups, and
-the observed team Net Rating is not the player's BB-Rating. The public outcome
-for player-performance attribution must remain the canonical BB-Rating 1–100;
-never substitute the native source-statistics `rating`.
+The version 1.1.0 protocol now adds a roster-complementarity evidence
+component alongside (not inside or added to) the two causal ATT estimands. The
+refresh procedure writes `AI_Source.SimulationLineupGameStints` from the mapped
+play-by-play lineups at game/team/opponent/five-player-lineup grain. The runtime
+fits the focal-player × teammate interaction after regularized additive player
+indicators and team-game context effects, and uses a game-cluster bootstrap
+interval only when the four lineup cells, possessions and distinct-game support
+pass their frozen gates. If game-level rows are unavailable, the season-aggregate
+fallback is labelled exploratory and returns no cluster interval. This evidence
+describes team lineup Net Rating, not the focal player's BB-Rating; a bootstrap
+interval does not remove selection or hidden confounding, and the coefficient
+must never be presented as a causal individual effect or summed into an ATT.
+
+The season-aggregated lineup source can support descriptive stint-level
+comparisons, and the new game-level feed supports better uncertainty estimation
+for adjusted pair-interaction evidence. Neither source randomizes the assignment
+of teammates or lineups, and team Net Rating is not the player's BB-Rating. The
+public outcome for player-performance attribution must remain the canonical
+BB-Rating 1–100; never substitute the native source-statistics `rating`.
 
 ## Proposed estimands (keep separate)
 

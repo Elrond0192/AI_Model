@@ -110,14 +110,21 @@ def test_scenario_feed_cache_avoids_second_query(monkeypatch):
 
 
 
-def test_player_intelligence_attribution_loads_only_bounded_lineup_feed(monkeypatch):
+def test_player_intelligence_attribution_loads_bounded_lineup_and_causal_feeds(monkeypatch):
     statements = []
     monkeypatch.setattr(loader, "get_engine", lambda url=None: _Engine())
     monkeypatch.setattr(loader, "_scenario_cache", {})
 
     def fake_read_sql(statement, engine, params):
-        statements.append((str(statement), params))
-        return pd.DataFrame(columns=loader._OPTIONAL_COLUMNS["lineup_stints"])
+        sql = str(statement)
+        statements.append((sql, params))
+        if '"SimulationCausalPanel"' in sql:
+            feed = "causal_panel"
+        elif '"SimulationLineupGameStints"' in sql:
+            feed = "lineup_game_stints"
+        else:
+            feed = "lineup_stints"
+        return pd.DataFrame(columns=loader._OPTIONAL_COLUMNS[feed])
 
     monkeypatch.setattr(loader.pd, "read_sql", fake_read_sql)
     result = loader.load_scenario_feeds(
@@ -129,15 +136,38 @@ def test_player_intelligence_attribution_loads_only_bounded_lineup_feed(monkeypa
         competition="RS",
     )
 
-    assert len(statements) == 1
-    sql, params = statements[0]
-    assert '"AI_Source"."ScenarioLineupStats"' in sql
-    assert "season BETWEEN" in sql
-    assert "upper(competition)" in sql
-    assert "league_key IN" in sql
-    assert params["season_min"] == 2022
-    assert params["season_max"] == 2025
+    assert len(statements) == 3
+    causal_sql, causal_params = next(
+        (sql, params) for sql, params in statements if '"SimulationCausalPanel"' in sql
+    )
+    assert "transition_season BETWEEN :season_min AND :season_max" in causal_sql
+    assert "source_type IN (:team_switch_source, :teammate_exposure_source)" in causal_sql
+    assert "upper(competition) = :competition" in causal_sql
+    assert "league_key IN (:league_0)" in causal_sql
+    assert causal_params["season_min"] == 2022
+    assert causal_params["season_max"] == 2025
+    assert causal_params["league_0"] == "EL"
+
+    lineup_sql, lineup_params = next(
+        (sql, params) for sql, params in statements if '"ScenarioLineupStats"' in sql
+    )
+    assert "season BETWEEN" in lineup_sql
+    assert "upper(competition)" in lineup_sql
+    assert "league_key IN" in lineup_sql
+    assert lineup_params["season_min"] == 2022
+    assert lineup_params["season_max"] == 2025
     assert list(result["lineup_stints"].columns) == list(loader._OPTIONAL_COLUMNS["lineup_stints"])
+    assert list(result["lineup_game_stints"].columns) == list(loader._OPTIONAL_COLUMNS["lineup_game_stints"])
+    assert list(result["causal_panel"].columns) == list(loader._OPTIONAL_COLUMNS["causal_panel"])
+
+    game_sql, game_params = next(
+        (sql, params) for sql, params in statements if '"SimulationLineupGameStints"' in sql
+    )
+    assert "focus_lineup" in game_sql
+    assert "source_rows.\"team_id\"" in game_sql
+    assert "game_id" in game_sql
+    assert game_params["season_min"] == 2022
+    assert game_params["season_max"] == 2025
 
 
 

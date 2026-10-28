@@ -143,6 +143,7 @@ def test_teammate_exposure_att_requires_explicit_panel_contract():
     panel["teammate_global_id"] = ["TEAMMATE-X"] * len(panel)
     panel["league_key"] = "EL"
     panel["competition"] = "RS"
+    panel["focal_team_changed"] = False
     result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X")
     assert result["estimand"] == "observational_teammate_exposure_ATT"
     assert result["teammate_global_id"] == "TEAMMATE-X"
@@ -150,11 +151,46 @@ def test_teammate_exposure_att_requires_explicit_panel_contract():
     assert any("not the named focal player's individual causal effect" in item for item in result["limitations"])
 
 
+def test_teammate_exposure_att_excludes_focal_team_switchers(monkeypatch):
+    from basketball_ai.causal_model.protocol import default_model_spec
+
+    panel = _panel(80)
+    panel["teammate_global_id"] = "TEAMMATE-X"
+    panel["league_key"] = "EL"
+    panel["competition"] = "RS"
+    panel["team_pre_id"] = np.arange(len(panel)) % 20
+    panel["team_post_id"] = panel["team_pre_id"]
+    panel["focal_team_changed"] = False
+    panel.loc[panel.index[:5], "focal_team_changed"] = True
+    observed = {}
+
+    def fake_estimator(filtered, **kwargs):
+        observed["global_ids"] = set(filtered["global_id"].astype(str))
+        observed["require_pretrend_validation"] = kwargs["require_pretrend_validation"]
+        observed["treatment_label"] = kwargs["treatment_label"]
+        return {"available": False, "reason": "synthetic support gate", "limitations": []}
+
+    monkeypatch.setattr(causal_attribution, "estimate_team_switch_att", fake_estimator)
+    result = estimate_teammate_exposure_att(
+        panel,
+        teammate_global_id="TEAMMATE-X",
+        require_pretrend_validation=True,
+        model_spec=default_model_spec(),
+    )
+
+    assert result["teammate_global_id"] == "TEAMMATE-X"
+    assert observed["require_pretrend_validation"] is True
+    assert observed["treatment_label"] == "teammate_exposure"
+    assert len(observed["global_ids"]) == 75
+    assert not set(panel.loc[panel.index[:5], "global_id"]).intersection(observed["global_ids"])
+
+
 def test_teammate_exposure_att_rejects_mixed_context_and_missing_teammate():
     panel = _panel(80)
     panel["teammate_global_id"] = ["TEAMMATE-X"] * len(panel)
     panel["league_key"] = "EL"
     panel["competition"] = "RS"
+    panel["focal_team_changed"] = False
     mixed = panel.copy()
     mixed.loc[mixed.index[-1], "competition"] = "PO"
     result = estimate_teammate_exposure_att(mixed, teammate_global_id="TEAMMATE-X")

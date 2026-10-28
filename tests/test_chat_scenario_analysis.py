@@ -531,6 +531,10 @@ def test_teammate_exposure_panel_uses_canonical_bb_rating_and_roster_context():
     assert "PLAYER-3" not in set(panel["global_id"])
     assert 1 <= focal_alpha["outcome"] <= 100
     assert "rating" not in panel.columns
+    assert "pretrend_delta_bb_rating" in panel.columns
+    assert "pretrend_placebo_delta_bb_rating" in panel.columns
+    assert "focal_team_changed" in panel.columns
+    assert "teammate_team_changed" in panel.columns
 
     # A global refresh should emit the equivalent named slice for every
     # eligible teammate in this league/competition, in one context build.
@@ -607,10 +611,15 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
             "treatment": treatment,
             "outcome": 60.0 + (baseline_index % 7) + 1.5 * treatment,
             "baseline_bb_rating": 50.0 + (baseline_index % 10),
+            "pretrend_delta_bb_rating": 0.0,
+            "pretrend_placebo_delta_bb_rating": 0.0,
             "minutes_pre": 20.0 + (baseline_index % 12),
             "usage_pre": 0.15 + (baseline_index % 5) * 0.01,
             "age_pre": 20.0 + (baseline_index % 15),
             "team_strength_pre": -4.0 + (baseline_index % 9),
+            "team_pre_id": baseline_index % 20,
+            "team_post_id": baseline_index % 20,
+            "focal_team_changed": False,
             "role_pre": ("guard", "wing", "big")[baseline_index % 3],
         })
     result = estimate_teammate_exposure_att(
@@ -618,7 +627,7 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
     )
     assert result["available"] is True
     assert result["estimand"] == "observational_teammate_exposure_ATT"
-    assert result["treatment"] == "newly_observed_shared_team_relationship_between_completed_seasons"
+    assert result["treatment"] == "new_teammate_joins_focal_team_while_focal_team_stays_constant"
     assert result["diagnostics"]["rows"] == 80
     assert result["diagnostics"]["treated"] == 40
     assert result["diagnostics"]["control"] == 40
@@ -1196,6 +1205,11 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
     assert beta_association["possessions_with_both"] == 150
     assert beta_association["possessions_with_player_without_teammate"] == 150
     assert beta_association["difference"] == 0.0
+    pair_complementarity = lineup["pair_complementarity_model"]
+    assert pair_complementarity
+    assert all(item["is_causal"] is False for item in pair_complementarity)
+    assert all(item["is_individual_bb_rating_effect"] is False for item in pair_complementarity)
+    assert all(item["outcome"] == "team_lineup_net_rating" for item in pair_complementarity)
     assert payload["team_switches"]
     switch = payload["team_switches"][-1]
     assert switch["bb_rating_change"] == -7
@@ -1217,6 +1231,7 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
     assert absent_lineup["status"] == "unavailable"
     assert absent_lineup["is_causal"] is False
     assert absent_lineup["teammate_associations"] == []
+    assert absent_lineup["pair_complementarity_model"] == []
     assert result_without_lineups["result"]["causal_effect"] is None
 
 

@@ -546,6 +546,11 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert 'id="page-backtests"' not in html
     assert 'id="page-registry"' not in html
     assert "Model Releases" in html
+    assert 'id="causal-model-train"' in html
+    assert 'id="release-causal-attribution"' in html
+    assert "/admin-api/causal-model/train" in js
+    assert "/admin-api/causal-model/cancel" in js
+    assert "causal-attribution" in js
     assert "bb-rating-prediction" in js
     assert "MAE baseline" in js
     assert "Cause del rifiuto" in js
