@@ -290,6 +290,7 @@ def test_scenario_serving_tolerates_missing_optional_simulation_feeds():
         '"ai_source"."simulationshotprofiles"',
         '"ai_source"."simulationpbpevents"',
         '"ai_source"."simulationlineupstints"',
+        '"ai_source"."simulationlineupgamestints"',
     ):
         assert f"to_regclass({relation!r}) is not null" in sql
     assert "skipping play-type scenario feed" in sql
