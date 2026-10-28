@@ -3747,21 +3747,36 @@ def _run_data_onboarding(
                 }
                 for row in state_rows
             ]
-            incomplete = [
+            partial_sources = [
                 f"{row.get('league')}={row.get('status')}"
                 for row in source_states
-                if str(row.get("status") or "").lower() not in {"available"}
+                if str(row.get("status") or "").lower() == "partial"
             ]
-            if not source_states:
-                incomplete.append("nessun contesto registrato in SimulationSourceRefreshState")
+            unavailable_sources = [
+                f"{row.get('league')}={row.get('status')}"
+                for row in source_states
+                if str(row.get("status") or "").lower() == "unavailable"
+            ]
+            no_source_states = not source_states
             message = f"Refresh SQL completato per {season}; contesti registrati: {len(source_states)}."
-            if incomplete:
-                warning = f"Stagione {season}: feed Simulation non tutti available ({', '.join(incomplete[:12])})."
+            if partial_sources:
+                message += (
+                    f" Feed opzionali parziali in {len(partial_sources)} contesti; "
+                    "controlla Details se servono PBP, quintetti o dati tattici."
+                )
+            if unavailable_sources or no_source_states:
+                issue_list = unavailable_sources[:12] or ["nessun contesto registrato in SimulationSourceRefreshState"]
+                warning = f"Stagione {season}: feed Simulation non disponibili ({', '.join(issue_list)})."
                 warnings.append(warning)
                 message += " " + warning
+            refresh_status = (
+                "unavailable" if unavailable_sources or no_source_states
+                else "partial" if partial_sources
+                else "complete"
+            )
             _record_data_onboarding_step(
                 f"RefreshContextSeasonal({season})",
-                "partial" if incomplete else "complete",
+                refresh_status,
                 message,
                 {"contexts": len(source_states), "source_states": source_states[:100]},
             )
