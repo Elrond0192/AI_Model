@@ -767,6 +767,7 @@ def estimate_team_switch_att(
             else:
                 # Same-team context decline remains a distinct, unreleased estimand.
                 spec = default_model_spec()
+                spec["estimand"] = "average_treatment_effect_on_treated_team_context_decliners"
                 model_version = "builtin-1.0.0"
                 release_status = "builtin_estimand_not_released"
         else:
