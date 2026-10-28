@@ -607,10 +607,15 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
             "treatment": treatment,
             "outcome": 60.0 + (baseline_index % 7) + 1.5 * treatment,
             "baseline_bb_rating": 50.0 + (baseline_index % 10),
+            "pretrend_delta_bb_rating": 0.0,
+            "pretrend_placebo_delta_bb_rating": 0.0,
             "minutes_pre": 20.0 + (baseline_index % 12),
             "usage_pre": 0.15 + (baseline_index % 5) * 0.01,
             "age_pre": 20.0 + (baseline_index % 15),
             "team_strength_pre": -4.0 + (baseline_index % 9),
+            "team_pre_id": baseline_index % 20,
+            "team_post_id": baseline_index % 20,
+            "focal_team_changed": False,
             "role_pre": ("guard", "wing", "big")[baseline_index % 3],
         })
     result = estimate_teammate_exposure_att(
@@ -618,7 +623,7 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
     )
     assert result["available"] is True
     assert result["estimand"] == "observational_teammate_exposure_ATT"
-    assert result["treatment"] == "newly_observed_shared_team_relationship_between_completed_seasons"
+    assert result["treatment"] == "new_teammate_joins_focal_team_while_focal_team_stays_constant"
     assert result["diagnostics"]["rows"] == 80
     assert result["diagnostics"]["treated"] == 40
     assert result["diagnostics"]["control"] == 40
