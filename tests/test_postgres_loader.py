@@ -53,7 +53,11 @@ def test_causal_team_effect_loads_context_bounded_team_and_teammate_panels(monke
                 "treatment": [1, 0],
                 "next_outcome": [45.0, 51.0],
             })
-        return pd.DataFrame(columns=loader._OPTIONAL_COLUMNS["lineup_stints"])
+        feed = (
+            "lineup_game_stints" if '"SimulationLineupGameStints"' in sql
+            else "lineup_stints"
+        )
+        return pd.DataFrame(columns=loader._OPTIONAL_COLUMNS[feed])
 
     monkeypatch.setattr(loader.pd, "read_sql", fake_read_sql)
     for scenario in ("causal_team_effect", "player_intelligence_team_attribution"):
@@ -72,6 +76,8 @@ def test_causal_team_effect_loads_context_bounded_team_and_teammate_panels(monke
         assert set(causal["source_type"]) == {"team_switch", "teammate_exposure"}
     assert "causal_panel" in loader._SCENARIO_FEEDS["causal_team_effect"]
     assert "causal_panel" in loader._SCENARIO_FEEDS["player_intelligence_team_attribution"]
+    assert "lineup_game_stints" in loader._SCENARIO_FEEDS["causal_team_effect"]
+    assert "lineup_game_stints" in loader._SCENARIO_FEEDS["player_intelligence_team_attribution"]
     causal_queries = [(sql, params) for sql, params in queries if '"SimulationCausalPanel"' in sql]
     assert len(causal_queries) == 2
     for sql, params in causal_queries:
