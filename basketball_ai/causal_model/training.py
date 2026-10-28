@@ -195,6 +195,7 @@ def train_causal_attribution_candidate(
     if not sensitivity_passed:
         failures.append("propensity_specification_sensitivity_failed")
 
+    _check(cancel_check)
     now = datetime.now(timezone.utc)
     candidate_id = now.strftime("%Y%m%dT%H%M%SZ") + "-causal-" + uuid.uuid4().hex[:8]
     candidate_dir = Path(model_root) / "candidates" / "causal-attribution" / candidate_id
