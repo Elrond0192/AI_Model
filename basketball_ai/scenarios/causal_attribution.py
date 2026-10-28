@@ -171,13 +171,15 @@ def _estimate_team_switch_att_impl(
     be balanced after weighting and have a 95% CI fully inside +/-2 BB-Rating
     points. Team-clustered uncertainty is required for a strict result.
     """
-    if treatment_label not in {"team_switch", "team_context_decline"}:
+    if treatment_label not in {"team_switch", "team_context_decline", "teammate_exposure"}:
         return _unavailable("unsupported_team_attribution_treatment")
     if not isinstance(panel, pd.DataFrame) or panel.empty:
         result = _unavailable("causal_panel_empty")
         result["estimand"] = (
             "average_treatment_effect_on_treated_team_context_decliners"
             if treatment_label == "team_context_decline"
+            else "average_treatment_effect_on_treated_new_teammate_exposures"
+            if treatment_label == "teammate_exposure"
             else "average_treatment_effect_on_treated_team_switchers"
         )
         return result
@@ -237,7 +239,7 @@ def _estimate_team_switch_att_impl(
             "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
             "team_strength_pre", "team_strength_pre_missing", "transition_season",
         ]
-        if treatment_label == "team_switch":
+        if treatment_label in {"team_switch", "teammate_exposure"}:
             if "pretrend_delta_bb_rating" not in frame.columns:
                 return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
             frame["pretrend_delta_bb_rating"] = pd.to_numeric(
@@ -628,6 +630,8 @@ def _estimate_team_switch_att_impl(
                         "counterfactual_label": (
                             "without_team_switch"
                             if treatment_label == "team_switch"
+                            else "without_new_teammate_exposure"
+                            if treatment_label == "teammate_exposure"
                             else "without_material_team_context_decline"
                         ),
                         "predicted_change_without_treatment_points": round(counterfactual_delta, 3),
@@ -653,16 +657,22 @@ def _estimate_team_switch_att_impl(
             "estimand": (
                 "average_treatment_effect_on_treated_team_context_decliners"
                 if treatment_label == "team_context_decline"
+                else "average_treatment_effect_on_treated_new_teammate_exposures"
+                if treatment_label == "teammate_exposure"
                 else "average_treatment_effect_on_treated_team_switchers"
             ),
             "target_population": (
                 "stayers_with_material_team_context_decline_retained_within_common_support_[0.05,0.95]"
                 if treatment_label == "team_context_decline"
+                else "focal_players_with_new_teammate_exposure_retained_within_common_support_[0.05,0.95]"
+                if treatment_label == "teammate_exposure"
                 else "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]"
             ),
             "treatment": (
                 "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10"
                 if treatment_label == "team_context_decline"
+                else "newly_observed_shared_team_relationship_between_completed_seasons"
+                if treatment_label == "teammate_exposure"
                 else "team_switch_between_consecutive_completed_seasons"
             ),
             "outcome": (
@@ -733,16 +743,17 @@ def estimate_team_switch_att(
         if model_spec is None:
             from basketball_ai.causal_model.protocol import default_model_spec, load_active_model
 
-            if treatment_label == "team_switch":
+            if treatment_label in {"team_switch", "teammate_exposure"}:
                 active = load_active_model()
-                spec = active["spec"]
+                base_spec = active["spec"]
+                if treatment_label == "teammate_exposure":
+                    spec = {**base_spec, **base_spec["teammate_exposure"]}
+                else:
+                    spec = base_spec
                 model_version = active["model_version"]
                 release_status = active["release_status"]
             else:
-                # The first release is validated for the team-switch estimand
-                # only. Keep the separate same-team context estimand on the
-                # built-in protocol rather than falsely attributing it to the
-                # promoted team-switch release.
+                # Same-team context decline remains a distinct, unreleased estimand.
                 spec = default_model_spec()
                 model_version = "builtin-1.0.0"
                 release_status = "builtin_estimand_not_released"
@@ -750,11 +761,11 @@ def estimate_team_switch_att(
             spec = model_spec
             model_version = str(spec.get("model_version", "1.0.0"))
             release_status = "candidate_validation"
-            expected_estimand = (
-                "average_treatment_effect_on_treated_team_switchers"
-                if treatment_label == "team_switch"
-                else "average_treatment_effect_on_treated_team_context_decliners"
-            )
+            expected_estimand = {
+                "team_switch": "average_treatment_effect_on_treated_team_switchers",
+                "teammate_exposure": "average_treatment_effect_on_treated_new_teammate_exposures",
+                "team_context_decline": "average_treatment_effect_on_treated_team_context_decliners",
+            }.get(treatment_label)
             if spec.get("estimand") != expected_estimand:
                 return _unavailable("causal_model_estimand_mismatch")
         configured_c = (spec.get("hyperparameters") or {}).get("propensity_c", 0.5)
@@ -772,6 +783,7 @@ def estimate_team_switch_att(
             "name": "BBallstat Causal Attribution Model",
             "version": model_version,
             "release_status": release_status,
+            "estimand": spec.get("estimand"),
             "feature_version": spec.get("feature_version"),
             "estimator": spec.get("estimator"),
             "propensity_c": resolved_c,
@@ -786,15 +798,17 @@ def estimate_teammate_exposure_att(
     panel: pd.DataFrame,
     *,
     teammate_global_id: str | None = None,
+    require_pretrend_validation: bool = False,
+    propensity_c: float | None = None,
+    model_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Estimate an observational cohort ATT for a named teammate exposure.
+    """Estimate a cohort ATT for exposure to one newly observed teammate.
 
-    Each row represents one focal player's latest adjacent completed-season
-    transition. Treatment is a newly observed shared-team relationship: the focal
-    player and named teammate were on different teams in the baseline season and
-    are on the same team in the outcome season. Continuing teammate relationships
-    and pairs without an observed teammate baseline team are excluded by the
-    builder. Outcome is canonical next-season BB-Rating (1-100).
+    A named teammate is a distinct treatment definition. The function filters to
+    that identity before estimation, preventing a focal player with several
+    teammates from being counted repeatedly in one ATT. The promoted protocol
+    supplies a separate teammate estimand, while retaining the shared strict
+    support/balance/cluster/placebo machinery.
     """
     required = _REQUIRED | {"teammate_global_id", "league_key", "competition"}
     if not isinstance(panel, pd.DataFrame) or panel.empty:
@@ -802,25 +816,61 @@ def estimate_teammate_exposure_att(
     missing = sorted(required - set(panel.columns))
     if missing:
         return _unavailable("teammate_panel_missing_columns:" + ",".join(missing), rows=len(panel))
-    frame = panel.copy()
-    if teammate_global_id:
-        frame = frame[
-            frame["teammate_global_id"].astype(str).str.strip().str.casefold()
-            == str(teammate_global_id).strip().casefold()
-        ].copy()
+    if not teammate_global_id:
+        return _unavailable("named_teammate_required_to_avoid_mixed_treatment_cohorts", rows=len(panel))
+    frame = panel[
+        panel["teammate_global_id"].astype(str).str.strip().str.casefold()
+        == str(teammate_global_id).strip().casefold()
+    ].copy()
     if frame.empty:
         return _unavailable("named_teammate_not_in_panel")
-    # Do not pool league/competition scales or treatment definitions.
     contexts = frame[["league_key", "competition"]].dropna().drop_duplicates()
     if len(contexts) != 1:
         return _unavailable("teammate_panel_mixes_league_or_competition", rows=len(frame))
-    # Reuse the guarded estimator, while keeping teammate identity in the
-    # treatment definition and the result separate from team-switch ATT.
-    result = estimate_team_switch_att(frame)
+    # Training passes the candidate protocol explicitly; serving resolves the
+    # currently promoted release. The teammate specification is never silently
+    # replaced with the team-switch estimand.
+    if model_spec is None:
+        try:
+            from basketball_ai.causal_model.protocol import default_model_spec, load_active_model
+            active = load_active_model()
+            base = active["spec"]
+            spec = {**base, **base["teammate_exposure"]}
+            model_version = active["model_version"]
+            release_status = active["release_status"]
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            return _unavailable("causal_model_release_unavailable:" + str(exc)[:180])
+    else:
+        from basketball_ai.causal_model.protocol import default_model_spec
+        base = model_spec
+        teammate_spec = base.get("teammate_exposure")
+        if not isinstance(teammate_spec, dict):
+            return _unavailable("causal_model_teammate_estimand_missing")
+        spec = {**base, **teammate_spec}
+        model_version = str(base.get("model_version", "1.0.0"))
+        release_status = "candidate_validation"
+    resolved_c = float((spec.get("hyperparameters") or {}).get("propensity_c", 0.5)
+                       if propensity_c is None else propensity_c)
+    result = estimate_team_switch_att(
+        frame,
+        require_pretrend_validation=require_pretrend_validation,
+        treatment_label="teammate_exposure",
+        propensity_c=resolved_c,
+        model_spec=spec,
+    )
     result["estimand"] = "observational_teammate_exposure_ATT"
     result["treatment"] = "newly_observed_shared_team_relationship_between_completed_seasons"
-    result["teammate_global_id"] = str(teammate_global_id) if teammate_global_id else None
+    result["teammate_global_id"] = str(teammate_global_id)
     result["outcome"] = "change_in_next_observed_season_canonical_bb_rating_points"
+    result["causal_model"] = {
+        "name": "BBallstat Causal Attribution Model",
+        "version": model_version,
+        "release_status": release_status,
+        "estimand": spec.get("estimand"),
+        "feature_version": spec.get("feature_version"),
+        "estimator": spec.get("estimator"),
+        "propensity_c": resolved_c,
+    }
     result["limitations"] = list(result.get("limitations", [])) + [
         "This is a cohort-level observational teammate-exposure estimate, not the named focal player's individual causal effect.",
         "Treatment definition, temporal ordering and within-context positivity must be verified before interpretation.",
