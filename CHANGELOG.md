@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added
 - Introduce a first-class, versioned Causal Attribution Model release with a temporal candidate-validation workflow in Model Releases. It versions the doubly robust ATT specification and strict causal gates, evaluates completed historical cohorts separately by league/competition, runs propensity-C sensitivity checks, and blocks promotion when required evidence is insufficient. The artifact is isolated from BB-Rating, Future Performance and BB Prediction Model; promotion remains an explicit operator action.
 - Automatically discover canonical new teammates for the focal player's exact requested transition and expose separate teammate-cohort ATTs; do not backfill another season or sum overlapping estimates.
+- Version the roster-complementarity estimator in Causal Attribution Model 1.1.0. Build game-level lineup outcomes from play-by-play, estimate the focal–teammate interaction above additive player/context effects, and report game-cluster bootstrap uncertainty only when strict support gates pass; otherwise keep the result exploratory or unavailable.
 
 ### Fixed
 - Preserve historical BB-Rating exclusion reasons in team-attribution responses. Expose per-season source, team-context and canonical-rating coverage, and return structured insufficient-evidence diagnostics when no historical season is evaluable instead of a generic missing-data answer.
