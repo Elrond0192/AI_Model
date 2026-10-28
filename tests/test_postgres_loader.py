@@ -56,24 +56,29 @@ def test_causal_team_effect_loads_context_bounded_team_and_teammate_panels(monke
         return pd.DataFrame(columns=loader._OPTIONAL_COLUMNS["lineup_stints"])
 
     monkeypatch.setattr(loader.pd, "read_sql", fake_read_sql)
-    result = loader.load_scenario_feeds(
-        "causal_team_effect",
-        player_ids=[1],
-        team_ids=[],
-        league_keys=["ITA1"],
-        season=2026,
-        competition="RS",
-        url="postgresql+psycopg://u:p@h/d",
-    )
+    for scenario in ("causal_team_effect", "player_intelligence_team_attribution"):
+        result = loader.load_scenario_feeds(
+            scenario,
+            player_ids=[1],
+            team_ids=[],
+            league_keys=["ITA1"],
+            season=2026,
+            competition="RS",
+            url="postgresql+psycopg://u:p@h/d",
+        )
 
-    causal = result["causal_panel"]
-    assert len(causal) == 2
-    assert set(causal["source_type"]) == {"team_switch", "teammate_exposure"}
-    sql, params = next((sql, params) for sql, params in queries if '"SimulationCausalPanel"' in sql)
-    assert "transition_season BETWEEN :season_min AND :season_max" in sql
-    assert "source_type IN (:team_switch_source, :teammate_exposure_source)" in sql
-    assert "league_key IN (:league_0)" in sql
-    assert params["season_min"] == 2022
-    assert params["season_max"] == 2025
-    assert params["league_0"] == "ITA1"
+        causal = result["causal_panel"]
+        assert len(causal) == 2
+        assert set(causal["source_type"]) == {"team_switch", "teammate_exposure"}
+    assert "causal_panel" in loader._SCENARIO_FEEDS["causal_team_effect"]
+    assert "causal_panel" in loader._SCENARIO_FEEDS["player_intelligence_team_attribution"]
+    causal_queries = [(sql, params) for sql, params in queries if '"SimulationCausalPanel"' in sql]
+    assert len(causal_queries) == 2
+    for sql, params in causal_queries:
+        assert "transition_season BETWEEN :season_min AND :season_max" in sql
+        assert "source_type IN (:team_switch_source, :teammate_exposure_source)" in sql
+        assert "league_key IN (:league_0)" in sql
+        assert params["season_min"] == 2022
+        assert params["season_max"] == 2025
+        assert params["league_0"] == "ITA1"
     assert engine.disposed is True
