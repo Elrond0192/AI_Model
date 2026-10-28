@@ -52,6 +52,21 @@ team-switch or teammate-exposure observational cohorts across the canonical
 league/competition contexts with completed adjacent seasons. They do not train or
 promote models and are not triggered by chat.
 
+## Manual full onboarding workflow
+
+For a newly added league or a group of new seasons, use **Model Releases →
+Aggiornamento completo lega/stagione** rather than creating several scheduler
+jobs. The UI optionally reapplies `ai_source_full.sql` and
+`ai_scenario_serving.sql` when a new league/source schema requires canonical
+contract discovery; this option is administrator-only and requires database
+DDL privileges. It then refreshes each selected season, rebuilds both causal
+observational cohorts, and trains independent candidates for BB-Rating
+calibration, BB Prediction Model (1–100), Future Performance and Causal
+Attribution Model in sequence. It does not promote candidates or run the
+legacy/native Prediction Model training. A candidate is skipped for causal
+attribution if causal-panel refreshes have errors. Existing scheduler jobs
+are blocked from overlapping the workflow.
+
 ## Suggested daily data-refresh workflow
 
 1. Finish the upstream BBallstat/HoopmetricsEngine ETL and commit updated
