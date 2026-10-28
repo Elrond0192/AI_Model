@@ -2596,6 +2596,19 @@ class ChatScenarioEngine:
                     if focus_transition is not None
                     else None
                 )
+                if provisional_current_season_requested and requested_player_transition is not None:
+                    # Prefer the exact user-requested 2025->2026 transition over
+                    # any other historic transition. Never label a current mover
+                    # as a stayer because an older cohort row shows no transfer.
+                    focus_changed_team = bool(requested_player_transition["team_changed"])
+                    player_attribution_exposure = (
+                        "team_switch" if focus_changed_team else "team_context_decline"
+                    )
+                    if not focus_changed_team and focus_transition is None:
+                        team_context_decline_estimate["reason"] = (
+                            "focus_player_not_in_current_season_causal_cohort"
+                        )
+                        player_attribution_estimate = team_context_decline_estimate
                 if focus_transition is not None and focus_changed_team is False:
                     context_delta = _finite(
                         focus_transition.get("team_context_change_before_outcome"), np.nan
@@ -2780,6 +2793,63 @@ class ChatScenarioEngine:
             ),
             "reason": player_attribution_estimate.get("reason", "counterfactual_not_available"),
         }
+        if provisional_current_season_requested:
+            player_specific_team_attribution["is_provisional"] = True
+            player_specific_team_attribution["minimum_current_season_games"] = 3
+            player_specific_team_attribution["current_season_cohort_rows_before_game_gate"] = (
+                current_cohort_candidate_rows
+            )
+            player_specific_team_attribution["current_season_cohort_rows_after_game_gate"] = (
+                current_cohort_eligible_rows
+            )
+            player_specific_team_attribution["focus_player_in_current_season_cohort"] = (
+                current_focus_in_cohort
+            )
+            player_specific_team_attribution["focus_player_current_season_games"] = (
+                round(current_focus_games_played, 1)
+                if current_focus_games_played is not None
+                and math.isfinite(_finite(current_focus_games_played, np.nan))
+                else None
+            )
+            if requested_player_transition is not None:
+                player_specific_team_attribution["requested_transition"] = requested_player_transition
+                player_specific_team_attribution["exposure"] = player_attribution_exposure
+                player_specific_team_attribution["observed_bb_rating_change_points"] = (
+                    requested_player_transition["bb_rating_change_points"]
+                )
+            if requested_player_transition is None:
+                player_specific_team_attribution.update({
+                    "status": "inconclusive",
+                    "reason": "requested_current_season_transition_not_available",
+                    "interpretation": (
+                        f"Non è disponibile una transizione canonica consecutiva {season - 1}->{season} "
+                        "con BB-Rating e contesto squadra abbinati; non viene sostituita con una transizione più vecchia."
+                    ),
+                })
+            elif not current_focus_in_cohort:
+                if (
+                    current_focus_games_played is not None
+                    and math.isfinite(_finite(current_focus_games_played, np.nan))
+                    and current_focus_games_played < 3
+                ):
+                    current_focus_reason = "fewer_than_3_current_season_games"
+                    current_focus_interpretation = (
+                        "Il confronto corrente è provvisorio, ma il giocatore ha meno di tre partite "
+                        "nella stagione corrente; non viene stimato un controfattuale individuale."
+                    )
+                else:
+                    current_focus_reason = "focus_player_missing_from_current_season_causal_cohort"
+                    current_focus_interpretation = (
+                        "La variazione corrente è osservabile, ma il giocatore non è entrato nella coorte "
+                        "causale corrente con dati e storia pre-trattamento sufficienti. Non viene usata "
+                        "una transizione storica diversa come sostituto."
+                    )
+                player_specific_team_attribution.update({
+                    "status": "inconclusive",
+                    "reason": current_focus_reason,
+                    "interpretation": current_focus_interpretation,
+                })
+
         focus_counterfactual = player_attribution_estimate.get("focus_player_counterfactual")
         if player_attribution_exposure == "team_context_decline":
             no_effect_reason = team_context_decline_estimate.get("reason")
