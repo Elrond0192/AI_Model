@@ -189,6 +189,17 @@ CAUSAL_REFRESH_JOB: dict[str, Any] = {
     "finished_at": None,
 }
 
+
+DATA_ONBOARDING_LOCK = threading.RLock()
+DATA_ONBOARDING_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-admin-data-onboarding")
+DATA_ONBOARDING_CANCEL_EVENT = threading.Event()
+DATA_ONBOARDING_JOB: dict[str, Any] = {
+    "status": "idle", "stage": "Pronto", "progress": 0,
+    "message": "Nessun aggiornamento completo eseguito.", "seasons": [],
+    "rebuild_source_contract": False, "active_cancel_key": None,
+    "results": [], "error": None, "started_at": None, "finished_at": None,
+}
+
 app = FastAPI(title="AI Model Control Center", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/assets", StaticFiles(directory=str(STATIC_ROOT)), name="assets")
 
