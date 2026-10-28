@@ -753,7 +753,7 @@ def estimate_team_switch_att(
     """
     try:
         if model_spec is None:
-            from basketball_ai.causal_model.protocol import load_active_model
+            from basketball_ai.causal_model.protocol import default_model_spec, load_active_model
 
             if treatment_label in {"team_switch", "teammate_exposure"}:
                 active = load_active_model()
