@@ -279,6 +279,7 @@ jobs:
             pbp_rows bigint;
             pbp_event_rows bigint;
             lineup_rows bigint;
+            game_lineup_rows bigint;
             shot_rows bigint;
             tactical_rows bigint;
             scenario_lineup_rows bigint;
@@ -311,6 +312,13 @@ jobs:
                OR tactical_rows <> 0 THEN
               RAISE EXCEPTION 'Unexpected Simulation feed state: status %, PBP %, events %, lineups %, shots %, play-types %',
                 sim_status, pbp_rows, pbp_event_rows, lineup_rows, shot_rows, tactical_rows;
+            END IF;
+
+            SELECT count(*) INTO game_lineup_rows
+              FROM "AI_Source"."SimulationLineupGameStints"
+             WHERE league_key='ITA1' AND season=2025 AND competition='RS';
+            IF game_lineup_rows <= 0 THEN
+              RAISE EXCEPTION 'Game-level lineup complementarity source remained empty';
             END IF;
 
             SELECT count(*) INTO scenario_lineup_rows
