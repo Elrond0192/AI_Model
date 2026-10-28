@@ -17,7 +17,10 @@ from basketball_ai.bb_rating.engine import BBRatingEngine
 from basketball_ai.models.competition_training import normalize_competition
 from basketball_ai.models.production_training import season_year
 from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
-from basketball_ai.scenarios.causal_attribution import estimate_team_switch_att
+from basketball_ai.scenarios.causal_attribution import (
+    estimate_team_switch_att,
+    estimate_teammate_exposure_att,
+)
 from .protocol import FEATURE_VERSION, MODEL_ARTIFACT_NAME, MODEL_VERSION, default_model_spec
 
 
@@ -67,6 +70,8 @@ def train_causal_attribution_candidate(
     # or competitions. Sensitivity is computed only within the same cohort.
     transitions_by_year: dict[int, dict[str, Any]] = {}
     context_results: list[dict[str, Any]] = []
+    teammate_transitions_by_year: dict[int, dict[str, Any]] = {}
+    teammate_context_results: list[dict[str, Any]] = []
     total = max(1, len(contexts) * len(years))
     completed = 0
 
@@ -170,6 +175,132 @@ def train_causal_attribution_candidate(
             if all_variants_pass:
                 fold["contexts_passing_sensitivity"] += 1
 
+    # Validate teammate exposure independently. Each named teammate is a
+    # distinct treatment definition; never collapse different teammate IDs into
+    # one treatment group, and never count one focal player more than once in a
+    # teammate-specific cohort.
+    teammate_total = max(1, len(contexts) * len(years))
+    teammate_completed = 0
+    for context_index, context in enumerate(contexts):
+        _check(cancel_check)
+        league_id = context["league_id"]
+        competition = normalize_competition(context["competition"])
+        context_stats = stats[
+            (stats["league_id"] == league_id)
+            & (stats["competition"].map(normalize_competition) == competition)
+        ]
+        context_years = sorted({
+            int(season_year(value))
+            for value in context_stats["season"].dropna()
+            if int(season_year(value)) < int(pd.Timestamp.utcnow().year)
+        })
+        for transition_year in context_years:
+            _check(cancel_check)
+            teammate_completed += 1
+            if progress:
+                progress(
+                    min(94, int(79 + 15 * teammate_completed / teammate_total)),
+                    f"Validazione compagni {transition_year} · contesto {context_index + 1}/{len(contexts)}",
+                )
+            panel = engine._build_teammate_exposure_causal_panel(
+                league_id, competition, transition_year, None
+            )
+            if not isinstance(panel, pd.DataFrame) or panel.empty:
+                continue
+            panel = panel[
+                pd.to_numeric(panel["transition_season"], errors="coerce") == transition_year
+            ].copy()
+            if panel.empty or "teammate_global_id" not in panel.columns:
+                continue
+            named_ids = sorted(
+                str(value).strip()
+                for value in panel["teammate_global_id"].dropna().unique()
+                if str(value).strip()
+            )
+            for teammate_index, teammate_id in enumerate(named_ids):
+                _check(cancel_check)
+                cohort = panel[
+                    panel["teammate_global_id"].astype(str).str.strip().str.casefold()
+                    == teammate_id.casefold()
+                ].copy()
+                # Cheap support gate avoids fitting three propensity models for
+                # contexts that cannot possibly pass the declared sample floor.
+                treatment = pd.to_numeric(cohort.get("treatment"), errors="coerce")
+                raw_treated = int((treatment == 1).sum())
+                raw_control = int((treatment == 0).sum())
+                if len(cohort) < int(model_spec["gates"]["minimum_total_rows"]) or min(raw_treated, raw_control) < int(model_spec["gates"]["minimum_per_arm"]):
+                    continue
+                variants: list[dict[str, Any]] = []
+                nominal = None
+                for c_value in c_values:
+                    _check(cancel_check)
+                    result = estimate_teammate_exposure_att(
+                        cohort,
+                        teammate_global_id=teammate_id,
+                        require_pretrend_validation=True,
+                        propensity_c=float(c_value),
+                        model_spec=model_spec,
+                    )
+                    variants.append({
+                        "propensity_c": float(c_value),
+                        "available": bool(result.get("available")),
+                        "effect_bb_rating_points": result.get("effect_bb_rating_points"),
+                        "reason": result.get("reason"),
+                        "rows": (result.get("diagnostics") or {}).get("rows", len(cohort)),
+                        "treated": (result.get("diagnostics") or {}).get("treated", raw_treated),
+                        "control": (result.get("diagnostics") or {}).get("control", raw_control),
+                    })
+                    if float(c_value) == float(model_spec["hyperparameters"]["propensity_c"]):
+                        nominal = result
+                if nominal is None:
+                    continue
+                valid_effects = [
+                    float(item["effect_bb_rating_points"])
+                    for item in variants
+                    if item["available"] and item["effect_bb_rating_points"] is not None
+                ]
+                sensitivity_ok = (
+                    len(valid_effects) == len(c_values)
+                    and max(valid_effects) - min(valid_effects) <= spread_limit
+                    and bool(nominal.get("available"))
+                )
+                row = {
+                    "league_id": int(league_id),
+                    "league_key": (
+                        str(context_stats["league_key"].dropna().iloc[0])
+                        if "league_key" in context_stats and not context_stats["league_key"].dropna().empty
+                        else str(league_id)
+                    ),
+                    "competition": competition,
+                    "transition_season": int(transition_year),
+                    "teammate_global_id": teammate_id,
+                    "panel_rows": int(len(cohort)),
+                    "raw_treated": raw_treated,
+                    "raw_control": raw_control,
+                    "nominal_available": bool(nominal.get("available")),
+                    "nominal_effect_bb_rating_points": nominal.get("effect_bb_rating_points"),
+                    "nominal_ci_95": nominal.get("confidence_interval_95"),
+                    "nominal_reason": nominal.get("reason"),
+                    "sensitivity_passed": bool(sensitivity_ok),
+                    "sensitivity_effect_spread_bb_rating_points": (
+                        round(max(valid_effects) - min(valid_effects), 4)
+                        if len(valid_effects) == len(c_values) else None
+                    ),
+                    "variants": variants,
+                }
+                teammate_context_results.append(row)
+                fold = teammate_transitions_by_year.setdefault(int(transition_year), {
+                    "transition_season": int(transition_year),
+                    "contexts_evaluated": 0,
+                    "contexts_with_supported_estimate": 0,
+                    "contexts_passing_sensitivity": 0,
+                })
+                fold["contexts_evaluated"] += 1
+                if nominal.get("available"):
+                    fold["contexts_with_supported_estimate"] += 1
+                if sensitivity_ok:
+                    fold["contexts_passing_sensitivity"] += 1
+
     temporal_folds = len(transitions_by_year)
     passed_folds = sum(
         1 for fold in transitions_by_year.values()
@@ -184,6 +315,22 @@ def train_causal_attribution_candidate(
         and all(
             (not row["nominal_available"]) or row["sensitivity_passed"]
             for row in context_results
+        )
+    )
+    teammate_temporal_folds = len(teammate_transitions_by_year)
+    teammate_passed_folds = sum(
+        1 for fold in teammate_transitions_by_year.values()
+        if fold["contexts_passing_sensitivity"] > 0
+    )
+    teammate_validated_cohorts = sum(
+        1 for row in teammate_context_results
+        if row["nominal_available"] and row["sensitivity_passed"]
+    )
+    teammate_sensitivity_passed = (
+        teammate_validated_cohorts > 0
+        and all(
+            (not row["nominal_available"]) or row["sensitivity_passed"]
+            for row in teammate_context_results
         )
     )
     policy = model_spec["validation_policy"]
