@@ -103,8 +103,8 @@ DEFAULT_SPEC: dict[str, Any] = {
         },
         "identification_policy": {
             "causal_claim_allowed": False,
-            "confidence_interval_reported": False,
-            "reason": "season_aggregated_lineups_without_game_level_assignment_or_clusters",
+            "confidence_interval_policy": "game_cluster_bootstrap_if_game_level_support_passes_else_none",
+            "reason": "lineup_selection_is_observational_and_unmeasured_confounding_remains",
         },
     },
 }
