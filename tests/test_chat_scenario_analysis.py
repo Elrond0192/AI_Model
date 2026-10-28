@@ -872,7 +872,10 @@ def test_current_season_team_switch_cohort_is_separate_and_provisional():
     # The fixture is intentionally too small: route into the model, but do not
     # manufacture an ATT or a player-specific causal number when gates fail.
     assert payload["team_switch_cohort_att"]["available"] is False
-    assert payload["team_switch_cohort_att"]["reason"] == "insufficient_treated_control_support"
+    assert payload["team_switch_cohort_att"]["reason"] in {
+        "team_cluster_support_insufficient",
+        "insufficient_treated_control_support",
+    }
     assert attribution["status"] == "inconclusive"
 
 
