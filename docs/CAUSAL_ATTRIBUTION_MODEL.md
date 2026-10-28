@@ -71,6 +71,15 @@ and useful outcome when the data do not identify the effect.
 
 - The reported ATT is a cohort-level observational estimate, not proof of a
   named player's individual causal effect.
+- The teammate-exposure estimand requires the focal player to remain with the
+  same team across the comparison. It tests whether a named new teammate is
+  associated with a change in the focal player's subsequent BB-Rating while
+  the focal player's own team identity stays stable.
+- Team-switch ATT and teammate-exposure ATT are separate estimands and must not
+  be added together. For a player who switches teams, the team-switch effect
+  describes the whole observed move package; it does not isolate the contribution
+  of each new teammate. Such an attribution requires independent, well-supported
+  teammate exposure variation, not merely that a roster changed at the same time.
 - Propensity sensitivity across C values is a model-specification check; it is
   not a complete hidden-confounding sensitivity analysis.
 - Temporal validation of historical cohorts is not randomized validation.
