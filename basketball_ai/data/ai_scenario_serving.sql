@@ -928,6 +928,7 @@ BEGIN
     -- Keep one row per game/team/opponent/five-player lineup for the
     -- additive-adjusted complementarity model. The older SimulationLineupStints
     -- table remains season-aggregated for existing descriptive consumers.
+    IF to_regclass('"AI_Source"."SimulationLineupGameStints"') IS NOT NULL THEN
     INSERT INTO "AI_Source"."SimulationLineupGameStints" (
         game_id, player_ids, team_id, opponent_team_id, league_key, season,
         competition, possessions, points, points_allowed, ortg, drtg, net_rtg
@@ -996,6 +997,9 @@ BEGIN
        AND least(off_possessions, def_possessions) > 0;
 
     GET DIAGNOSTICS v_game_lineup_rows = ROW_COUNT;
+    ELSE
+        v_game_lineup_rows := 0;
+    END IF;
 
     SELECT count(*) INTO v_event_rows
       FROM "AI_Source"."SimulationPbpEvents"
