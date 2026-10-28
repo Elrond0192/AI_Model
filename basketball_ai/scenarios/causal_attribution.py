@@ -868,7 +868,7 @@ def estimate_teammate_exposure_att(
     # replaced with the team-switch estimand.
     if model_spec is None:
         try:
-            from basketball_ai.causal_model.protocol import default_model_spec, load_active_model
+            from basketball_ai.causal_model.protocol import load_active_model
             active = load_active_model()
             base = active["spec"]
             spec = {**base, **base["teammate_exposure"]}
