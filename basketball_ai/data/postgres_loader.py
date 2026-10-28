@@ -524,19 +524,33 @@ def load_scenario_feeds(
             return {**empty, **{key: frame.copy() for key, frame in cached[1].items()}}
 
     def read(feed: str) -> pd.DataFrame:
-        # The governed causal panel currently has no context keys. Do not ever
-        # issue an unbounded read; the engine safely falls back to core history.
+        # The causal panel is bounded on persisted context columns, rather than
+        # loading the table unfiltered. Completed-season estimators must not
+        # consume the in-progress season even when chat asks about the current year.
         if feed == "causal_panel":
-            return pd.DataFrame(columns=_OPTIONAL_COLUMNS[feed])
-        params: dict[str, Any] = {
-            "season_min": int(season) - 3,
-            "season_max": int(season),
-            "competition": str(competition).upper(),
-        }
-        predicates = [
-            "season BETWEEN :season_min AND :season_max",
-            "upper(competition) = :competition",
-        ]
+            season_max = min(int(season), int(pd.Timestamp.utcnow().year) - 1)
+            params: dict[str, Any] = {
+                "season_min": season_max - 3,
+                "season_max": season_max,
+                "competition": str(competition).upper(),
+                "team_switch_source": "team_switch",
+                "teammate_exposure_source": "teammate_exposure",
+            }
+            predicates = [
+                "transition_season BETWEEN :season_min AND :season_max",
+                "upper(competition) = :competition",
+                "source_type IN (:team_switch_source, :teammate_exposure_source)",
+            ]
+        else:
+            params = {
+                "season_min": int(season) - 3,
+                "season_max": int(season),
+                "competition": str(competition).upper(),
+            }
+            predicates = [
+                "season BETWEEN :season_min AND :season_max",
+                "upper(competition) = :competition",
+            ]
         if leagues:
             names = []
             for index, value in enumerate(leagues):
