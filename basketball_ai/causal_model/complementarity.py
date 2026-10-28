@@ -80,10 +80,11 @@ def estimate_lineup_complementarity(
     *,
     focal_player_id: int,
     teammate_player_id: int,
-    minimum_total_lineups: int = 20,
-    minimum_lineup_rows_per_cell: int = 3,
-    minimum_possessions_per_cell: float = 100.0,
-    ridge_alpha: float = 1.0,
+    minimum_total_lineups: int | None = None,
+    minimum_lineup_rows_per_cell: int | None = None,
+    minimum_possessions_per_cell: float | None = None,
+    ridge_alpha: float | None = None,
+    model_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Estimate a regularized player-pair interaction above additive lineup effects.
 
@@ -105,6 +106,57 @@ def estimate_lineup_complementarity(
             focal_player_id=0,
             teammate_player_id=0,
         )
+
+    active_version = "unavailable"
+    release_status = "unavailable"
+    try:
+        if model_spec is None:
+            from basketball_ai.causal_model.protocol import load_active_model
+            active = load_active_model()
+            root_spec = active["spec"]
+            active_version = str(active["model_version"])
+            release_status = str(active["release_status"])
+        else:
+            root_spec = model_spec
+            active_version = str(model_spec.get("model_version", "candidate-validation"))
+            release_status = str(model_spec.get("release_status", "candidate_validation"))
+        complementarity_spec = root_spec.get("lineup_complementarity")
+        if not isinstance(complementarity_spec, dict):
+            raise ValueError("Versioned lineup-complementarity protocol is missing")
+        configured_gates = complementarity_spec.get("gates") or {}
+        configured_hyper = complementarity_spec.get("hyperparameters") or {}
+        configured_feature_version = str(complementarity_spec.get("feature_version", ""))
+        if configured_feature_version != "lineup-pair-interaction-v1":
+            raise ValueError("Unsupported lineup-complementarity feature version")
+        minimum_total_lineups = int(
+            configured_gates["minimum_total_lineups"]
+            if minimum_total_lineups is None else minimum_total_lineups
+        )
+        minimum_lineup_rows_per_cell = int(
+            configured_gates["minimum_lineup_rows_per_cell"]
+            if minimum_lineup_rows_per_cell is None else minimum_lineup_rows_per_cell
+        )
+        minimum_possessions_per_cell = float(
+            configured_gates["minimum_possessions_per_cell"]
+            if minimum_possessions_per_cell is None else minimum_possessions_per_cell
+        )
+        ridge_alpha = float(
+            configured_hyper["ridge_alpha"] if ridge_alpha is None else ridge_alpha
+        )
+        if (
+            minimum_total_lineups < 1
+            or minimum_lineup_rows_per_cell < 1
+            or minimum_possessions_per_cell <= 0
+            or ridge_alpha <= 0
+        ):
+            raise ValueError("Invalid lineup-complementarity gates or regularization")
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        return _unavailable(
+            "causal_attribution_protocol_unavailable:" + str(exc)[:180],
+            focal_player_id=focal_id,
+            teammate_player_id=teammate_id,
+        )
+
     if focal_id == teammate_id:
         return _unavailable(
             "focal_and_teammate_must_be_different_players",
@@ -316,6 +368,13 @@ def estimate_lineup_complementarity(
         "status": "exploratory_adjusted_interaction",
         "available": True,
         "estimand": "additive_adjusted_focal_teammate_lineup_interaction",
+        "causal_model": {
+            "name": "BBallstat Causal Attribution Model",
+            "version": active_version,
+            "release_status": release_status,
+            "complementarity_feature_version": configured_feature_version,
+            "estimator": complementarity_spec.get("estimator"),
+        },
         "focal_player_id": focal_id,
         "teammate_player_id": teammate_id,
         "effect_net_rating_points_per_100_possessions": round(adjusted_effect, 4),
@@ -347,6 +406,7 @@ def estimate_lineup_complementarity(
         "diagnostics": {
             "feature_count": int(features.shape[1]),
             "ridge_alpha": float(ridge_alpha),
+            "configured_gates": dict(configured_gates),
             "weighted_outcome_mean": round(float(np.average(y, weights=sample_weights)), 4),
             "unique_lineup_count": int(len(frame)),
             "teammate_cell_lineups": int(cell_summary["11"]["lineup_rows"]),
