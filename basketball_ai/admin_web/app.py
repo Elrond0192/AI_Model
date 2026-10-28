@@ -2966,6 +2966,7 @@ def run_teammate_support_diagnostics(
     user: dict[str, str] = Depends(_csrf),
 ) -> dict[str, Any]:
     """Audit teammate support by named identity and exact league/competition/season."""
+    _ensure_no_data_onboarding_job()
     global CAUSAL_SUPPORT_DIAGNOSTICS_ACTIVE
     with CAUSAL_REFRESH_LOCK:
         if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
@@ -3588,6 +3589,17 @@ def _onboarding_run_model_step(
 ) -> bool:
     _check_data_onboarding_cancelled()
     event = _new_cancel_event(cancel_key)
+    with STATE.lock:
+        getattr(STATE, state_attribute).update(
+            status="queued",
+            stage="In coda",
+            progress=0,
+            message=f"{label}: job accodato dal flusso completo.",
+            error=None,
+            cancel_requested=False,
+            started_at=_utcnow(),
+            finished_at=None,
+        )
     _set_data_onboarding(
         stage=label,
         progress=progress,
@@ -3779,6 +3791,15 @@ def _run_data_onboarding(
         ):
             _check_data_onboarding_cancelled()
             CAUSAL_REFRESH_CANCEL_EVENT.clear()
+            with CAUSAL_REFRESH_LOCK:
+                if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
+                    raise RuntimeError("Un refresh causale separato è già in esecuzione.")
+                CAUSAL_REFRESH_JOB.update(
+                    status="queued", kind=kind, stage="In coda", progress=0,
+                    message=f"{label} accodato dal flusso completo.",
+                    results=[], summary=None, error=None,
+                    cancel_requested=False, started_at=_utcnow(), finished_at=None,
+                )
             _set_data_onboarding(
                 stage=label,
                 progress=progress,
@@ -3786,9 +3807,6 @@ def _run_data_onboarding(
                 active_cancel_key="causal-panels",
             )
             _check_data_onboarding_cancelled()
-            with CAUSAL_REFRESH_LOCK:
-                if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
-                    raise RuntimeError("Un refresh causale separato è già in esecuzione.")
             causal_errors: list[BaseException] = []
 
             def _run_causal_refresh(kind_value: str = kind) -> None:
