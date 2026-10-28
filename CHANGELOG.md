@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 ### Changed
+- Add one sequenced Model Releases workflow for onboarding new leagues/seasons: optionally rebuild canonical SQL contracts, refresh each selected season, reload canonical data, refresh both causal cohorts, and train BB-Rating calibration, BB Prediction Model, Future Performance and Causal Attribution candidates; the workflow records per-step status, supports cooperative cancellation and never promotes releases automatically.
 - Consolidate causal cohort refresh and teammate-support diagnostics inside the Causal Attribution Model panel, removing the duplicate standalone “Refresh pannelli causali” section while preserving the existing operations and API handlers.
 
 ### Added
