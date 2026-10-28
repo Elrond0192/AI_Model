@@ -731,16 +731,32 @@ def estimate_team_switch_att(
     """
     try:
         if model_spec is None:
-            from basketball_ai.causal_model.protocol import load_active_model
+            from basketball_ai.causal_model.protocol import default_model_spec, load_active_model
 
-            active = load_active_model()
-            spec = active["spec"]
-            model_version = active["model_version"]
-            release_status = active["release_status"]
+            if treatment_label == "team_switch":
+                active = load_active_model()
+                spec = active["spec"]
+                model_version = active["model_version"]
+                release_status = active["release_status"]
+            else:
+                # The first release is validated for the team-switch estimand
+                # only. Keep the separate same-team context estimand on the
+                # built-in protocol rather than falsely attributing it to the
+                # promoted team-switch release.
+                spec = default_model_spec()
+                model_version = "builtin-1.0.0"
+                release_status = "builtin_estimand_not_released"
         else:
             spec = model_spec
             model_version = str(spec.get("model_version", "1.0.0"))
             release_status = "candidate_validation"
+            expected_estimand = (
+                "average_treatment_effect_on_treated_team_switchers"
+                if treatment_label == "team_switch"
+                else "average_treatment_effect_on_treated_team_context_decliners"
+            )
+            if spec.get("estimand") != expected_estimand:
+                return _unavailable("causal_model_estimand_mismatch")
         configured_c = (spec.get("hyperparameters") or {}).get("propensity_c", 0.5)
         resolved_c = float(configured_c if propensity_c is None else propensity_c)
         if not np.isfinite(resolved_c) or resolved_c <= 0:
