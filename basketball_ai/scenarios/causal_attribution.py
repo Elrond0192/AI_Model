@@ -811,7 +811,7 @@ def estimate_teammate_exposure_att(
     panel: pd.DataFrame,
     *,
     teammate_global_id: str | None = None,
-    require_pretrend_validation: bool = False,
+    require_pretrend_validation: bool = True,
     propensity_c: float | None = None,
     model_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
