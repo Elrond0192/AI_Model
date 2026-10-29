@@ -103,8 +103,10 @@ def train_causal_attribution_candidate(
     # or competitions. Sensitivity is computed only within the same cohort.
     transitions_by_year: dict[int, dict[str, Any]] = {}
     context_results: list[dict[str, Any]] = []
+    observed_team_transition_seasons: set[int] = set()
     teammate_transitions_by_year: dict[int, dict[str, Any]] = {}
     teammate_context_results: list[dict[str, Any]] = []
+    observed_teammate_transition_seasons: set[int] = set()
     total = max(1, len(contexts) * len(years))
     completed = 0
 
@@ -144,6 +146,10 @@ def train_causal_attribution_candidate(
             ].copy()
             if panel.empty:
                 continue
+            observed_team_transition_seasons.update(
+                int(value)
+                for value in pd.to_numeric(panel["transition_season"], errors="coerce").dropna()
+            )
 
             nominal = None
             variants: list[dict[str, Any]] = []
@@ -254,7 +260,13 @@ def train_causal_attribution_candidate(
             panel = panel[
                 pd.to_numeric(panel["transition_season"], errors="coerce") <= transition_year
             ].copy()
-            if panel.empty or "teammate_global_id" not in panel.columns:
+            if panel.empty:
+                continue
+            observed_teammate_transition_seasons.update(
+                int(value)
+                for value in pd.to_numeric(panel["transition_season"], errors="coerce").dropna()
+            )
+            if "teammate_global_id" not in panel.columns:
                 continue
             named_ids = sorted(
                 str(value).strip()
@@ -343,6 +355,7 @@ def train_causal_attribution_candidate(
                     fold["contexts_passing_sensitivity"] += 1
 
     temporal_folds = len(transitions_by_year)
+    distinct_transition_seasons = len(observed_team_transition_seasons)
     passed_folds = sum(
         1 for fold in transitions_by_year.values()
         if fold["contexts_passing_sensitivity"] > 0
@@ -354,6 +367,7 @@ def train_causal_attribution_candidate(
     sensitivity_status = _overall_sensitivity_status(context_results)
     sensitivity_passed = sensitivity_status == "passed"
     teammate_temporal_folds = len(teammate_transitions_by_year)
+    distinct_teammate_transition_seasons = len(observed_teammate_transition_seasons)
     teammate_passed_folds = sum(
         1 for fold in teammate_transitions_by_year.values()
         if fold["contexts_passing_sensitivity"] > 0
@@ -369,6 +383,8 @@ def train_causal_attribution_candidate(
     failures: list[str] = []
     if temporal_folds < int(policy["minimum_temporal_folds"]):
         failures.append("insufficient_temporal_folds")
+    if distinct_transition_seasons < int(policy["minimum_distinct_transition_seasons"]):
+        failures.append("insufficient_distinct_transition_seasons")
     if validated_cohorts < int(policy["minimum_distinct_context_season_cohorts"]):
         failures.append("insufficient_validated_context_season_cohorts")
     if passed_folds < int(policy["minimum_passed_folds"]):
@@ -379,6 +395,8 @@ def train_causal_attribution_candidate(
         failures.append("team_switch_propensity_specification_sensitivity_not_evaluable")
     if teammate_temporal_folds < int(policy["minimum_temporal_folds"]):
         failures.append("insufficient_teammate_temporal_folds")
+    if distinct_teammate_transition_seasons < int(policy["minimum_distinct_transition_seasons"]):
+        failures.append("insufficient_distinct_teammate_transition_seasons")
     if teammate_validated_cohorts < int(policy["minimum_distinct_context_teammate_cohorts"]):
         failures.append("insufficient_validated_context_teammate_cohorts")
     if teammate_passed_folds < int(policy["minimum_passed_folds"]):
@@ -396,7 +414,9 @@ def train_causal_attribution_candidate(
     validation = {
         "method": "historical_transition_cohort_temporal_validation",
         "temporal_folds": int(temporal_folds),
-        "distinct_transition_seasons": int(temporal_folds),
+        "validation_cutoffs": int(temporal_folds),
+        "distinct_transition_seasons": int(distinct_transition_seasons),
+        "observed_transition_seasons": sorted(observed_team_transition_seasons),
         "passed_folds": int(passed_folds),
         "validated_context_season_cohorts": int(validated_cohorts),
         "propensity_specification_sensitivity_passed": bool(sensitivity_passed),
@@ -408,7 +428,9 @@ def train_causal_attribution_candidate(
         "teammate_exposure": {
             "method": "named_teammate_historical_transition_cohort_temporal_validation",
             "temporal_folds": int(teammate_temporal_folds),
-            "distinct_transition_seasons": int(teammate_temporal_folds),
+            "validation_cutoffs": int(teammate_temporal_folds),
+            "distinct_transition_seasons": int(distinct_teammate_transition_seasons),
+            "observed_transition_seasons": sorted(observed_teammate_transition_seasons),
             "passed_folds": int(teammate_passed_folds),
             "validated_context_teammate_cohorts": int(teammate_validated_cohorts),
             "propensity_specification_sensitivity_passed": bool(teammate_sensitivity_passed),

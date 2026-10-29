@@ -38,6 +38,32 @@ def _passing_artifact():
     }
 
 
+def test_protocol_accepts_existing_v1_1_promoted_release():
+    artifact = _passing_artifact()
+    legacy_features = [
+        "baseline_bb_rating",
+        "pretrend_delta_bb_rating",
+        "minutes_pre",
+        "usage_pre",
+        "age_pre",
+        "team_strength_pre",
+        "team_strength_pre_missing",
+        "role_pre",
+        "transition_season",
+    ]
+    artifact["model_version"] = "1.1.0"
+    artifact["feature_version"] = "causal-team-switch-pre-treatment-v1"
+    artifact["spec"]["feature_version"] = "causal-team-switch-pre-treatment-v1"
+    artifact["spec"]["features"] = legacy_features
+    artifact["spec"]["teammate_exposure"]["feature_version"] = (
+        "causal-team-switch-pre-treatment-v1"
+    )
+    artifact["spec"]["teammate_exposure"]["features"] = legacy_features.copy()
+    status = validate_model_artifact(artifact)
+    assert status["valid"] is True
+    assert status["feature_version"] == "causal-team-switch-pre-treatment-v1"
+
+
 def test_protocol_artifact_must_pass_temporal_and_sensitivity_gates():
     artifact = _passing_artifact()
     assert validate_model_artifact(artifact)["valid"] is True

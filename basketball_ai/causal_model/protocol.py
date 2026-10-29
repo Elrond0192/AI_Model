@@ -17,6 +17,18 @@ MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
 MODEL_VERSION = "1.2.0"
 FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
+LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
+LEGACY_FEATURES = [
+    "baseline_bb_rating",
+    "pretrend_delta_bb_rating",
+    "minutes_pre",
+    "usage_pre",
+    "age_pre",
+    "team_strength_pre",
+    "team_strength_pre_missing",
+    "role_pre",
+    "transition_season",
+]
 
 DEFAULT_SPEC: dict[str, Any] = {
     "estimand": "average_treatment_effect_on_treated_team_switchers",
@@ -175,20 +187,33 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         return {"valid": False, "reason": "Versioned causal protocol spec is missing"}
     if spec.get("estimator") != DEFAULT_SPEC["estimator"]:
         return {"valid": False, "reason": "Unsupported causal estimator"}
-    if spec.get("feature_version") != FEATURE_VERSION:
+    feature_version = spec.get("feature_version")
+    if feature_version == FEATURE_VERSION:
+        expected_features = DEFAULT_SPEC["features"]
+        expected_teammate_features = DEFAULT_SPEC["teammate_exposure"]["features"]
+    elif feature_version == LEGACY_FEATURE_VERSION:
+        expected_features = LEGACY_FEATURES
+        expected_teammate_features = LEGACY_FEATURES
+    else:
         return {"valid": False, "reason": "Causal feature contract version is incompatible"}
+    if artifact.get("feature_version") not in (None, feature_version):
+        return {"valid": False, "reason": "Artifact and specification feature versions disagree"}
     if spec.get("target_scale") != [1, 100]:
         return {"valid": False, "reason": "Causal outcome must use canonical BB-Rating scale 1–100"}
     if spec.get("estimand") != DEFAULT_SPEC["estimand"]:
         return {"valid": False, "reason": "Unsupported causal estimand"}
     if spec.get("target") != DEFAULT_SPEC["target"]:
         return {"valid": False, "reason": "Causal outcome definition is incompatible"}
-    if spec.get("features") != DEFAULT_SPEC["features"]:
+    if spec.get("features") != expected_features:
         return {"valid": False, "reason": "Causal pre-treatment feature contract is incompatible"}
     teammate_spec = spec.get("teammate_exposure")
     if not isinstance(teammate_spec, dict):
         return {"valid": False, "reason": "Versioned teammate-exposure estimand is missing"}
     for key, expected in DEFAULT_SPEC["teammate_exposure"].items():
+        if key == "feature_version":
+            expected = feature_version
+        elif key == "features":
+            expected = expected_teammate_features
         if key not in teammate_spec or teammate_spec[key] != expected:
             return {"valid": False, "reason": f"Invalid teammate-exposure protocol field: {key}"}
     complementarity_spec = spec.get("lineup_complementarity")
@@ -249,7 +274,7 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         "valid": True,
         "model": MODEL_SLUG,
         "version": str(artifact["model_version"]),
-        "feature_version": FEATURE_VERSION,
+        "feature_version": str(spec.get("feature_version")),
         "promotion_gate_passed": True,
         "validation": validation,
     }
