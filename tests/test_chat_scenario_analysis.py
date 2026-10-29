@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 from pydantic import ValidationError
@@ -613,9 +614,9 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
             "baseline_bb_rating": 50.0 + (baseline_index % 10),
             "pretrend_delta_bb_rating": 0.0,
             "pretrend_placebo_delta_bb_rating": 0.0,
-            "minutes_pre": 20.0 + (baseline_index % 12),
-            "usage_pre": 0.15 + (baseline_index % 5) * 0.01,
-            "age_pre": 20.0 + (baseline_index % 15),
+            "minutes_pre": np.nan if index in {0, 40} else 20.0 + (baseline_index % 12),
+            "usage_pre": np.nan if index in {1, 41} else 0.15 + (baseline_index % 5) * 0.01,
+            "age_pre": np.nan if index in {2, 42} else 20.0 + (baseline_index % 15),
             "team_strength_pre": -4.0 + (baseline_index % 9),
             "team_pre_id": baseline_index % 20,
             "team_post_id": baseline_index % 20,

@@ -15,23 +15,29 @@ Model. It does not replace the canonical 1–100 BB-Rating outcome, and it does
 not turn descriptive team-context associations into causal evidence.
 
 This release versions the estimand, input contract, nuisance estimators,
-hyperparameters, statistical gates and validation policy. It is not one global
-coefficient vector. Propensity and outcome nuisance regressions are fitted
-within the target cohort because treatment assignment and outcome relationships
-may vary materially by context. The cohort is the comparison population; the
-versioned protocol is the model contract governing that comparison.
+hyperparameters, statistical gates and validation policy. Version 1.2.0 keeps
+the model as a protocol rather than a global coefficient vector. Propensity and
+outcome nuisance regressions are fitted within the target cohort because
+treatment assignment and outcome relationships may vary materially by context.
+The cohort is the comparison population; the versioned protocol is the model
+contract governing that comparison.
 
 ## Candidate lifecycle
 
 1. In **Model Releases**, choose **Valida / crea candidate** under Causal
    Attribution Model. The job uses the selected PostgreSQL profile and canonical
    BB-Rating engine, and excludes the current in-progress season.
-2. The job validates two separate estimands. Team-switch cohorts compare movers
-   with non-movers in one league/competition/transition season. Teammate-exposure
-   cohorts are additionally split by canonical teammate identity; a focal player
-   exposed to several new teammates is never counted several times inside one
-   named-teammate ATT. Each cohort is evaluated under the pre-registered doubly
-   robust ATT and sensitivity values C = 0.25, 0.5 and 1.0.
+2. The job validates two separate estimands. Each temporal cutoff uses an
+   expanding historical panel from its canonical builder: one latest eligible
+   transition per focal player, with no outcome later than the cutoff. The
+   team-switch validator must retain this full eligible panel rather than
+   narrowing it to the exact cutoff year, which can leave too few treated rows
+   and team clusters. Cohorts remain separated by league and competition.
+   Teammate-exposure cohorts are additionally split by canonical teammate
+   identity; a focal player exposed to several new teammates is never counted
+   several times inside one named-teammate ATT. Each cohort is evaluated under
+   the pre-registered doubly robust ATT and sensitivity values C = 0.25, 0.5
+   and 1.0.
    At chat time, the API also discovers all newly exposed canonical teammates for
    the focal player in the exact requested transition and returns a separate
    cohort estimate for each teammate. It never silently substitutes a different
@@ -52,7 +58,7 @@ versioned protocol is the model contract governing that comparison.
    fails validation, the causal estimator fails closed rather than silently
    accepting it.
 
-## Promotion gates in version 1.1.0
+## Promotion gates in version 1.2.0
 
 Each cohort must pass the existing strict support and identification checks:
 minimum 60 rows, at least 20 treated and 20 controls, propensity overlap
@@ -63,9 +69,14 @@ the required support, balance and 95% confidence interval within +/-2
 BB-Rating points.
 
 Both mechanisms must independently demonstrate at least five historical
-transition-year folds, at least eight supported context-season cohorts with
-passing propensity sensitivity, and at least three transition years with a
-passing cohort. For teammate exposure, each cohort is specific to one named
+validation cutoffs, at least eight supported context-season cohorts with
+passing propensity sensitivity, and at least three cutoffs with a passing cohort.
+Version 1.2.0 retains otherwise eligible rows when pre-treatment minutes, usage
+or age are missing, using median imputation paired with explicit missingness
+indicators; baseline BB-Rating and the outcome are never imputed. A propensity
+sensitivity check is marked “not evaluable” when comparable estimates are not
+available for all configured C values; that state still blocks promotion, but
+is not misreported as measured instability. For teammate exposure, each cohort is specific to one named
 canonical teammate in addition to league, competition and transition season.
 Supported cohorts must have effects within 3 BB-Rating points across the
 configured propensity C values. These thresholds are pre-registered in the

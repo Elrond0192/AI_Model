@@ -29,6 +29,39 @@ def _check(cancel_check: Callable[[], None] | None) -> None:
         cancel_check()
 
 
+def _sensitivity_status(
+    nominal: dict[str, Any] | None,
+    variants: list[dict[str, Any]],
+    c_values: list[float],
+    spread_limit: float,
+) -> tuple[str, float | None]:
+    """Separate an unavailable sensitivity check from a measured instability."""
+    if not nominal or not nominal.get("available"):
+        return "not_evaluable", None
+    effects = [
+        float(item["effect_bb_rating_points"])
+        for item in variants
+        if item.get("available") and item.get("effect_bb_rating_points") is not None
+    ]
+    if len(effects) != len(c_values):
+        return "not_evaluable", None
+    spread = max(effects) - min(effects)
+    return ("passed" if spread <= spread_limit else "failed"), round(spread, 4)
+
+
+def _overall_sensitivity_status(rows: list[dict[str, Any]]) -> str:
+    """Aggregate only true sensitivity evaluations; supported but unevaluable cohorts block."""
+    nominal_rows = [row for row in rows if row.get("nominal_available")]
+    if not nominal_rows:
+        return "not_evaluable"
+    statuses = [row.get("sensitivity_status", "not_evaluable") for row in nominal_rows]
+    if "failed" in statuses:
+        return "failed"
+    if any(status != "passed" for status in statuses):
+        return "not_evaluable"
+    return "passed"
+
+
 def train_causal_attribution_candidate(
     data: dict[str, Any],
     model_root: str | Path,
@@ -70,8 +103,10 @@ def train_causal_attribution_candidate(
     # or competitions. Sensitivity is computed only within the same cohort.
     transitions_by_year: dict[int, dict[str, Any]] = {}
     context_results: list[dict[str, Any]] = []
+    observed_team_transition_seasons: set[int] = set()
     teammate_transitions_by_year: dict[int, dict[str, Any]] = {}
     teammate_context_results: list[dict[str, Any]] = []
+    observed_teammate_transition_seasons: set[int] = set()
     total = max(1, len(contexts) * len(years))
     completed = 0
 
@@ -101,11 +136,20 @@ def train_causal_attribution_candidate(
             )
             if not isinstance(panel, pd.DataFrame) or panel.empty or "transition_season" not in panel:
                 continue
+            # Validate the same expanding historical risk set used at inference:
+            # one latest eligible transition per canonical player, with no outcome
+            # later than this cutoff. Restricting this snapshot to only the exact
+            # transition season discarded older complete histories and left strict
+            # support gates unreachable in many league/competition contexts.
             panel = panel[
-                pd.to_numeric(panel["transition_season"], errors="coerce") == transition_year
+                pd.to_numeric(panel["transition_season"], errors="coerce") <= transition_year
             ].copy()
             if panel.empty:
                 continue
+            observed_team_transition_seasons.update(
+                int(value)
+                for value in pd.to_numeric(panel["transition_season"], errors="coerce").dropna()
+            )
 
             nominal = None
             variants: list[dict[str, Any]] = []
@@ -131,16 +175,10 @@ def train_causal_attribution_candidate(
 
             if nominal is None:
                 continue
-            valid_effects = [
-                float(item["effect_bb_rating_points"])
-                for item in variants
-                if item["available"] and item["effect_bb_rating_points"] is not None
-            ]
-            all_variants_pass = (
-                len(valid_effects) == len(c_values)
-                and (max(valid_effects) - min(valid_effects) <= spread_limit)
-                and bool(nominal.get("available"))
+            sensitivity_status, sensitivity_spread = _sensitivity_status(
+                nominal, variants, c_values, spread_limit
             )
+            all_variants_pass = sensitivity_status == "passed"
             row = {
                 "league_id": int(league_id),
                 "league_key": (
@@ -149,17 +187,23 @@ def train_causal_attribution_candidate(
                     else str(league_id)
                 ),
                 "competition": competition,
-                "transition_season": int(transition_year),
+                # This is the validation cutoff; rows in the expanding panel
+                # can represent earlier eligible transition seasons as well.
+                "validation_cutoff_season": int(transition_year),
+                "transition_season": int(transition_year),  # backward-compatible report field
+                "observed_transition_seasons": sorted({
+                    int(value) for value in pd.to_numeric(
+                        panel["transition_season"], errors="coerce"
+                    ).dropna().tolist()
+                }),
                 "panel_rows": int(len(panel)),
                 "nominal_available": bool(nominal.get("available")),
                 "nominal_effect_bb_rating_points": nominal.get("effect_bb_rating_points"),
                 "nominal_ci_95": nominal.get("confidence_interval_95"),
                 "nominal_reason": nominal.get("reason"),
                 "sensitivity_passed": bool(all_variants_pass),
-                "sensitivity_effect_spread_bb_rating_points": (
-                    round(max(valid_effects) - min(valid_effects), 4)
-                    if len(valid_effects) == len(c_values) else None
-                ),
+                "sensitivity_status": sensitivity_status,
+                "sensitivity_effect_spread_bb_rating_points": sensitivity_spread,
                 "variants": variants,
             }
             context_results.append(row)
@@ -216,7 +260,13 @@ def train_causal_attribution_candidate(
             panel = panel[
                 pd.to_numeric(panel["transition_season"], errors="coerce") <= transition_year
             ].copy()
-            if panel.empty or "teammate_global_id" not in panel.columns:
+            if panel.empty:
+                continue
+            observed_teammate_transition_seasons.update(
+                int(value)
+                for value in pd.to_numeric(panel["transition_season"], errors="coerce").dropna()
+            )
+            if "teammate_global_id" not in panel.columns:
                 continue
             named_ids = sorted(
                 str(value).strip()
@@ -260,16 +310,10 @@ def train_causal_attribution_candidate(
                         nominal = result
                 if nominal is None:
                     continue
-                valid_effects = [
-                    float(item["effect_bb_rating_points"])
-                    for item in variants
-                    if item["available"] and item["effect_bb_rating_points"] is not None
-                ]
-                sensitivity_ok = (
-                    len(valid_effects) == len(c_values)
-                    and max(valid_effects) - min(valid_effects) <= spread_limit
-                    and bool(nominal.get("available"))
+                sensitivity_status, sensitivity_spread = _sensitivity_status(
+                    nominal, variants, c_values, spread_limit
                 )
+                sensitivity_ok = sensitivity_status == "passed"
                 row = {
                     "league_id": int(league_id),
                     "league_key": (
@@ -293,10 +337,8 @@ def train_causal_attribution_candidate(
                     "nominal_ci_95": nominal.get("confidence_interval_95"),
                     "nominal_reason": nominal.get("reason"),
                     "sensitivity_passed": bool(sensitivity_ok),
-                    "sensitivity_effect_spread_bb_rating_points": (
-                        round(max(valid_effects) - min(valid_effects), 4)
-                        if len(valid_effects) == len(c_values) else None
-                    ),
+                    "sensitivity_status": sensitivity_status,
+                    "sensitivity_effect_spread_bb_rating_points": sensitivity_spread,
                     "variants": variants,
                 }
                 teammate_context_results.append(row)
@@ -313,6 +355,7 @@ def train_causal_attribution_candidate(
                     fold["contexts_passing_sensitivity"] += 1
 
     temporal_folds = len(transitions_by_year)
+    distinct_transition_seasons = len(observed_team_transition_seasons)
     passed_folds = sum(
         1 for fold in transitions_by_year.values()
         if fold["contexts_passing_sensitivity"] > 0
@@ -321,14 +364,10 @@ def train_causal_attribution_candidate(
         1 for row in context_results
         if row["nominal_available"] and row["sensitivity_passed"]
     )
-    sensitivity_passed = (
-        validated_cohorts > 0
-        and all(
-            (not row["nominal_available"]) or row["sensitivity_passed"]
-            for row in context_results
-        )
-    )
+    sensitivity_status = _overall_sensitivity_status(context_results)
+    sensitivity_passed = sensitivity_status == "passed"
     teammate_temporal_folds = len(teammate_transitions_by_year)
+    distinct_teammate_transition_seasons = len(observed_teammate_transition_seasons)
     teammate_passed_folds = sum(
         1 for fold in teammate_transitions_by_year.values()
         if fold["contexts_passing_sensitivity"] > 0
@@ -338,31 +377,34 @@ def train_causal_attribution_candidate(
         for row in teammate_context_results
         if row["nominal_available"] and row["sensitivity_passed"]
     })
-    teammate_sensitivity_passed = (
-        teammate_validated_cohorts > 0
-        and all(
-            (not row["nominal_available"]) or row["sensitivity_passed"]
-            for row in teammate_context_results
-        )
-    )
+    teammate_sensitivity_status = _overall_sensitivity_status(teammate_context_results)
+    teammate_sensitivity_passed = teammate_sensitivity_status == "passed"
     policy = model_spec["validation_policy"]
     failures: list[str] = []
     if temporal_folds < int(policy["minimum_temporal_folds"]):
         failures.append("insufficient_temporal_folds")
+    if distinct_transition_seasons < int(policy["minimum_distinct_transition_seasons"]):
+        failures.append("insufficient_distinct_transition_seasons")
     if validated_cohorts < int(policy["minimum_distinct_context_season_cohorts"]):
         failures.append("insufficient_validated_context_season_cohorts")
     if passed_folds < int(policy["minimum_passed_folds"]):
         failures.append("insufficient_passing_transition_seasons")
-    if not sensitivity_passed:
+    if sensitivity_status == "failed":
         failures.append("team_switch_propensity_specification_sensitivity_failed")
+    elif sensitivity_status == "not_evaluable":
+        failures.append("team_switch_propensity_specification_sensitivity_not_evaluable")
     if teammate_temporal_folds < int(policy["minimum_temporal_folds"]):
         failures.append("insufficient_teammate_temporal_folds")
+    if distinct_teammate_transition_seasons < int(policy["minimum_distinct_transition_seasons"]):
+        failures.append("insufficient_distinct_teammate_transition_seasons")
     if teammate_validated_cohorts < int(policy["minimum_distinct_context_teammate_cohorts"]):
         failures.append("insufficient_validated_context_teammate_cohorts")
     if teammate_passed_folds < int(policy["minimum_passed_folds"]):
         failures.append("insufficient_passing_teammate_transition_seasons")
-    if not teammate_sensitivity_passed:
+    if teammate_sensitivity_status == "failed":
         failures.append("teammate_propensity_specification_sensitivity_failed")
+    elif teammate_sensitivity_status == "not_evaluable":
+        failures.append("teammate_propensity_specification_sensitivity_not_evaluable")
 
     _check(cancel_check)
     now = datetime.now(timezone.utc)
@@ -372,10 +414,13 @@ def train_causal_attribution_candidate(
     validation = {
         "method": "historical_transition_cohort_temporal_validation",
         "temporal_folds": int(temporal_folds),
-        "distinct_transition_seasons": int(temporal_folds),
+        "validation_cutoffs": int(temporal_folds),
+        "distinct_transition_seasons": int(distinct_transition_seasons),
+        "observed_transition_seasons": sorted(observed_team_transition_seasons),
         "passed_folds": int(passed_folds),
         "validated_context_season_cohorts": int(validated_cohorts),
         "propensity_specification_sensitivity_passed": bool(sensitivity_passed),
+        "propensity_specification_sensitivity_status": sensitivity_status,
         "maximum_allowed_effect_spread_bb_rating_points": spread_limit,
         "sensitivity_c_values": c_values,
         "transition_seasons": list(transitions_by_year.values()),
@@ -383,10 +428,13 @@ def train_causal_attribution_candidate(
         "teammate_exposure": {
             "method": "named_teammate_historical_transition_cohort_temporal_validation",
             "temporal_folds": int(teammate_temporal_folds),
-            "distinct_transition_seasons": int(teammate_temporal_folds),
+            "validation_cutoffs": int(teammate_temporal_folds),
+            "distinct_transition_seasons": int(distinct_teammate_transition_seasons),
+            "observed_transition_seasons": sorted(observed_teammate_transition_seasons),
             "passed_folds": int(teammate_passed_folds),
             "validated_context_teammate_cohorts": int(teammate_validated_cohorts),
             "propensity_specification_sensitivity_passed": bool(teammate_sensitivity_passed),
+            "propensity_specification_sensitivity_status": teammate_sensitivity_status,
             "maximum_allowed_effect_spread_bb_rating_points": spread_limit,
             "sensitivity_c_values": c_values,
             "transition_seasons": list(teammate_transitions_by_year.values()),

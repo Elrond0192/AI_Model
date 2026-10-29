@@ -164,6 +164,7 @@ def _estimate_team_switch_att_impl(
     focus_global_id: str | None = None,
     treatment_label: str = "team_switch",
     propensity_c: float = 0.5,
+    include_missing_pre_treatment_covariates: bool = False,
 ) -> dict[str, Any]:
     """Estimate a doubly robust ATT on next-season BB-Rating change.
 
@@ -196,13 +197,34 @@ def _estimate_team_switch_att_impl(
     ):
         frame[col] = pd.to_numeric(frame[col], errors="coerce")
     frame["role_pre"] = frame["role_pre"].fillna("unknown").astype(str).str.strip().replace("", "unknown")
-    frame = frame.replace([np.inf, -np.inf], np.nan).dropna(subset=[
-        "global_id", "treatment", "outcome", "baseline_bb_rating",
-        "minutes_pre", "usage_pre", "age_pre", "transition_season",
-    ])
+    frame = frame.replace([np.inf, -np.inf], np.nan)
+    complete_case_columns = [
+        "global_id", "treatment", "outcome", "baseline_bb_rating", "transition_season",
+    ]
+    if not include_missing_pre_treatment_covariates:
+        complete_case_columns.extend(["minutes_pre", "usage_pre", "age_pre"])
+    frame = frame.dropna(subset=complete_case_columns)
     frame = frame[frame["treatment"].isin([0, 1])].drop_duplicates("global_id", keep="last")
     if frame.empty:
         return _unavailable("causal_panel_has_no_complete_outcomes")
+
+    # Version 1.2 keeps valid treatment/outcome rows when a pre-treatment
+    # covariate is missing. Median imputation is paired with a missingness flag,
+    # so missing source history is visible to the propensity/outcome models.
+    # Outcomes and baseline BB-Rating are never imputed.
+    if include_missing_pre_treatment_covariates:
+        for column in ("minutes_pre", "usage_pre", "age_pre"):
+            missing = frame[column].isna()
+            observed_median = frame[column].median(skipna=True)
+            if pd.isna(observed_median) or not math.isfinite(float(observed_median)):
+                return _unavailable(
+                    "pre_treatment_covariate_history_unavailable:" + column,
+                    rows=len(frame),
+                    treated=int(frame["treatment"].sum()),
+                    control=int((1 - frame["treatment"]).sum()),
+                )
+            frame[column + "_missing"] = missing.astype(float)
+            frame[column] = frame[column].fillna(float(observed_median))
 
     # Keep rows without a historical team-strength value, while making that
     # missingness explicit in the model. This does not fabricate an observed
@@ -239,6 +261,10 @@ def _estimate_team_switch_att_impl(
             "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
             "team_strength_pre", "team_strength_pre_missing", "transition_season",
         ]
+        if include_missing_pre_treatment_covariates:
+            base_numeric_covariates.extend([
+                "minutes_pre_missing", "usage_pre_missing", "age_pre_missing",
+            ])
         if treatment_label in {"team_switch", "teammate_exposure"}:
             if "pretrend_delta_bb_rating" not in frame.columns:
                 return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
@@ -265,6 +291,10 @@ def _estimate_team_switch_att_impl(
             "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
             "team_strength_pre", "team_strength_pre_missing", "transition_season",
         ]
+        if include_missing_pre_treatment_covariates:
+            numeric_covariates.extend([
+                "minutes_pre_missing", "usage_pre_missing", "age_pre_missing",
+            ])
 
     role_dummies = pd.get_dummies(frame["role_pre"], prefix="role", drop_first=True, dtype=float)
     covariate_frame = pd.concat(
@@ -791,6 +821,9 @@ def estimate_team_switch_att(
             focus_global_id=focus_global_id,
             treatment_label=treatment_label,
             propensity_c=resolved_c,
+            include_missing_pre_treatment_covariates=bool({
+                "minutes_pre_missing", "usage_pre_missing", "age_pre_missing"
+            }.intersection(spec.get("features") or [])),
         )
         result["causal_model"] = {
             "name": "BBallstat Causal Attribution Model",

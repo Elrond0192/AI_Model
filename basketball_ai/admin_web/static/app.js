@@ -551,18 +551,18 @@ async function renderModelReleases(){
     const output=current.output||{};
     const validation=output.validation||{};
     const teammate=validation.teammate_exposure||{};
-    const gateStatus=value=>value===true?'SUPERATA':value===false?'NON SUPERATA':'—';
+    const gateStatus=(value,status)=>value===true?'SUPERATA':status==='not_evaluable'?'NON VALUTABILE':value===false?'NON SUPERATA':'—';
     const rows=[
       ['Stato training',current.status||'idle'],
       ['Versione candidate',output.model_version||'—'],
       ['TEAM · stagioni temporali valutate',validation.temporal_folds??'—'],
       ['TEAM · coorti validate',validation.validated_context_season_cohorts??'—'],
       ['TEAM · stagioni con gate superati',validation.passed_folds??'—'],
-      ['TEAM · sensibilità modello',gateStatus(validation.propensity_specification_sensitivity_passed)],
+      ['TEAM · sensibilità modello',gateStatus(validation.propensity_specification_sensitivity_passed,validation.propensity_specification_sensitivity_status)],
       ['COMPAGNI · stagioni temporali valutate',teammate.temporal_folds??'—'],
       ['COMPAGNI · coorti nuovo-compagno validate',teammate.validated_context_teammate_cohorts??'—'],
       ['COMPAGNI · stagioni con gate superati',teammate.passed_folds??'—'],
-      ['COMPAGNI · sensibilità modello',gateStatus(teammate.propensity_specification_sensitivity_passed)],
+      ['COMPAGNI · sensibilità modello',gateStatus(teammate.propensity_specification_sensitivity_passed,teammate.propensity_specification_sensitivity_status)],
       ['Promozione consentita (entrambi i meccanismi)',output.promotion_gate_passed===true?'SÌ':output.promotion_gate_passed===false?'NO':'—']
     ];
     if(causalModelJobNode){
