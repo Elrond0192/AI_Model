@@ -291,6 +291,10 @@ def _estimate_team_switch_att_impl(
             "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre",
             "team_strength_pre", "team_strength_pre_missing", "transition_season",
         ]
+        if include_missing_pre_treatment_covariates:
+            numeric_covariates.extend([
+                "minutes_pre_missing", "usage_pre_missing", "age_pre_missing",
+            ])
 
     role_dummies = pd.get_dummies(frame["role_pre"], prefix="role", drop_first=True, dtype=float)
     covariate_frame = pd.concat(

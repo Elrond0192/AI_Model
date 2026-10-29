@@ -248,6 +248,7 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
 
     monkeypatch.setattr(training, "BBRatingEngine", FakeRatingEngine)
     monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
+
     def fake_team_switch_estimator(panel, **kwargs):
         team_panel_sizes.append(len(panel))
         return fake_estimator(panel, **kwargs)
