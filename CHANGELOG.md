@@ -17,6 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 - Fix the league/season onboarding SQL-contract checkbox sizing so it stays a native 16×16 control instead of expanding to the full input width.
+- Correct causal temporal validation to use the expanding history visible at each cutoff instead of restricting team-switch estimates to one thin transition-season slice; keep league/competition cohorts separate.
+- Retain eligible rows with missing pre-treatment minutes, usage or age using explicit missingness indicators, and distinguish a non-evaluable propensity-sensitivity check from measured sensitivity failure.
 - Preserve historical BB-Rating exclusion reasons in team-attribution responses. Expose per-season source, team-context and canonical-rating coverage, and return structured insufficient-evidence diagnostics when no historical season is evaluable instead of a generic missing-data answer.
 - Build team-switch and same-team context panels using canonical team identities when available, with local numeric IDs only as a fallback. This prevents source-local ID drift from fabricating transfers or dropping historical team-context scores.
 - Evaluate an explicitly requested in-progress current season in a separate provisional team-switch cohort, restricted to same-season outcomes and players with at least three games. Keep persisted refreshes completed-season-only, retain every overlap/balance/placebo/cluster gate, and report when the focal player lacks a usable current transition rather than substituting an older transition.

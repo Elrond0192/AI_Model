@@ -215,7 +215,10 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
             pass
 
         def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
-            return pd.DataFrame({"transition_season": [transition_year]})
+            # Simulate the production builder's expanding history as of this cutoff.
+            return pd.DataFrame({
+                "transition_season": list(range(current_year - 8, transition_year + 1))
+            })
 
         def _build_teammate_exposure_causal_panel(self, _league, _competition, transition_year, _teammate):
             rows = []
@@ -231,6 +234,8 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
                     })
             return pd.DataFrame(rows)
 
+    team_panel_sizes = []
+
     def fake_estimator(_panel, **kwargs):
         effects = {0.25: 1.0, 0.5: 1.5, 1.0: 2.0}
         value = float(kwargs["propensity_c"])
@@ -243,7 +248,11 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
 
     monkeypatch.setattr(training, "BBRatingEngine", FakeRatingEngine)
     monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
-    monkeypatch.setattr(training, "estimate_team_switch_att", fake_estimator)
+    def fake_team_switch_estimator(panel, **kwargs):
+        team_panel_sizes.append(len(panel))
+        return fake_estimator(panel, **kwargs)
+
+    monkeypatch.setattr(training, "estimate_team_switch_att", fake_team_switch_estimator)
     monkeypatch.setattr(training, "estimate_teammate_exposure_att", fake_estimator)
 
     result = training.train_causal_attribution_candidate(
@@ -258,6 +267,8 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
     assert validation["validated_context_season_cohorts"] >= 8
     assert validation["passed_folds"] >= 3
     assert validation["propensity_specification_sensitivity_passed"] is True
+    assert validation["propensity_specification_sensitivity_status"] == "passed"
+    assert max(team_panel_sizes) > 1
     assert max(item["transition_season"] for item in validation["transition_seasons"]) == current_year - 1
     assert (tmp_path / "candidates" / "causal-attribution" / result["candidate_id"] / "metadata.json").is_file()
 
@@ -318,5 +329,6 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
     artifact = result["artifact"]
     assert artifact["promotion_gate_passed"] is False
     assert "insufficient_validated_context_season_cohorts" in artifact["validation"]["gate_failures"]
-    assert "team_switch_propensity_specification_sensitivity_failed" in artifact["validation"]["gate_failures"]
+    assert "team_switch_propensity_specification_sensitivity_not_evaluable" in artifact["validation"]["gate_failures"]
+    assert artifact["validation"]["propensity_specification_sensitivity_status"] == "not_evaluable"
     assert validate_model_artifact(artifact)["valid"] is False

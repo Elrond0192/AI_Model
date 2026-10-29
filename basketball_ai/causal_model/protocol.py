@@ -15,8 +15,8 @@ from typing import Any
 
 MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
-MODEL_VERSION = "1.1.0"
-FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
+MODEL_VERSION = "1.2.0"
+FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
 
 DEFAULT_SPEC: dict[str, Any] = {
     "estimand": "average_treatment_effect_on_treated_team_switchers",
@@ -28,8 +28,11 @@ DEFAULT_SPEC: dict[str, Any] = {
         "baseline_bb_rating",
         "pretrend_delta_bb_rating",
         "minutes_pre",
+        "minutes_pre_missing",
         "usage_pre",
+        "usage_pre_missing",
         "age_pre",
+        "age_pre_missing",
         "team_strength_pre",
         "team_strength_pre_missing",
         "role_pre",
@@ -73,8 +76,9 @@ DEFAULT_SPEC: dict[str, Any] = {
         "target": "change_in_next_observed_season_canonical_bb_rating_points",
         "target_scale": [1, 100],
         "features": [
-            "baseline_bb_rating", "pretrend_delta_bb_rating", "minutes_pre",
-            "usage_pre", "age_pre", "team_strength_pre",
+            "baseline_bb_rating", "pretrend_delta_bb_rating",
+            "minutes_pre", "minutes_pre_missing", "usage_pre", "usage_pre_missing",
+            "age_pre", "age_pre_missing", "team_strength_pre",
             "team_strength_pre_missing", "role_pre", "transition_season",
         ],
     },
