@@ -862,6 +862,84 @@ def estimate_team_switch_att(
 
 
 
+
+def estimate_roster_context_upgrade_att(
+    panel: pd.DataFrame,
+    *,
+    focus_global_id: str | None = None,
+    propensity_c: float = 0.5,
+) -> dict[str, Any]:
+    """Estimate the cohort ATT for a pre-defined roster-support upgrade.
+
+    Treatment is a material improvement in prior-season-valued teammate quality
+    or roster role coverage, with neither component deteriorating materially.
+    Controls have no improvement in either component. The roster is observed
+    during season t; focal BB-Rating is compared from baseline t-1 to completed
+    outcome season t+1. This experimental estimand is not part of the promoted
+    team-switch release and remains partial pending temporal validation.
+    """
+    estimand = "average_treatment_effect_on_treated_roster_support_upgrades"
+    if not isinstance(panel, pd.DataFrame) or panel.empty:
+        result = _unavailable("roster_context_panel_empty")
+        result["estimand"] = estimand
+        return result
+    required = {"roster_quality_pre", "roster_complementarity_pre"}
+    missing = sorted(required - set(panel.columns))
+    if missing:
+        result = _unavailable(
+            "roster_context_pre_treatment_features_unavailable:" + ",".join(missing),
+            rows=len(panel),
+        )
+        result["estimand"] = estimand
+        return result
+    if not np.isfinite(float(propensity_c)) or float(propensity_c) <= 0:
+        result = _unavailable("roster_context_invalid_propensity_hyperparameter", rows=len(panel))
+        result["estimand"] = estimand
+        return result
+
+    result = _estimate_team_switch_att_impl(
+        panel,
+        require_pretrend_validation=True,
+        focus_global_id=focus_global_id,
+        treatment_label="roster_context_upgrade",
+        propensity_c=float(propensity_c),
+        include_missing_pre_treatment_covariates=True,
+    )
+    result["estimand"] = estimand
+    result["causal_model"] = {
+        "name": "BBallstat Causal Attribution Model · Roster Context",
+        "version": "experimental-roster-context-0.1.0",
+        "release_status": "partial_not_promoted",
+        "estimand": estimand,
+        "feature_version": "roster-quality-role-coverage-pre-treatment-v1",
+        "estimator": "doubly_robust_AIPW_ATT",
+        "propensity_c": float(propensity_c),
+    }
+    if result.get("available"):
+        frame = panel.copy()
+        treated = pd.to_numeric(frame["treatment"], errors="coerce").eq(1)
+        controls = pd.to_numeric(frame["treatment"], errors="coerce").eq(0)
+        component_summary = {}
+        for column in ("roster_quality_delta", "roster_complementarity_delta", "roster_turnover_share"):
+            if column in frame.columns:
+                values = pd.to_numeric(frame.loc[treated, column], errors="coerce").dropna()
+                control_values = pd.to_numeric(frame.loc[controls, column], errors="coerce").dropna()
+                component_summary[column] = {
+                    "treated_mean": round(float(values.mean()), 4) if not values.empty else None,
+                    "control_mean": round(float(control_values.mean()), 4) if not control_values.empty else None,
+                }
+        result["roster_components"] = component_summary
+    limitations = result.setdefault("limitations", [])
+    limitations.extend([
+        "Il trattamento rappresenta un miglioramento composito del supporto del roster: qualità BB-Rating pregressa dei compagni e copertura dei ruoli; non isola il coefficiente causale di ogni singolo compagno.",
+        "La copertura dei ruoli è un proxy di complementarità strutturale, non una misura di sinergia osservata nei quintetti.",
+        "Il risultato resta osservazionale e non viene sommato alle stime di cambio squadra o dei singoli compagni.",
+        "La branca roster è sperimentale e non promossa: richiede validazione temporale, placebo, sensibilità e verifica del confondimento non osservato.",
+    ])
+    return result
+
+
+
 def estimate_teammate_exposure_att(
     panel: pd.DataFrame,
     *,
