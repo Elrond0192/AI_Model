@@ -900,6 +900,9 @@ def estimate_teammate_exposure_att(
             return read_bool(parsed.get("focal_team_changed")) if isinstance(parsed, dict) else None
         return None
 
+    cohort_rows = int(len(frame))
+    cohort_treated = int(pd.to_numeric(frame["treatment"], errors="coerce").eq(1).sum())
+    cohort_control = int(pd.to_numeric(frame["treatment"], errors="coerce").eq(0).sum())
     stable_indices = []
     changed_count = 0
     unknown_count = 0
@@ -945,12 +948,17 @@ def estimate_teammate_exposure_att(
             reason = "no_confirmed_focal_team_stayers_for_named_teammate_exposure"
         else:
             reason = "no_focal_team_stayers_for_named_teammate_exposure"
-        return _unavailable(
+        unavailable = _unavailable(
             reason,
-            rows=len(panel),
-            treated=int(pd.to_numeric(panel["treatment"], errors="coerce").eq(1).sum()),
-            control=int(pd.to_numeric(panel["treatment"], errors="coerce").eq(0).sum()),
+            rows=cohort_rows,
+            treated=cohort_treated,
+            control=cohort_control,
         )
+        unavailable["diagnostics"].update({
+            "focal_team_changed_rows": changed_count,
+            "focal_team_stability_unknown_rows": unknown_count,
+        })
+        return unavailable
     contexts = frame[["league_key", "competition"]].dropna().drop_duplicates()
     if len(contexts) != 1:
         return _unavailable("teammate_panel_mixes_league_or_competition", rows=len(frame))
