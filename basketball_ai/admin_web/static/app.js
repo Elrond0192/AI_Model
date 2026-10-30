@@ -592,7 +592,7 @@ async function renderModelReleases(){
     try{
       const started=await api('/admin-api/causal-model/train',{method:'POST',body:{}});
       renderCausalModelJob(started.job||{});
-      toast('Validazione del Causal Attribution Model avviata');
+      toast('Aggiornamento coorti e validazione del Causal Attribution Model avviati');
       await renderModelReleases();
     }catch(e){toast(e.message,'error');causalModelTrainButton.disabled=false;}
   };
