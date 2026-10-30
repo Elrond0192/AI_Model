@@ -34,6 +34,8 @@ replaces the former separate teammate-support diagnostic: named-teammate
 support, overlap, balance and sensitivity are evaluated during candidate
 validation for each canonical teammate risk set.
 
+The former separate bulk-refresh buttons have been removed; there is no longer a manual bulk-refresh step to run before candidate validation. This remains an explicit operator action and is not a chat side effect or a recurring scheduler task.
+
 A write failure in either promoted panel (team-switch or named-teammate exposure)
 stops candidate creation so production serving cannot silently keep stale rows.
 An experimental roster-panel failure is reported but does not block the two
