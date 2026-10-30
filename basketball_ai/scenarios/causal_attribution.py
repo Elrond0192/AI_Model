@@ -172,7 +172,7 @@ def _estimate_team_switch_att_impl(
     be balanced after weighting and have a 95% CI fully inside +/-2 BB-Rating
     points. Team-clustered uncertainty is required for a strict result.
     """
-    if treatment_label not in {"team_switch", "team_context_decline", "teammate_exposure", "roster_context_upgrade"}:
+    if treatment_label not in {"team_switch", "team_context_decline", "teammate_exposure", "roster_context_upgrade", "roster_context_decline"}:
         return _unavailable("unsupported_team_attribution_treatment")
     if not isinstance(panel, pd.DataFrame) or panel.empty:
         result = _unavailable("causal_panel_empty")
@@ -183,6 +183,8 @@ def _estimate_team_switch_att_impl(
             if treatment_label == "teammate_exposure"
             else "average_treatment_effect_on_treated_roster_support_upgrades"
             if treatment_label == "roster_context_upgrade"
+            else "average_treatment_effect_on_treated_roster_support_declines"
+            if treatment_label == "roster_context_decline"
             else "average_treatment_effect_on_treated_team_switchers"
         )
         return result
@@ -245,7 +247,7 @@ def _estimate_team_switch_att_impl(
     frame["team_strength_pre"] = frame["team_strength_pre"].fillna(float(team_strength_median))
 
     roster_pre_covariates: list[str] = []
-    if treatment_label == "roster_context_upgrade":
+    if treatment_label in {"roster_context_upgrade", "roster_context_decline"}:
         for column in ("roster_quality_pre", "roster_complementarity_pre"):
             if column not in frame.columns:
                 return _unavailable("roster_context_pre_treatment_features_unavailable:" + column, rows=len(frame))
@@ -279,7 +281,7 @@ def _estimate_team_switch_att_impl(
             base_numeric_covariates.extend([
                 "minutes_pre_missing", "usage_pre_missing", "age_pre_missing",
             ])
-        if treatment_label in {"team_switch", "teammate_exposure", "roster_context_upgrade"}:
+        if treatment_label in {"team_switch", "teammate_exposure", "roster_context_upgrade", "roster_context_decline"}:
             if "pretrend_delta_bb_rating" not in frame.columns:
                 return _unavailable("pretrend_covariate_history_unavailable", rows=len(frame))
             frame["pretrend_delta_bb_rating"] = pd.to_numeric(
@@ -678,6 +680,8 @@ def _estimate_team_switch_att_impl(
                             if treatment_label == "teammate_exposure"
                             else "without_roster_support_upgrade"
                             if treatment_label == "roster_context_upgrade"
+                            else "without_roster_support_deterioration"
+                            if treatment_label == "roster_context_decline"
                             else "without_material_team_context_decline"
                         ),
                         "predicted_change_without_treatment_points": round(counterfactual_delta, 3),
@@ -707,6 +711,8 @@ def _estimate_team_switch_att_impl(
                 if treatment_label == "teammate_exposure"
                 else "average_treatment_effect_on_treated_roster_support_upgrades"
                 if treatment_label == "roster_context_upgrade"
+                else "average_treatment_effect_on_treated_roster_support_declines"
+                if treatment_label == "roster_context_decline"
                 else "average_treatment_effect_on_treated_team_switchers"
             ),
             "target_population": (
@@ -716,6 +722,8 @@ def _estimate_team_switch_att_impl(
                 if treatment_label == "teammate_exposure"
                 else "stable_team_players_exposed_to_roster_support_upgrade_retained_within_common_support_[0.05,0.95]"
                 if treatment_label == "roster_context_upgrade"
+                else "stable_team_players_exposed_to_roster_support_deterioration_retained_within_common_support_[0.05,0.95]"
+                if treatment_label == "roster_context_decline"
                 else "treated_team_switchers_retained_within_propensity_common_support_[0.05,0.95]"
             ),
             "treatment": (
@@ -725,20 +733,22 @@ def _estimate_team_switch_att_impl(
                 if treatment_label == "teammate_exposure"
                 else "roster_quality_or_role_coverage_improves_between_baseline_and_exposure_season_while_focal_team_is_stable"
                 if treatment_label == "roster_context_upgrade"
+                else "roster_quality_or_role_coverage_deteriorates_between_baseline_and_exposure_season_while_focal_team_is_stable"
+                if treatment_label == "roster_context_decline"
                 else "team_switch_between_consecutive_completed_seasons"
             ),
             "outcome": (
                 "cumulative_canonical_bb_rating_change_from_t_minus_2_to_t"
                 if treatment_label == "team_context_decline"
                 else "canonical_bb_rating_change_from_pre_roster_baseline_to_season_after_roster_exposure"
-                if treatment_label == "roster_context_upgrade"
+                if treatment_label in {"roster_context_upgrade", "roster_context_decline"}
                 else "change_in_next_observed_season_canonical_bb_rating_points"
             ),
             "outcome_window": (
                 "t_minus_2_to_t_inclusive_of_the_team_context_decline_period"
                 if treatment_label == "team_context_decline"
                 else "baseline_t_minus_1_to_outcome_t_plus_1_after_roster_exposure_in_t"
-                if treatment_label == "roster_context_upgrade"
+                if treatment_label in {"roster_context_upgrade", "roster_context_decline"}
                 else "t_minus_1_to_t"
             ),
             "estimator": "doubly_robust_ATT_on_BB_Rating_change",
