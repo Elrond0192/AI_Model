@@ -907,7 +907,9 @@ def estimate_teammate_exposure_att(
         if changed is None:
             changed = details_flag(row.get("details"))
         # Prefer canonical IDs when a future panel schema supplies them.
-        if changed is None and {"team_pre_global_id", "team_post_global_id"}.issubset(frame.columns):
+        if changed is None and {"team_pre_global_id", "team_post_global_id"}.issubset(
+            frame.columns
+        ):
             before = str(row.get("team_pre_global_id") or "").strip().casefold()
             after = str(row.get("team_post_global_id") or "").strip().casefold()
             if before and after:
