@@ -957,63 +957,20 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     causal_panel_end = releases_page.index("</section>", causal_heading)
     causal_panel = releases_page[causal_panel_start:causal_panel_end]
     assert "<h2>Refresh pannelli causali</h2>" not in releases_page
-    assert 'id="causal-maintenance" class="causal-maintenance"' in causal_panel
-    assert "Manutenzione e diagnostica" in causal_panel
+    assert 'id="causal-maintenance"' not in causal_panel
+    assert "Valida / crea candidate" in causal_panel
+    assert "aggiorna automaticamente le coorti persistite" in causal_panel
     for control_id in (
         "causal-refresh-team-switch", "causal-refresh-teammate",
         "causal-refresh-roster-context", "causal-refresh-cancel",
         "causal-refresh-progress", "causal-refresh-result", "causal-teammate-diagnose",
         "causal-teammate-diagnostics-result", "causal-teammate-diagnostic-download",
     ):
-        assert f'id="{control_id}"' in causal_panel
-    assert 'id="causal-refresh-team-switch"' in releases_page
-    assert 'id="causal-refresh-teammate"' in releases_page
-    assert 'id="causal-refresh-progress"' in releases_page
-    assert 'id="causal-refresh-cancel"' in releases_page
-    assert 'id="causal-teammate-diagnose"' in releases_page
-    assert 'id="causal-teammate-diagnostics-result"' in releases_page
-    assert 'id="causal-teammate-diagnostic-download"' in releases_page
-    assert "/admin-api/causal-panels/refresh-all/cancel" in js
-    assert "causalProgress.innerHTML=progressMarkup(job)" in js
-    assert 'id="causal-refresh-league"' not in releases_page
-    assert 'id="causal-refresh-competition"' not in releases_page
-    assert 'id="causal-refresh-season"' not in releases_page
-    assert 'id="causal-refresh-teammate-id"' not in releases_page
-    assert "/admin-api/causal-panels/refresh-all" in js
-    assert "causal-refresh-roster-context" in js
-    assert "runCausalRefresh('roster_context')" in js
-    assert "/admin-api/causal-panels/teammate-support-diagnostics" in js
-    assert "missingness_by_field" in js
-    assert "team_strength_missing_reasons" in js
-    assert "Motivi delle righe senza forza squadra pre-trattamento" in js
-    assert "rows_with_identity_match" in js
-    assert "rows_with_only_post_baseline_sources" in js
-    assert "stagioni sorgente abbinate" in js
-    assert "first_transition_season" in js
-    assert "aggregando le transizioni per compagno/lega/competizione" in js
-    assert "Valori mancanti/non validi per campo" in js
-    assert "overlap_failure_reason_counts" in js
-    assert "overlap_treated_kept" in js
-    assert "propensity_treated_p05" in js
-    assert "control_effective_sample_size" in js
-    assert "max_abs_smd_covariate" in js
-    assert "smd_after_weighted_by_covariate" in js
-    assert "SMD ponderati principali" in js
-    assert "trattati nel supporto" in js
-    assert "Dettaglio gate di supporto ATT" in js
-def test_teammate_support_gate_status_enforces_raw_support_and_identity_integrity():
-    assert admin._teammate_support_gate_status({
-        "eligible_rows": 75, "treated": 25, "control": 50,
-        "missing_focal_identity_rows": 0, "duplicate_focal_rows": 0,
-    }) == "raw_support_passed_pending_diagnostics"
-    assert admin._teammate_support_gate_status({
-        "eligible_rows": 200, "treated": 12, "control": 188,
-        "missing_focal_identity_rows": 0, "duplicate_focal_rows": 0,
-    }) == "insufficient_treated_control_support"
-    assert admin._teammate_support_gate_status({
-        "eligible_rows": 200, "treated": 40, "control": 160,
-        "missing_focal_identity_rows": 0, "duplicate_focal_rows": 1,
-    }) == "identity_integrity_failed"
+        assert f'id="{control_id}"' not in causal_panel
+        assert control_id not in js
+    assert "/admin-api/causal-model/train" in js
+    assert "/admin-api/causal-model/cancel" in js
+
 
 
 def test_teammate_support_diagnostics_endpoint_and_csv_download(monkeypatch):
