@@ -681,12 +681,12 @@ def test_full_onboarding_start_handler_is_bound_before_status_render_and_has_sta
     start = javascript.index("async function renderModelReleases(){")
     end = javascript.index("\nasync function ", start + 10)
     function_body = javascript[start:end]
+    handler_pos = function_body.index("if(onboardingStartButton)onboardingStartButton.onclick=async()=>{")
+    first_fetch_pos = function_body.index("const data=await api('/admin-api/model-releases')")
     render_pos = function_body.index("const renderOnboardingJob=current=>{")
-    handler_pos = function_body.index("if(onboardingStart)onboardingStart.onclick=async()=>{")
     first_render_pos = function_body.index("renderOnboardingJob(onboardingJob);")
     status_pos = function_body.index("const statusLabel=onboardingStatusLabels[current.status]")
-    assert render_pos < handler_pos < first_render_pos
-    assert function_body.index("if(onboardingStartButton)") < function_body.index("const data=await api('/admin-api/model-releases')")
+    assert handler_pos < first_fetch_pos < render_pos < first_render_pos
     assert status_pos > render_pos
     start_pos = html.index('id="data-onboarding-start"')
     assert 'type="button"' in html[start_pos-40:start_pos+100]
@@ -1001,7 +1001,7 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert "future-performance-overview-icon" not in html
     assert ".dashboard-v2 .dashboard-section-eyebrow i" in css
     assert ".dashboard-v2 .dashboard-section-eyebrow svg" not in css
-    assert 'href="/assets/app.css?v=2.7.0"' in html
+    assert 'href="/assets/app.css?v=2.7.5"' in html
     # Phosphor files live under STATIC_ROOT/assets/phosphor, while STATIC_ROOT is mounted at /assets.
     assert 'href="/assets/assets/phosphor/regular/style.css"' in html
     assert 'href="/assets/assets/phosphor/fill/style.css"' in html
