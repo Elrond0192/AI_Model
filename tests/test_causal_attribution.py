@@ -6,6 +6,7 @@ from basketball_ai.scenarios.causal_attribution import (
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
     estimate_roster_context_upgrade_att,
+    estimate_roster_context_decline_att,
     persist_causal_panel,
 )
 
@@ -296,6 +297,41 @@ def test_roster_context_upgrade_att_requires_roster_covariates_and_keeps_experim
     assert result["effect_bb_rating_points"] > 1.0
     assert result["focus_player_counterfactual"]["counterfactual_label"] == "without_roster_support_upgrade"
     assert any("proxy di complementarità strutturale" in item for item in result["limitations"])
+
+
+
+def test_roster_context_decline_att_estimates_deterioration_separately_from_stable_rosters():
+    rng = np.random.default_rng(20261031)
+    n = 800
+    panel = _panel(n, seed=20261031)
+    panel["treatment"] = rng.binomial(1, 0.45, n)
+    panel.loc[panel.index[0], "treatment"] = 1
+    panel["pretrend_delta_bb_rating"] = 0.0
+    panel["pretrend_placebo_delta_bb_rating"] = 0.0
+    panel["team_pre_id"] = np.arange(n) % 40
+    panel["team_post_id"] = panel["team_pre_id"]
+    panel["roster_quality_pre"] = rng.normal(64, 5, n)
+    panel["roster_complementarity_pre"] = rng.uniform(0.45, 0.95, n)
+    panel["roster_quality_delta"] = np.where(panel["treatment"].eq(1), -3.5, 0.0)
+    panel["roster_complementarity_delta"] = np.where(panel["treatment"].eq(1), -0.12, 0.0)
+    panel["roster_turnover_share"] = np.where(panel["treatment"].eq(1), 0.25, 0.05)
+    panel["outcome"] = panel["baseline_bb_rating"] + (
+        -2.5 * panel["treatment"] + rng.normal(0, 1.0, n)
+    )
+
+    result = estimate_roster_context_decline_att(panel, focus_global_id="p0")
+    assert result["available"] is True, result
+    assert result["estimand"] == "average_treatment_effect_on_treated_roster_support_declines"
+    assert result["causal_model"]["version"] == "experimental-roster-context-0.2.0"
+    assert result["causal_model"]["release_status"] == "partial_not_promoted"
+    assert result["treatment"] == (
+        "roster_quality_or_role_coverage_deteriorates_between_baseline_and_exposure_season_while_focal_team_is_stable"
+    )
+    assert result["effect_bb_rating_points"] < -1.0
+    assert result["focus_player_counterfactual"]["counterfactual_label"] == (
+        "without_roster_support_deterioration"
+    )
+    assert result["outcome_window"] == "baseline_t_minus_1_to_outcome_t_plus_1_after_roster_exposure_in_t"
 
 
 def test_persist_causal_panel_rejects_native_rating_and_noncanonical_outcomes():
