@@ -416,6 +416,15 @@ def test_candidate_panel_refresh_updates_all_panels_and_keeps_roster_experimenta
     calls = []
 
     class DatabaseEngine:
+        def connect(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
         def dispose(self):
             calls.append("dispose")
 
