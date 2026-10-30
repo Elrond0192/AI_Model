@@ -686,9 +686,18 @@ def test_full_onboarding_start_handler_is_bound_before_status_render_and_has_sta
     first_render_pos = function_body.index("renderOnboardingJob(onboardingJob);")
     status_pos = function_body.index("const statusLabel=onboardingStatusLabels[current.status]")
     assert render_pos < handler_pos < first_render_pos
+    assert function_body.index("if(onboardingStartButton)") < function_body.index("const data=await api('/admin-api/model-releases')")
     assert status_pos > render_pos
     start_pos = html.index('id="data-onboarding-start"')
     assert 'type="button"' in html[start_pos-40:start_pos+100]
+    assert 'href="/assets/app.css?v=2.7.5"' in html
+    app_state = javascript[:javascript.index("const $=")]
+    assert "dataOnboardingTimer:null" in app_state
+    navigate_start = javascript.index("async function navigate(page)")
+    navigate_end = javascript.index("function kpi(", navigate_start)
+    navigate_body = javascript[navigate_start:navigate_end]
+    assert "clearTimeout(App.dataOnboardingTimer)" in navigate_body
+    assert "App.dataOnboardingTimer=null" in navigate_body
 
 
 
