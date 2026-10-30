@@ -289,6 +289,7 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
 
     artifact = result["artifact"]
     validation = artifact["validation"]
+    assert result["candidate_created"] is True
     assert artifact["promotion_gate_passed"] is True
     assert validation["temporal_folds"] >= 5
     assert validation["validated_context_season_cohorts"] >= 8
@@ -354,8 +355,12 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
         tmp_path,
     )
     artifact = result["artifact"]
+    assert result["candidate_created"] is False
+    assert result["candidate_id"] is None
+    assert result["candidate_dir"] is None
     assert artifact["promotion_gate_passed"] is False
     assert "insufficient_validated_context_season_cohorts" in artifact["validation"]["gate_failures"]
     assert "team_switch_propensity_specification_sensitivity_not_evaluable" in artifact["validation"]["gate_failures"]
     assert artifact["validation"]["propensity_specification_sensitivity_status"] == "not_evaluable"
     assert validate_model_artifact(artifact)["valid"] is False
+    assert not (tmp_path / "candidates" / "causal-attribution").exists()

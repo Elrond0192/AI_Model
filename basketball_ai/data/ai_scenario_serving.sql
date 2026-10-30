@@ -1371,6 +1371,11 @@ BEGIN
             WHERE rolname = read_role
         ) THEN
             EXECUTE format(
+                'GRANT CONNECT ON DATABASE %I TO %I',
+                current_database(),
+                read_role
+            );
+            EXECUTE format(
                 'GRANT USAGE ON SCHEMA "AI_Source" TO %I',
                 read_role
             );

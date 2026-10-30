@@ -449,7 +449,7 @@ async function renderModelReleases(){
       return '<div class="summary-row"><span>'+esc(step.step||'Passaggio')+'<small>'+esc(step.message||'')+'</small></span><strong>'+esc((step.status||'—')+(suffix?' · '+suffix:''))+'</strong></div>';
     }).join('');
     onboardingNode.innerHTML=
-      '<div class="job-head"><div><div class="job-status">'+esc(current.stage||'Aggiornamento non avviato')+'</div><div class="job-message">'+esc(current.error||current.message||'Nessuna operazione eseguita.')+'</div></div><span class="registry-badge '+(active?'candidate':'')+'">'+esc(current.status||'idle')+'</span></div>'+
+      '<div class="job-head"><div><div class="job-status">'+esc(current.stage||'Aggiornamento non avviato')+'</div><div class="job-message">'+esc(current.error||current.message||'Nessuna operazione eseguita.')+'</div></div><span class="registry-badge '+(active?'candidate':'')+'">'+esc(statusLabel)+'</span></div>'+
       progressMarkup(current)+
       (rows?'<div class="data-onboarding-results">'+rows+'</div>':'')+
       ((current.warnings||[]).length?'<div class="job-message">Avvisi: '+esc(current.warnings.join(' · '))+'</div>':'')+
@@ -548,13 +548,20 @@ async function renderModelReleases(){
   const renderCausalModelJob=jobValue=>{
     const current=jobValue||{};
     const active=['running','queued'].includes(current.status);
+    const statusLabel=current.status==='validation_failed'?'VALIDAZIONE NON SUPERATA':(current.status||'idle');
     const output=current.output||{};
     const validation=output.validation||{};
     const teammate=validation.teammate_exposure||{};
+    const panelRefresh=output.panel_refresh||{};
+    const panelStatus=kind=>{const item=panelRefresh[kind]||{};return item.contexts_refreshed===undefined?'—':(item.contexts_refreshed+' aggiornati · '+(item.contexts_without_cohort||0)+' senza coorte · '+(item.contexts_failed||0)+' errori · '+(item.rows_written||0)+' righe');};
     const gateStatus=(value,status)=>value===true?'SUPERATA':status==='not_evaluable'?'NON VALUTABILE':value===false?'NON SUPERATA':'—';
     const rows=[
-      ['Stato training',current.status||'idle'],
+      ['Stato',statusLabel],
+      ['Candidate creata',output.candidate_created===false?'NO':output.candidate_created===true?'SÌ':'—'],
       ['Versione candidate',output.model_version||'—'],
+      ['Coorti cambio squadra',panelStatus('team_switch')],
+      ['Coorti nuovi compagni',panelStatus('teammate_exposure')],
+      ['Roster sperimentale',panelStatus('roster_context_experimental')],
       ['TEAM · stagioni temporali valutate',validation.temporal_folds??'—'],
       ['TEAM · coorti validate',validation.validated_context_season_cohorts??'—'],
       ['TEAM · stagioni con gate superati',validation.passed_folds??'—'],
@@ -573,12 +580,12 @@ async function renderModelReleases(){
     }
     if(causalModelTrainButton){
       causalModelTrainButton.disabled=active||onboardingActive;
-      causalModelTrainButton.textContent=active?'Validazione in corso…':'Valida / crea candidate';
+      causalModelTrainButton.textContent=active?(String(current.stage||'').toLowerCase().includes('coort')?'Aggiornamento coorti…':'Validazione in corso…'):'Valida / crea candidate';
     }
     if(causalModelCancelButton){
       causalModelCancelButton.classList.toggle('hidden',!active||onboardingActive);
       causalModelCancelButton.disabled=onboardingActive||!active||!!current.cancel_requested;
-      causalModelCancelButton.textContent=current.cancel_requested?'Interruzione richiesta…':'Interrompi training';
+      causalModelCancelButton.textContent=current.cancel_requested?'Interruzione richiesta…':'Interrompi sequenza';
     }
   };
   renderCausalModelJob(causalModelJob);
@@ -587,7 +594,7 @@ async function renderModelReleases(){
     try{
       const started=await api('/admin-api/causal-model/train',{method:'POST',body:{}});
       renderCausalModelJob(started.job||{});
-      toast('Validazione del Causal Attribution Model avviata');
+      toast('Aggiornamento coorti e validazione del Causal Attribution Model avviati');
       await renderModelReleases();
     }catch(e){toast(e.message,'error');causalModelTrainButton.disabled=false;}
   };
@@ -599,248 +606,6 @@ async function renderModelReleases(){
       toast('Interruzione del training causale richiesta');
     }catch(e){toast(e.message,'error');causalModelCancelButton.disabled=false;}
   };
-
-  const causalButtons=[$('#causal-refresh-team-switch'),$('#causal-refresh-teammate'),$('#causal-refresh-roster-context'),$('#causal-teammate-diagnose')].filter(Boolean);
-  const causalResult=$('#causal-refresh-result');
-  const causalProgress=$('#causal-refresh-progress');
-  const causalCancel=$('#causal-refresh-cancel');
-  const showCausalJob=job=>{
-    if(!causalResult||!job)return;
-    if(causalProgress)causalProgress.innerHTML=progressMarkup(job);
-    const cancelAvailable=['queued','running'].includes(job.status);
-    if(causalCancel){
-      causalCancel.classList.toggle('hidden',!cancelAvailable||onboardingActive);
-      causalCancel.disabled=!cancelAvailable||onboardingActive||!!job.cancel_requested;
-      causalCancel.textContent=onboardingActive?'Usa Interrompi sequenza':job.cancel_requested?'Interruzione richiesta…':'Interrompi refresh';
-    }
-    const lines=[job.message||'Refresh causale in attesa.'];
-    if(job.stage)lines.unshift(job.stage+(Number.isFinite(Number(job.progress))?' · '+Number(job.progress)+'%':''));
-    if(job.summary){
-      const s=job.summary;
-      lines.push('Contesti: '+(s.contexts_total??0)+' · aggiornati: '+(s.contexts_refreshed??0)+' · senza coorte: '+(s.contexts_skipped??0)+' · errori: '+(s.contexts_failed??0)+' · righe scritte: '+(s.rows_written??0));
-    }
-    if(job.error)lines.push('Errore: '+job.error);
-    const issues=(job.results||[]).filter(row=>row.status==='failed'||row.status==='not_written');
-    if(issues.length)lines.push('Contesti con anomalie:\n'+issues.slice(0,12).map(row=>row.league+'/'+row.competition+' ('+row.through_season+'): '+(row.reason||row.status)).join('\n'));
-    causalResult.textContent=lines.join('\n');
-    const active=['queued','running'].includes(job.status);
-    causalButtons.forEach(button=>button.disabled=active||onboardingActive);
-  };
-  const pollCausalJob=async()=>{
-    const job=await api('/admin-api/causal-panels/refresh-all');
-    showCausalJob(job);
-    return job;
-  };
-  const runCausalRefresh=async kind=>{
-    if(causalButtons.some(button=>button.disabled))return;
-    causalButtons.forEach(button=>button.disabled=true);
-    if(causalResult)causalResult.textContent='Avvio del refresh globale…';
-    try{
-      const started=await api('/admin-api/causal-panels/refresh-all',{method:'POST',body:{kind}});
-      let job=started.job||{};
-      showCausalJob(job);
-      while(['queued','running'].includes(job.status)){
-        await new Promise(resolve=>setTimeout(resolve,1500));
-        job=await pollCausalJob();
-      }
-      if(job.status==='complete')toast('Refresh causale completato su tutte le leghe e competizioni','success');
-      else if(job.status==='partial')toast('Refresh causale concluso con alcuni errori; controlla il dettaglio','error');
-      else toast('Refresh causale non completato: '+(job.error||job.message||'errore'),'error');
-    }catch(e){
-      if(causalResult)causalResult.textContent='Refresh causale non riuscito: '+e.message;
-      toast('Refresh causale non riuscito: '+e.message,'error');
-    }finally{
-      try{await pollCausalJob();}catch(_){}
-    }
-  };
-  const causalTeammateDiagnosticsResult=$('#causal-teammate-diagnostics-result');
-  const causalTeammateDiagnosticsDownload=$('#causal-teammate-diagnostic-download');
-  const runTeammateSupportDiagnostics=async()=>{
-    if(causalButtons.some(button=>button.disabled))return;
-    causalButtons.forEach(button=>button.disabled=true);
-    if(causalTeammateDiagnosticsResult)causalTeammateDiagnosticsResult.textContent='Verifica supporto, overlap e bilanciamento aggregando le transizioni per compagno/lega/competizione…';
-    if(causalTeammateDiagnosticsDownload){
-      causalTeammateDiagnosticsDownload.classList.add('hidden');
-      causalTeammateDiagnosticsDownload.href='#';
-    }
-    try{
-      const report=await api('/admin-api/causal-panels/teammate-support-diagnostics',{method:'POST',body:{}});
-      const s=report.summary||{};
-      const stability=s.focal_team_stability||{};
-      const excludedForTeamInstability=
-        Number(stability.complete_case_rows_excluded_changed||0)+
-        Number(stability.complete_case_rows_excluded_unknown||0);
-      const lines=[
-        'Righe persistite: '+(s.panel_rows??0)+' · gruppi distinti: '+(s.groups_total??0),
-        'Righe complete e con squadra stabile, eleggibili per il modello: '+(s.total_eligible_complete_case_rows??0),
-        'Esclusioni: '+(s.total_excluded_complete_case_rows??0)+' per dati incompleti · '+excludedForTeamInstability+' complete ma escluse per stabilità squadra',
-        'Dettaglio stabilità squadra: '+(stability.complete_case_rows_excluded_changed??0)+' trasferimenti · '+(stability.complete_case_rows_excluded_unknown??0)+' non verificabili',
-        'Gruppi pooled con supporto grezzo sufficiente (≥60 righe, ≥20 trattati, ≥20 controlli): '+(s.groups_raw_support_passed??0),
-        'Gruppi pooled con gate statistici superati: '+(s.groups_with_statistical_gates_passed??0)+' · diagnostiche eseguite: '+(s.groups_diagnostics_evaluated??0),
-        'Gruppi non valutati per limite operativo: '+(s.groups_not_evaluated_due_limit??0),
-        'Gruppi con problemi di integrità delle identità: '+(s.groups_with_identity_integrity_issues??0),
-        'Righe non classificabili per contesto incompleto: '+(s.unclassified_panel_rows??0),
-        'Ultimo refresh: '+(s.last_refresh||'non disponibile')
-      ];
-      const statusCounts=s.status_counts||{};
-      const statuses=Object.entries(statusCounts).sort((a,b)=>b[1]-a[1]).map(([name,count])=>name+': '+count);
-      if(statuses.length)lines.push('Esiti: '+statuses.join(' · '));
-      const overlapReasonLabels={
-        'treated_overlap_share_below_0.80':'meno dell’80% dei trattati nel supporto comune',
-        treated_overlap_below_20:'meno di 20 trattati nel supporto comune',
-        control_overlap_below_20:'meno di 20 controlli nel supporto comune'
-      };
-      const overlapFailureCounts=s.overlap_failure_reason_counts||{};
-      const overlapFailureSummary=Object.entries(overlapFailureCounts).sort((a,b)=>b[1]-a[1])
-        .map(([reason,count])=>(overlapReasonLabels[reason]||reason)+': '+count+' gruppi');
-      if(overlapFailureSummary.length)lines.push('Dettaglio gate di supporto ATT: '+overlapFailureSummary.join(' · '));
-      const missingness=s.missingness_by_field||{};
-      const missingnessLabels={
-        missing_baseline_bb_rating_rows:'BB-Rating baseline',
-        missing_minutes_pre_rows:'minuti pre-trattamento',
-        missing_usage_pre_rows:'usage pre-trattamento',
-        missing_age_pre_rows:'età',
-        missing_team_strength_pre_rows:'forza squadra pre-trattamento',
-        invalid_outcome_rows:'BB-Rating outcome non valido',
-        invalid_treatment_rows:'trattamento non valido',
-        missing_focal_identity_rows:'identità giocatore',
-        missing_teammate_identity_rows:'identità compagno',
-        missing_league_rows:'lega',
-        missing_competition_rows:'competizione',
-        missing_transition_season_rows:'stagione di transizione'
-      };
-      const missingnessTop=Object.entries(missingness)
-        .filter(([key,value])=>missingnessLabels[key]&&Number(value?.rows)>0)
-        .sort((a,b)=>Number(b[1]?.percent||0)-Number(a[1]?.percent||0))
-        .slice(0,8);
-      if(missingnessTop.length){
-        lines.push('Valori mancanti/non validi per campo (le percentuali si sovrappongono):');
-        missingnessTop.forEach(([key,value])=>{
-          lines.push('• '+missingnessLabels[key]+': '+Number(value.rows||0).toLocaleString('it-IT')+' ('+Number(value.percent||0).toFixed(2)+'%)');
-        });
-      }
-      const strengthReasons=s.team_strength_missing_reasons||[];
-      if(strengthReasons.length){
-        const reasonLabels={
-          no_team_stats_identity_match:'nessuna riga squadra abbinata per identità',
-          team_identity_unavailable:'identità della squadra pre-trattamento non disponibile',
-          no_pre_treatment_team_season:'nessuna stagione squadra pre-trattamento disponibile',
-          no_compatible_competition_row:'nessun contesto competizione/TOT/RS compatibile',
-          team_context_older_than_one_season:'dato squadra più vecchio di un anno',
-          team_strength_metrics_missing:'riga squadra trovata, ma Net Rating e ORtg/DRtg mancanti',
-          diagnostic_missing_refresh_required:'diagnostica assente: eseguire refresh con la versione aggiornata'
-        };
-        lines.push('Motivi delle righe senza forza squadra pre-trattamento:');
-        strengthReasons.slice(0,8).forEach(item=>{
-          const label=reasonLabels[item.reason]||String(item.reason||'motivo sconosciuto');
-          const method=String(item.match_method||'metodo ignoto');
-          let detail='• '+label+' ['+method+']: '+Number(item.rows||0).toLocaleString('it-IT')+
-            ' ('+Number(item.percent_of_missing||0).toFixed(2)+'% dei mancanti)';
-          const identityMatches=Number(item.rows_with_identity_match||0);
-          const futureOnly=Number(item.rows_with_only_post_baseline_sources||0);
-          const invalidSeasons=Number(item.rows_with_unparseable_source_season||0);
-          if(identityMatches>0)detail+='; identità squadra trovata: '+identityMatches.toLocaleString('it-IT');
-          if(futureOnly>0)detail+='; fonti trovate solo dopo il baseline: '+futureOnly.toLocaleString('it-IT');
-          if(invalidSeasons>0)detail+='; fonti con stagione non valida: '+invalidSeasons.toLocaleString('it-IT');
-          const baselineMin=Number(item.baseline_year_min);
-          const baselineMax=Number(item.baseline_year_max);
-          const sourceMin=Number(item.earliest_matched_source_year);
-          const sourceMax=Number(item.latest_matched_source_year);
-          if(Number.isFinite(baselineMin)&&Number.isFinite(baselineMax)&&Number.isFinite(sourceMin)&&Number.isFinite(sourceMax)){
-            detail+='; baseline '+baselineMin+'–'+baselineMax+', stagioni sorgente abbinate '+sourceMin+'–'+sourceMax;
-          }
-          lines.push(detail);
-        });
-      }
-      const best=s.best_supported_groups||[];
-      if(best.length){
-        lines.push('Gruppi con più trattati:');
-        best.slice(0,8).forEach(row=>{
-          let detail=String(row.teammate_global_id||'ID sconosciuto')+' · '+String(row.league_key||'?')+'/'+String(row.competition||'?');
-          detail+=' — stagioni '+(row.first_transition_season??'?')+'–'+(row.last_transition_season??'?')+' ('+(row.transition_seasons??0)+' in totale)';
-          detail+=' — trattati '+(row.treated??0)+' / controlli '+(row.control??0)+' — '+String(row.status||'n/d');
-          if(row.propensity_overlap_share!==null&&row.propensity_overlap_share!==undefined)detail+=' — overlap globale '+(Number(row.propensity_overlap_share)*100).toFixed(1)+'%';
-          if(row.overlap_treated_share!==null&&row.overlap_treated_share!==undefined)detail+=' — trattati nel supporto '+(Number(row.overlap_treated_share)*100).toFixed(1)+'%';
-          if(row.control_effective_sample_size!==null&&row.control_effective_sample_size!==undefined)detail+=' — ESS controlli ponderati '+Number(row.control_effective_sample_size).toFixed(1);
-          if(row.overlap_treated_kept!==null&&row.overlap_treated_kept!==undefined&&row.overlap_control_kept!==null&&row.overlap_control_kept!==undefined){
-            detail+=' — supporto comune: trattati '+row.overlap_treated_kept+'/'+(row.treated??'?')+', controlli '+row.overlap_control_kept+'/'+(row.control??'?');
-          }
-          if(row.propensity_treated_p05!==null&&row.propensity_treated_p05!==undefined&&row.propensity_treated_p50!==null&&row.propensity_treated_p50!==undefined&&row.propensity_treated_p95!==null&&row.propensity_treated_p95!==undefined){
-            detail+=' — PS trattati p05/p50/p95 '+[row.propensity_treated_p05,row.propensity_treated_p50,row.propensity_treated_p95].map(v=>Number(v).toFixed(3)).join('/');
-          }
-          if(row.propensity_control_p05!==null&&row.propensity_control_p05!==undefined&&row.propensity_control_p50!==null&&row.propensity_control_p50!==undefined&&row.propensity_control_p95!==null&&row.propensity_control_p95!==undefined){
-            detail+=' — PS controlli p05/p50/p95 '+[row.propensity_control_p05,row.propensity_control_p50,row.propensity_control_p95].map(v=>Number(v).toFixed(3)).join('/');
-          }
-          const groupFailures=String(row.overlap_failure_reasons||'').split(';').filter(Boolean);
-          if(groupFailures.length)detail+=' — motivo overlap: '+groupFailures.map(reason=>overlapReasonLabels[reason]||reason).join(', ');
-          if(row.max_abs_smd_after!==null&&row.max_abs_smd_after!==undefined){
-            detail+=' — max |SMD| '+Number(row.max_abs_smd_after).toFixed(3);
-            const worst=String(row.max_abs_smd_covariate||'');
-            const covariateLabels={
-              baseline_bb_rating:'BB-Rating precedente',
-              minutes_pre:'minuti precedenti',
-              usage_pre:'usage precedente',
-              age_pre:'età',
-              team_strength_pre:'forza squadra precedente',
-              transition_season:'stagione di transizione',
-              team_strength_pre_missing:'forza squadra precedente non disponibile',
-              pretrend_delta_bb_rating:'variazione BB-Rating pre-trattamento',
-              pretrend_history_missing:'storico di pretrend non disponibile'
-            };
-            const worstLabel=covariateLabels[worst]||(worst.startsWith('role_')?'ruolo '+worst.slice(5):worst);
-            if(worstLabel)detail+=' ('+worstLabel+')';
-          }
-          const smdJson=String(row.smd_after_weighted_by_covariate||'');
-          if(smdJson){
-            try{
-              const smd=JSON.parse(smdJson);
-              const topSmd=Object.entries(smd)
-                .filter(([,value])=>value!==null&&value!==undefined&&Number.isFinite(Number(value)))
-                .sort((a,b)=>Number(b[1])-Number(a[1])).slice(0,3)
-                .map(([name,value])=>(name.replace(/_/g,' '))+': '+Number(value).toFixed(3));
-              if(topSmd.length)detail+=' — SMD ponderati principali: '+topSmd.join(', ');
-            }catch(_){}
-          }
-          lines.push(detail);
-        });
-      }
-      if(s.interpretation)lines.push(s.interpretation);
-      if(causalTeammateDiagnosticsResult)causalTeammateDiagnosticsResult.textContent=lines.join('\n');
-      if(causalTeammateDiagnosticsDownload&&report.download_url){
-        causalTeammateDiagnosticsDownload.href=report.download_url;
-        causalTeammateDiagnosticsDownload.classList.remove('hidden');
-      }
-      const passed=Number(s.groups_with_statistical_gates_passed||0);
-      toast(
-        passed>0
-          ? 'Diagnostica completata: alcuni gruppi superano i gate statistici, ma restano osservazionali.'
-          : 'Diagnostica completata: nessun gruppo ha superato tutti i gate statistici.',
-        'success'
-      );
-    }catch(e){
-      if(causalTeammateDiagnosticsResult)causalTeammateDiagnosticsResult.textContent='Diagnostica non riuscita: '+e.message;
-      toast('Diagnostica teammate exposure non riuscita: '+e.message,'error');
-    }finally{
-      try{await pollCausalJob();}catch(_){causalButtons.forEach(button=>button.disabled=false);}
-    }
-  };
-  $('#causal-teammate-diagnose')?.addEventListener('click',runTeammateSupportDiagnostics);
-  $('#causal-refresh-team-switch')?.addEventListener('click',()=>runCausalRefresh('team_switch'));
-  $('#causal-refresh-teammate')?.addEventListener('click',()=>runCausalRefresh('teammate_exposure'));
-  $('#causal-refresh-roster-context')?.addEventListener('click',()=>runCausalRefresh('roster_context'));
-  causalCancel?.addEventListener('click',async()=>{
-    causalCancel.disabled=true;
-    try{
-      const result=await api('/admin-api/causal-panels/refresh-all/cancel',{method:'POST',body:{}});
-      showCausalJob(result.job||await pollCausalJob());
-      toast(result.message||'Interruzione refresh richiesta');
-    }catch(e){
-      toast(e.message,'error');
-      causalCancel.disabled=false;
-    }
-  });
-  pollCausalJob().catch(()=>{});
-
 
   $$('.release-promote').forEach(button=>{
     const model=button.dataset.model;

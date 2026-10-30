@@ -351,29 +351,10 @@
       <section class="panel"><div class="panel-heading"><h2>Serving runtime</h2><button class="btn btn-secondary btn-small jump" data-page="health">Apri health checks</button></div><div id="model-release-serving"></div></section>
       <section class="panel"><div class="panel-heading"><div><h2>BB Prediction Model (1–100)</h2><p class="microcopy">Previsione diretta del BB-Rating ufficiale futuro. Il target viene ricalcolato dal BB-Rating engine nel contesto di destinazione; non è una conversione del rating statistico 0–10.</p></div><button id="bb-rating-prediction-start" class="btn btn-primary">Allena candidate</button></div><div id="bb-rating-prediction-job"></div><div id="bb-rating-prediction-release"></div><div class="button-row"><button class="btn btn-primary release-promote" data-model="bb-rating-prediction">Promuovi candidate</button><button class="btn btn-danger release-rollback" data-model="bb-rating-prediction">Rollback</button></div></section>
       <section class="panel">
-        <div class="panel-heading"><div><h2>Causal Attribution Model</h2><p class="microcopy">Protocollo causale versionato: stima separatamente i cambi di squadra e l'esposizione ai singoli nuovi compagni. Il ramo sperimentale roster valuta sia il deterioramento sia il miglioramento della qualità BB-Rating pregressa dei compagni e della copertura dei ruoli, contro roster stabili. Le due stime restano separate, non sono promosse e sono evidenza osservazionale: non equivalgono a effetti causali individuali. La complementarità osservata nei quintetti resta distinta dal proxy strutturale di copertura dei ruoli.</p></div><button id="causal-model-train" class="btn btn-primary">Valida / crea candidate</button></div>
+        <div class="panel-heading"><div><h2>Causal Attribution Model</h2><p class="microcopy">Protocollo causale versionato. Con «Valida / crea candidate» il sistema aggiorna automaticamente le coorti persistite di cambio squadra e nuovi compagni, aggiorna anche il pannello roster sperimentale e poi esegue la validazione temporale. Solo cambio squadra e nuovi compagni partecipano ai gate della candidate; il ramo roster resta sperimentale e non può bloccare né superare la promozione del modello principale. La promozione resta manuale.</p></div><button id="causal-model-train" class="btn btn-primary">Valida / crea candidate</button></div>
         <div id="causal-model-job"></div>
         <div id="release-causal-attribution"></div>
-        <div class="button-row"><button id="causal-model-cancel" class="btn btn-danger btn-small hidden">Interrompi training</button><button class="btn btn-primary release-promote" data-model="causal-attribution">Promuovi candidate</button><button class="btn btn-danger release-rollback" data-model="causal-attribution">Rollback</button></div>
-        <details id="causal-maintenance" class="causal-maintenance">
-          <summary>Manutenzione e diagnostica</summary>
-          <div class="causal-maintenance-body">
-            <p class="microcopy">Aggiorna le coorti osservazionali usate dal modello per tutte le leghe e competizioni idonee, fino all'ultima stagione completata. Le fonti Simulation (play-by-play e quintetti) devono essere aggiornate separatamente. Il refresh non addestra e non promuove una release.</p>
-            <div class="button-row">
-              <button id="causal-refresh-team-switch" class="btn btn-secondary">Aggiorna coorti cambio squadra · tutte le leghe</button>
-              <button id="causal-refresh-teammate" class="btn btn-secondary">Aggiorna coorti nuovi compagni · tutte le leghe</button>
-              <button id="causal-refresh-roster-context" class="btn btn-secondary">Aggiorna coorti qualità roster e complementarità · sperimentale</button>
-              <button id="causal-refresh-cancel" class="btn btn-danger hidden" disabled>Interrompi refresh</button>
-            </div>
-            <div id="causal-refresh-progress"></div>
-            <div id="causal-refresh-result" class="microcopy" role="status">Nessun refresh causale eseguito in questa sessione.</div>
-            <div class="button-row">
-              <button id="causal-teammate-diagnose" class="btn btn-primary">Valida supporto nuovi compagni</button>
-              <a id="causal-teammate-diagnostic-download" class="btn btn-secondary hidden" href="#" download>Scarica report CSV</a>
-            </div>
-            <div id="causal-teammate-diagnostics-result" class="microcopy" role="status">Diagnostica supporto non ancora eseguita.</div>
-          </div>
-        </details>
+        <div class="button-row"><button id="causal-model-cancel" class="btn btn-danger btn-small hidden">Interrompi sequenza</button><button class="btn btn-primary release-promote" data-model="causal-attribution">Promuovi candidate</button><button class="btn btn-danger release-rollback" data-model="causal-attribution">Rollback</button></div>
       </section>
       <div class="split-grid">
         <section class="panel"><div class="panel-heading"><h2>BB-Rating</h2></div><div id="release-bb-rating"></div><div class="button-row"><button class="btn btn-primary release-promote" data-model="bb-rating">Promuovi candidate</button><button class="btn btn-danger release-rollback" data-model="bb-rating">Rollback</button></div></section>
@@ -517,7 +498,7 @@
     </section>
   </template>
 
-  <script src="/assets/app.js?v=2.7.3" defer></script>
+  <script src="/assets/app.js?v=2.7.4" defer></script>
 </body>
 </html>
 

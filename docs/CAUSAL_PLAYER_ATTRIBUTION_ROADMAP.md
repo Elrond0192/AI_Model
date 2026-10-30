@@ -25,14 +25,37 @@ The guarded team-switch and teammate-exposure ATT estimators build completed
 adjacent-season cohorts and can persist them through the canonical BB-Rating
 engine and atomic writer.
 
-The **Model Releases** page exposes explicit bulk-refresh actions for team-switch
-and teammate-exposure panels. Each action discovers all canonical
-league/competition contexts with completed adjacent seasons, chooses the latest
-completed transition available per context, records per-context outcomes and
-row counts, and audits the start and completion/failure. This is a manual,
-operator-triggered maintenance workflow: it is not a chat side effect and is not
-one of the recurring scheduler task types. A panel must not be assumed populated
-because its schema exists; inspect the refresh status and persisted-row counts.
+The **Valida / crea candidate** action is the single operator workflow for causal
+panel maintenance and candidate validation. Before temporal validation it
+discovers every canonical league/competition context with completed seasons and
+refreshes the persisted serving panels for team-switch, named-teammate exposure
+and the experimental roster-context deterioration/upgrade estimands. This also
+replaces the former separate teammate-support diagnostic: named-teammate
+support, overlap, balance and sensitivity are evaluated during candidate
+validation for each canonical teammate risk set.
+
+The former separate bulk-refresh buttons have been removed; there is no longer a manual bulk-refresh step to run before candidate validation. This remains an explicit operator action and is not a chat side effect or a recurring scheduler task.
+
+A write failure in either promoted panel (team-switch or named-teammate exposure)
+stops candidate creation so production serving cannot silently keep stale rows.
+After the walk-forward checks, any failed required gate (temporal coverage,
+validated cohort count, passing folds or propensity-specification sensitivity)
+returns the validation report but creates no candidate ID, candidate directory
+or metadata artifact. Candidate materialization starts only after every required
+team-switch and teammate-exposure gate passes. An experimental roster-panel
+failure is reported but does not block the two promoted estimands. A context with
+no eligible completed transitions is reported as having no cohort, not as a
+persistence failure. The candidate job displays the refresh counts, cohort
+validation and only then candidate creation; cancellation applies to the complete
+sequence. The refresh is never triggered by chat and is not a recurring scheduler
+task.
+
+After persisting the current serving panels, the validator independently
+rebuilds expanding, cutoff-specific historical cohorts in memory for its
+walk-forward folds. Those validation folds must not be replaced by the latest
+persisted serving panels, because doing so would leak future transitions into
+earlier cutoffs. The experimental roster branch is refreshed for descriptive
+serving evidence but remains outside the promoted model's candidate gates.
 
 The **Causal Attribution Model** is now a separate versioned release in Model
 Releases. Its candidate-validation job evaluates completed historical transition
@@ -233,10 +256,17 @@ out checks, and sensitivity to unobserved confounding pass on production data.
 ## Remaining validation sequence
 
 1. On the deployment database, apply/verify the incremental `SimulationCausalPanel`
-   migration and the required table/procedure permissions by rerunning
-   `basketball_ai/data/ai_scenario_serving.sql` as the PostgreSQL schema owner (normally
-   `hm_admin`). Run both bulk refresh actions and verify persisted rows, unique player transitions, temporal ordering,
-   per-context status and audit history.
+   migration and permissions by rerunning `basketball_ai/data/ai_source_full.sql`
+   and `basketball_ai/data/ai_scenario_serving.sql` as the PostgreSQL database/schema
+   owner (normally `hm_admin`). These contracts reapply the minimum database-level
+   `CONNECT` privilege to the approved roles (`ai_model`, `hm_admin`,
+   `hm_local_workers` and any explicitly configured source-read role), in addition
+   to schema/table/procedure grants. If the selected admin profile receives
+   `permission denied for database`, a superuser or database owner must first run
+   `GRANT CONNECT ON DATABASE <database> TO <profile-login-role>;` from an
+   administrative connection; table grants cannot fix a database CONNECT denial.
+   Then use the single `Valida / crea candidate` action and verify persisted rows,
+   unique player transitions, temporal ordering, per-context status and audit history.
 2. Run rolling-origin/out-of-time, placebo, sensitivity and leave-one-team/season-out
    tests on real completed-season data with prespecified acceptance thresholds.
 3. Validate teammate exposure timing, selection and overlap; shared minutes and
