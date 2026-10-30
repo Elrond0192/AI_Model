@@ -2564,9 +2564,27 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                         usage_pre,
                         age_pre,
                         team_strength_pre,
+                        details,
+                        team_pre_id,
+                        team_post_id,
                         refreshed_at
                     FROM "AI_Source"."SimulationCausalPanel"
                     WHERE source_type = 'teammate_exposure'
+                ),
+                team_stability AS (
+                    SELECT *,
+                        CASE
+                            WHEN LOWER(BTRIM(CAST(details ->> 'focal_team_changed' AS text)))
+                                IN ('true', '1', 'yes', 'y') THEN TRUE
+                            WHEN LOWER(BTRIM(CAST(details ->> 'focal_team_changed' AS text)))
+                                IN ('false', '0', 'no', 'n') THEN FALSE
+                            WHEN team_pre_id IS NOT NULL
+                                AND team_post_id IS NOT NULL
+                                AND BTRIM(CAST(team_pre_id AS text)) = BTRIM(CAST(team_post_id AS text))
+                                THEN FALSE
+                            ELSE NULL
+                        END AS focal_team_changed
+                    FROM panel
                 ),
                 classified AS (
                     SELECT *,
@@ -2581,8 +2599,21 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                             AND team_strength_pre IS NOT NULL
                             AND transition_season IS NOT NULL,
                             FALSE
+                        ) AS complete_case,
+                        COALESCE(
+                            global_id IS NOT NULL
+                            AND treatment IN (0, 1)
+                            AND outcome BETWEEN 1 AND 100
+                            AND baseline_bb_rating IS NOT NULL
+                            AND minutes_pre IS NOT NULL
+                            AND usage_pre IS NOT NULL
+                            AND age_pre IS NOT NULL
+                            AND team_strength_pre IS NOT NULL
+                            AND transition_season IS NOT NULL
+                            AND focal_team_changed IS FALSE,
+                            FALSE
                         ) AS model_row
-                    FROM panel
+                    FROM team_stability
                 )
                 SELECT
                     teammate_global_id,
@@ -2596,10 +2627,19 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                     COUNT(*) FILTER (WHERE global_id IS NULL) AS missing_focal_identity_rows,
                     COUNT(*) FILTER (WHERE global_id IS NOT NULL)
                         - COUNT(DISTINCT global_id) AS duplicate_focal_rows,
+                    COUNT(*) FILTER (WHERE focal_team_changed IS FALSE) AS focal_team_stable_rows,
+                    COUNT(*) FILTER (WHERE focal_team_changed IS TRUE) AS focal_team_changed_rows,
+                    COUNT(*) FILTER (WHERE focal_team_changed IS NULL) AS focal_team_stability_unknown_rows,
                     COUNT(*) FILTER (WHERE model_row) AS eligible_rows,
                     COUNT(*) FILTER (WHERE model_row AND treatment = 1) AS treated,
                     COUNT(*) FILTER (WHERE model_row AND treatment = 0) AS control,
-                    COUNT(*) FILTER (WHERE NOT model_row) AS excluded_complete_case_rows,
+                    COUNT(*) FILTER (WHERE NOT complete_case) AS excluded_complete_case_rows,
+                    COUNT(*) FILTER (
+                        WHERE complete_case AND focal_team_changed IS TRUE
+                    ) AS excluded_focal_team_changed_rows,
+                    COUNT(*) FILTER (
+                        WHERE complete_case AND focal_team_changed IS NULL
+                    ) AS excluded_focal_team_stability_unknown_rows,
                     COUNT(*) FILTER (WHERE treatment IS NULL OR treatment NOT IN (0, 1)) AS invalid_treatment_rows,
                     COUNT(*) FILTER (WHERE baseline_bb_rating IS NULL) AS missing_baseline_bb_rating_rows,
                     COUNT(*) FILTER (WHERE minutes_pre IS NULL) AS missing_minutes_pre_rows,
@@ -2627,8 +2667,10 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                 "teammate_global_id", "league_key", "competition",
                 "transition_seasons", "first_transition_season", "last_transition_season",
                 "panel_rows", "unique_focal_players", "missing_focal_identity_rows",
-                "duplicate_focal_rows", "eligible_rows", "treated", "control",
-                "excluded_complete_case_rows", "invalid_treatment_rows",
+                "duplicate_focal_rows", "focal_team_stable_rows", "focal_team_changed_rows",
+                "focal_team_stability_unknown_rows", "eligible_rows", "treated", "control",
+                "excluded_complete_case_rows", "excluded_focal_team_changed_rows",
+                "excluded_focal_team_stability_unknown_rows", "invalid_treatment_rows",
                 "missing_baseline_bb_rating_rows", "missing_minutes_pre_rows",
                 "missing_usage_pre_rows", "missing_age_pre_rows",
                 "missing_team_strength_pre_rows", "invalid_outcome_rows", "last_refresh",
@@ -2668,8 +2710,10 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
             report = pd.DataFrame(aggregate_rows)
             for column in (
                 "panel_rows", "unique_focal_players", "missing_focal_identity_rows",
-                "duplicate_focal_rows", "eligible_rows", "treated", "control",
-                "excluded_complete_case_rows", "invalid_treatment_rows",
+                "duplicate_focal_rows", "focal_team_stable_rows", "focal_team_changed_rows",
+                "focal_team_stability_unknown_rows", "eligible_rows", "treated", "control",
+                "excluded_complete_case_rows", "excluded_focal_team_changed_rows",
+                "excluded_focal_team_stability_unknown_rows", "invalid_treatment_rows",
                 "missing_baseline_bb_rating_rows", "missing_minutes_pre_rows",
                 "missing_usage_pre_rows", "missing_age_pre_rows",
                 "missing_team_strength_pre_rows", "invalid_outcome_rows",
@@ -2902,6 +2946,17 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                     "overlap_failure_reason_counts": overlap_failure_reason_counts,
                     "total_eligible_complete_case_rows": int(report["eligible_rows"].sum()),
                     "total_excluded_complete_case_rows": int(report["excluded_complete_case_rows"].sum()),
+                    "focal_team_stability": {
+                        "stable_rows": int(report["focal_team_stable_rows"].sum()),
+                        "changed_rows": int(report["focal_team_changed_rows"].sum()),
+                        "unknown_rows": int(report["focal_team_stability_unknown_rows"].sum()),
+                        "complete_case_rows_excluded_changed": int(
+                            report["excluded_focal_team_changed_rows"].sum()
+                        ),
+                        "complete_case_rows_excluded_unknown": int(
+                            report["excluded_focal_team_stability_unknown_rows"].sum()
+                        ),
+                    },
                     "team_strength_missing_reasons": [
                         {
                             "reason": str(row.get("reason") or "unknown"),
