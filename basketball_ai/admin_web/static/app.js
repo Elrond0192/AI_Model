@@ -442,6 +442,8 @@ async function renderModelReleases(){
   const onboardingRebuild=$('#data-onboarding-rebuild-contract');
   const renderOnboardingJob=current=>{
     if(!onboardingNode||!current)return;
+    const onboardingStatusLabels={queued:'IN CODA',running:'IN ESECUZIONE',complete:'COMPLETATO',partial:'COMPLETATO CON AVVISI',failed:'ERRORE',cancelled:'ANNULLATO'};
+    const statusLabel=onboardingStatusLabels[current.status]||(current.status?String(current.status).toUpperCase():'INATTIVO');
     const active=['queued','running'].includes(current.status);
     const rows=(current.results||[]).map(step=>{
       const detail=step.details||{};
@@ -469,7 +471,6 @@ async function renderModelReleases(){
     if(onboardingSeasons)onboardingSeasons.disabled=active;
     if(onboardingRebuild)onboardingRebuild.disabled=active;
   };
-  renderOnboardingJob(onboardingJob);
   if(onboardingStart)onboardingStart.onclick=async()=>{
     const raw=String(onboardingSeasons?.value||'').trim();
     const tokens=raw.split(',').map(value=>value.trim()).filter(Boolean);
@@ -498,6 +499,8 @@ async function renderModelReleases(){
       toast('Interruzione richiesta; il passaggio attivo verrà concluso in sicurezza.');
     }catch(e){toast(e.message,'error');onboardingCancel.disabled=false;}
   };
+  // Attach controls before rendering current state so a display regression cannot disable the start action.
+  renderOnboardingJob(onboardingJob);
   $('#release-bb-rating').innerHTML=fmtRelease(models['bb-rating']||{});
   $('#release-future-performance').innerHTML=fmtRelease(models['future-performance']||{});
   $('#bb-rating-prediction-release').innerHTML=fmtRelease(release);
