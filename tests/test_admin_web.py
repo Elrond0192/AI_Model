@@ -2179,6 +2179,8 @@ def test_teammate_support_diagnostics_passes_persisted_team_stability_to_estimat
         "treated": 20,
         "control": 40,
         "excluded_complete_case_rows": 0,
+        "excluded_focal_team_changed_rows": 0,
+        "excluded_focal_team_stability_unknown_rows": 0,
         "invalid_treatment_rows": 0,
         "missing_baseline_bb_rating_rows": 0,
         "missing_minutes_pre_rows": 0,
