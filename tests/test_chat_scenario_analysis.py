@@ -130,7 +130,10 @@ def test_roster_context_panel_uses_prior_season_teammate_ratings_and_role_covera
     for global_id, player_id in global_to_local.items():
         player_meta.append({
             "id": player_id, "global_id": global_id, "name": global_id,
-            "position": position_cycle[player_id % len(position_cycle)],
+            "position": (
+                "F" if global_id in {"A9", "X"}
+                else position_cycle[player_id % len(position_cycle)]
+            ),
         })
 
     def roster_for(team_id, year):
