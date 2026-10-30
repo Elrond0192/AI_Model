@@ -559,6 +559,97 @@ def test_causal_model_admin_removes_separate_refresh_and_diagnostic_controls():
 
 
 
+
+def test_data_onboarding_connect_denial_stops_before_refresh_or_candidate_steps(monkeypatch):
+    _reset_state()
+    calls = []
+
+    class DeniedEngine:
+        def connect(self):
+            calls.append("connect")
+            raise RuntimeError('permission denied for database "hoopmetrics"')
+
+        def dispose(self):
+            calls.append("dispose")
+
+    monkeypatch.setattr(admin, "load_profiles", lambda: {
+        "production": {"source_schema": "AI_Source", "database": "hoopmetrics", "user": "hm_admin"}
+    })
+    monkeypatch.setattr(admin, "profile_url", lambda _name: "postgresql://test")
+    monkeypatch.setattr(admin, "get_engine", lambda _url: DeniedEngine())
+    monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(admin, "_apply_onboarding_sql_contract", lambda *_args: calls.append("apply_contract"))
+    monkeypatch.setattr(admin, "load_all_data", lambda *_args, **_kwargs: calls.append("load_data"))
+    monkeypatch.setattr(admin, "_onboarding_run_model_step", lambda **_kwargs: calls.append("candidate_step"))
+
+    admin._run_data_onboarding([2025], False, "production", "tester")
+
+    assert calls == ["connect", "dispose"]
+    assert admin.DATA_ONBOARDING_JOB["status"] == "failed"
+    assert "permission denied for database" in admin.DATA_ONBOARDING_JOB["error"]
+    assert 'GRANT CONNECT ON DATABASE "hoopmetrics" TO "hm_admin";' in admin.DATA_ONBOARDING_JOB["error"]
+    _reset_state()
+
+
+def test_database_connect_failure_message_identifies_only_the_profile_role():
+    detail = admin._database_connect_failure_detail(
+        RuntimeError('permission denied for database "hoopmetrics"'),
+        {"database": "hoopmetrics", "user": "hm_admin", "password": "do-not-display"},
+        "production",
+    )
+    assert "CONNECT" in detail
+    assert '"hoopmetrics"' in detail
+    assert '"hm_admin"' in detail
+    assert "GRANT CONNECT ON DATABASE" in detail
+    assert "do-not-display" not in detail
+
+
+def test_causal_candidate_worker_does_not_materialize_candidate_when_cohort_gates_fail(monkeypatch):
+    _reset_state()
+    data = {"player_stats": pd.DataFrame({"season": [2021, 2022, 2023, 2024, 2025]})}
+    validation = {
+        "gate_failures": ["insufficient_validated_context_season_cohorts"],
+        "temporal_folds": 2,
+        "validated_context_season_cohorts": 0,
+    }
+    panel_summary = {
+        "core_refresh_ok": True,
+        "roster_refresh_warning": False,
+        "team_switch": {"contexts_refreshed": 1, "rows_written": 25},
+        "teammate_exposure": {"contexts_refreshed": 1, "rows_written": 10},
+        "roster_context_experimental": {"contexts_refreshed": 1, "rows_written": 0},
+    }
+
+    monkeypatch.setattr(admin, "load_profiles", lambda: {"production": {"source_schema": "AI_Source"}})
+    monkeypatch.setattr(admin, "profile_url", lambda _profile: "postgresql://test")
+    monkeypatch.setattr(admin, "load_all_data", lambda *args, **kwargs: data)
+    monkeypatch.setattr(admin, "_seasons", lambda _data: [2021, 2022, 2023, 2024, 2025])
+    monkeypatch.setattr(admin, "_future_performance_training_seasons", lambda _years: ([], [], []))
+    monkeypatch.setattr(admin, "_refresh_causal_panels_before_candidate", lambda *args, **kwargs: panel_summary)
+    monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "basketball_ai.causal_model.training.train_causal_attribution_candidate",
+        lambda *args, **kwargs: {
+            "candidate_created": False,
+            "candidate_id": None,
+            "candidate_dir": None,
+            "artifact": {"promotion_gate_passed": False, "model_version": "1.0.0"},
+            "validation": validation,
+            "gate_failures": validation["gate_failures"],
+        },
+    )
+
+    admin._causal_model_training_worker("production", "tester", None)
+
+    assert admin.STATE.causal_model_job["status"] == "validation_failed"
+    assert admin.STATE.causal_model_job["output"]["candidate_created"] is False
+    assert admin.STATE.causal_model_job["output"]["promotion_gate_passed"] is False
+    assert admin.STATE.causal_model_job["output"]["gate_failures"] == validation["gate_failures"]
+    assert "Candidate NON creata" in admin.STATE.causal_model_job["message"]
+    _reset_state()
+
+
+
 def test_model_release_promotion_passes_selected_candidate_id(monkeypatch, tmp_path):
     selected = {}
 
