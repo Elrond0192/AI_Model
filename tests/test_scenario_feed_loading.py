@@ -141,11 +141,12 @@ def test_player_intelligence_attribution_loads_bounded_lineup_and_causal_feeds(m
         (sql, params) for sql, params in statements if '"SimulationCausalPanel"' in sql
     )
     assert "transition_season BETWEEN :season_min AND :season_max" in causal_sql
-    assert "source_type IN (:team_switch_source, :teammate_exposure_source)" in causal_sql
+    assert "source_type IN (:team_switch_source, :teammate_exposure_source, :roster_context_source)" in causal_sql
     assert "upper(competition) = :competition" in causal_sql
     assert "league_key IN (:league_0)" in causal_sql
     assert causal_params["season_min"] == 2022
     assert causal_params["season_max"] == 2025
+    assert causal_params["roster_context_source"] == "roster_context"
     assert causal_params["league_0"] == "EL"
 
     lineup_sql, lineup_params = next(
