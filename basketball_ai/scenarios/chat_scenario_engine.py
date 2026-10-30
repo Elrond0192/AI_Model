@@ -2452,7 +2452,7 @@ class ChatScenarioEngine:
             return {
                 "quality": float(np.mean([item["rating"] for item in rotation])),
                 "role_coverage": role_coverage,
-                "rated_share": float(len(scored) / max(rotation_size, 1)),
+                "rated_share": min(1.0, float(len(scored) / max(rotation_size, 1))),
                 "role_observed_share": float(known_roles / max(len(rotation), 1)),
                 "roster_size": int(len(member_ids)),
                 "rated_players": int(len(scored)),
@@ -3604,7 +3604,21 @@ class ChatScenarioEngine:
                             "current_season_rows_before_game_gate": provisional_teammate_rows_before_game_gate,
                             "current_season_rows_after_game_gate": provisional_teammate_rows_after_game_gate,
                         })
-        if causal_estimate_requested:
+        if causal_estimate_requested and provisional_current_season_requested:
+            roster_context_upgrade_estimate = {
+                "available": False,
+                "estimand": "average_treatment_effect_on_treated_roster_support_upgrades",
+                "effect_bb_rating_points": None,
+                "confidence_interval_95": None,
+                "identification": "unavailable",
+                "reason": "roster_context_requires_completed_outcome_season",
+                "causal_model": {
+                    "name": "BBallstat Causal Attribution Model · Roster Context",
+                    "version": "experimental-roster-context-0.1.0",
+                    "release_status": "partial_not_promoted",
+                },
+            }
+        elif causal_estimate_requested:
             try:
                 roster_context_panel = self._build_roster_context_causal_panel(
                     source_league, competition, season
@@ -3945,6 +3959,34 @@ class ChatScenarioEngine:
                     player_specific_team_attribution["reason"] = focus_counterfactual.get(
                         "reason", focus_counterfactual.get("status", "counterfactual_not_available")
                     )
+
+        player_specific_team_attribution["roster_context_evidence"] = {
+            "status": (
+                "observed_roster_context"
+                if focal_player_roster_context is not None
+                else "insufficient_evidence"
+                if not roster_context_upgrade_estimate.get("available")
+                else "cohort_evidence_only"
+            ),
+            "focal_player": focal_player_roster_context,
+            "cohort_att": {
+                "available": bool(roster_context_upgrade_estimate.get("available")),
+                "effect_bb_rating_points": roster_context_upgrade_estimate.get("effect_bb_rating_points"),
+                "confidence_interval_95": roster_context_upgrade_estimate.get("confidence_interval_95"),
+                "reason": roster_context_upgrade_estimate.get("reason"),
+                "release_status": (
+                    roster_context_upgrade_estimate.get("causal_model") or {}
+                ).get("release_status", "partial_not_promoted"),
+                "transition_seasons": roster_context_upgrade_estimate.get("transition_seasons", []),
+            },
+            "is_additive_to_team_or_named_teammate_effects": False,
+            "is_individual_causal_effect": False,
+            "interpretation": (
+                "Il cambiamento del roster è osservato separatamente dal cambio squadra e dai singoli compagni. "
+                "Il confronto ATT riguarda la coorte di giocatori in squadre stabili e non attribuisce un effetto "
+                "causale individuale al giocatore o a un singolo acquisto."
+            ),
+        }
 
         if correlation is None:
             association_label = "insufficient_evidence"
