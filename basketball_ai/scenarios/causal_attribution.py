@@ -870,29 +870,76 @@ def estimate_teammate_exposure_att(
     ].copy()
     if frame.empty:
         return _unavailable("named_teammate_not_in_panel")
-    # Identify a teammate-arrival effect independently of the focal player's
-    # own transfer: primary teammate cohorts retain only focal players whose
-    # team identity stayed stable across baseline and outcome seasons.
-    if "focal_team_changed" in frame.columns:
-        raw_flag = frame["focal_team_changed"].astype("string").str.strip().str.lower()
-        known_flag = raw_flag.isin({"true", "false", "1", "0", "yes", "no", "y", "n"})
-        if known_flag.any():
-            changed = raw_flag.isin({"true", "1", "yes", "y"})
-            frame = frame[known_flag & ~changed].copy()
-        elif {"team_pre_id", "team_post_id"}.issubset(frame.columns):
-            team_pre = pd.to_numeric(frame["team_pre_id"], errors="coerce")
-            team_post = pd.to_numeric(frame["team_post_id"], errors="coerce")
-            frame = frame[team_pre.notna() & team_post.notna() & team_pre.eq(team_post)].copy()
-        elif require_pretrend_validation:
-            return _unavailable("focal_team_stability_required_for_teammate_effect")
-    elif {"team_pre_id", "team_post_id"}.issubset(frame.columns):
-        team_pre = pd.to_numeric(frame["team_pre_id"], errors="coerce")
-        team_post = pd.to_numeric(frame["team_post_id"], errors="coerce")
-        frame = frame[team_pre.notna() & team_post.notna() & team_pre.eq(team_post)].copy()
-    elif require_pretrend_validation:
-        return _unavailable("focal_team_stability_required_for_teammate_effect")
+    # Persisted panels keep the canonical stability decision in the JSONB
+    # details payload. Read that decision before consulting local numeric team
+    # IDs: local IDs can change between source seasons even when the canonical
+    # team identity is unchanged.
+    def read_bool(value: Any) -> bool | None:
+        if value is None or (not isinstance(value, (dict, list)) and pd.isna(value)):
+            return None
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)) and value in (0, 1):
+            return bool(value)
+        raw = str(value).strip().casefold()
+        if raw in {"true", "1", "yes", "y"}:
+            return True
+        if raw in {"false", "0", "no", "n"}:
+            return False
+        return None
+
+    def details_flag(value: Any) -> bool | None:
+        if isinstance(value, dict):
+            return read_bool(value.get("focal_team_changed"))
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return None
+            return read_bool(parsed.get("focal_team_changed")) if isinstance(parsed, dict) else None
+        return None
+
+    stable_indices = []
+    changed_count = 0
+    unknown_count = 0
+    for index, row in frame.iterrows():
+        changed = read_bool(row.get("focal_team_changed"))
+        if changed is None:
+            changed = details_flag(row.get("details"))
+        # Prefer canonical IDs when a future panel schema supplies them.
+        if changed is None and {"team_pre_global_id", "team_post_global_id"}.issubset(frame.columns):
+            before = str(row.get("team_pre_global_id") or "").strip().casefold()
+            after = str(row.get("team_post_global_id") or "").strip().casefold()
+            if before and after:
+                changed = before != after
+        # Equal local IDs are positive stability evidence. Different local IDs
+        # are NOT proof of a transfer: registry IDs may be season-scoped.
+        if changed is None and {"team_pre_id", "team_post_id"}.issubset(frame.columns):
+            before = pd.to_numeric(pd.Series([row.get("team_pre_id")]), errors="coerce").iloc[0]
+            after = pd.to_numeric(pd.Series([row.get("team_post_id")]), errors="coerce").iloc[0]
+            if pd.notna(before) and pd.notna(after) and before == after:
+                changed = False
+        if changed is False:
+            stable_indices.append(index)
+        elif changed is True:
+            changed_count += 1
+        else:
+            unknown_count += 1
+
+    frame = frame.loc[stable_indices].copy()
     if frame.empty:
-        return _unavailable("no_focal_team_stayers_for_named_teammate_exposure")
+        if unknown_count and not changed_count:
+            reason = "focal_team_stability_unobservable_in_persisted_panel"
+        elif unknown_count:
+            reason = "no_confirmed_focal_team_stayers_for_named_teammate_exposure"
+        else:
+            reason = "no_focal_team_stayers_for_named_teammate_exposure"
+        return _unavailable(
+            reason,
+            rows=len(panel),
+            treated=int(pd.to_numeric(panel["treatment"], errors="coerce").eq(1).sum()),
+            control=int(pd.to_numeric(panel["treatment"], errors="coerce").eq(0).sum()),
+        )
     contexts = frame[["league_key", "competition"]].dropna().drop_duplicates()
     if len(contexts) != 1:
         return _unavailable("teammate_panel_mixes_league_or_competition", rows=len(frame))
