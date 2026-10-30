@@ -1348,8 +1348,10 @@ def persist_causal_panel(
     treatment_definition = (
         "new_teammate_joins_focal_team_while_focal_team_stays_constant"
         if source_type.strip() == "teammate_exposure"
-        else "roster_quality_or_role_coverage_upgrade_between_baseline_and_exposure_season_while_focal_team_remains_stable"
+        else "roster_quality_or_role_coverage_deterioration_between_baseline_and_exposure_season_while_focal_team_remains_stable"
         if source_type.strip() == "roster_context"
+        else "roster_quality_or_role_coverage_upgrade_between_baseline_and_exposure_season_while_focal_team_remains_stable"
+        if source_type.strip() == "roster_context_upgrade"
         else "team_switch_between_adjacent_completed_seasons"
     )
 
@@ -1362,12 +1364,12 @@ def persist_causal_panel(
         # Keep the reason attached to the persisted cohort row so the operator
         # can distinguish identity/context gaps from missing source metrics.
         # This uses the existing JSONB details column; no schema migration needed.
-        if source_type.strip() in {"teammate_exposure", "roster_context"}:
+        if source_type.strip() in {"teammate_exposure", "roster_context", "roster_context_upgrade"}:
             for flag in ("focal_team_changed", "teammate_team_changed"):
                 value = row.get(flag)
                 if value is not None and not pd.isna(value):
                     details[flag] = bool(value)
-        if source_type.strip() == "roster_context":
+        if source_type.strip() in {"roster_context", "roster_context_upgrade"}:
             for column in (
                 "roster_quality_pre", "roster_complementarity_pre",
                 "roster_quality_delta", "roster_complementarity_delta",
