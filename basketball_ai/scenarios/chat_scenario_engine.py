@@ -3019,6 +3019,7 @@ class ChatScenarioEngine:
                     teammate_panel,
                     teammate_global_id=canonical_teammate_id,
                     require_pretrend_validation=True,
+                    focus_global_id=global_id,
                 ) if not teammate_panel.empty else {
                     "available": False,
                     "estimand": "observational_teammate_exposure_ATT",
@@ -3160,6 +3161,7 @@ class ChatScenarioEngine:
                         "available": bool(item.get("available")),
                         "effect_bb_rating_points": item.get("effect_bb_rating_points"),
                         "confidence_interval_95": item.get("confidence_interval_95"),
+                        "focus_player_counterfactual": item.get("focus_player_counterfactual"),
                         "reason": item.get("reason"),
                         "is_new_teammate_for_focus_transition": bool(
                             item.get("focus_player_new_teammate_exposure")
