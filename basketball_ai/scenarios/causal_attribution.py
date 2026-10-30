@@ -895,7 +895,7 @@ def estimate_roster_context_upgrade_att(
     estimand = "average_treatment_effect_on_treated_roster_support_upgrades"
     model_metadata = {
         "name": "BBallstat Causal Attribution Model · Roster Context",
-        "version": "experimental-roster-context-0.1.0",
+        "version": "experimental-roster-context-0.2.0",
         "release_status": "partial_not_promoted",
         "estimand": estimand,
         "feature_version": "roster-quality-role-coverage-pre-treatment-v1",
@@ -952,7 +952,7 @@ def estimate_roster_context_upgrade_att(
     limitations.extend([
         "Il trattamento rappresenta un miglioramento composito del supporto del roster: qualità BB-Rating pregressa dei compagni e copertura dei ruoli; non isola il coefficiente causale di ogni singolo compagno.",
         "La copertura dei ruoli è un proxy di complementarità strutturale, non una misura di sinergia osservata nei quintetti.",
-        "Il risultato resta osservazionale e non viene sommato alle stime di cambio squadra o dei singoli compagni.",
+        "Il risultato osservazionale non viene sommato alle stime di deterioramento del roster, cambio squadra o singoli compagni.",
         "La branca roster è sperimentale e non promossa: richiede validazione temporale, placebo, sensibilità e verifica del confondimento non osservato.",
     ])
     return result
