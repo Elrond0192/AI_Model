@@ -959,6 +959,84 @@ def estimate_roster_context_upgrade_att(
 
 
 
+
+def estimate_roster_context_decline_att(
+    panel: pd.DataFrame,
+    *,
+    focus_global_id: str | None = None,
+    propensity_c: float = 0.5,
+) -> dict[str, Any]:
+    """Estimate the cohort ATT for a pre-defined roster-support deterioration."""
+    estimand = "average_treatment_effect_on_treated_roster_support_declines"
+    model_metadata = {
+        "name": "BBallstat Causal Attribution Model · Roster Context",
+        "version": "experimental-roster-context-0.2.0",
+        "release_status": "partial_not_promoted",
+        "estimand": estimand,
+        "feature_version": "roster-quality-role-coverage-pre-treatment-v1",
+        "estimator": "doubly_robust_AIPW_ATT",
+        "propensity_c": float(propensity_c) if propensity_c is not None else None,
+    }
+    if not isinstance(panel, pd.DataFrame) or panel.empty:
+        result = _unavailable("roster_context_decline_panel_empty")
+        result["estimand"] = estimand
+        result["causal_model"] = model_metadata
+        return result
+    missing = sorted({"roster_quality_pre", "roster_complementarity_pre"} - set(panel.columns))
+    if missing:
+        result = _unavailable(
+            "roster_context_pre_treatment_features_unavailable:" + ",".join(missing),
+            rows=len(panel),
+        )
+        result["estimand"] = estimand
+        result["causal_model"] = model_metadata
+        return result
+    if propensity_c is None or not np.isfinite(float(propensity_c)) or float(propensity_c) <= 0:
+        result = _unavailable("roster_context_invalid_propensity_hyperparameter", rows=len(panel))
+        result["estimand"] = estimand
+        result["causal_model"] = model_metadata
+        return result
+
+    result = _estimate_team_switch_att_impl(
+        panel,
+        require_pretrend_validation=True,
+        focus_global_id=focus_global_id,
+        treatment_label="roster_context_decline",
+        propensity_c=float(propensity_c),
+        include_missing_pre_treatment_covariates=True,
+    )
+    result["estimand"] = estimand
+    model_metadata["propensity_c"] = float(propensity_c)
+    result["causal_model"] = model_metadata
+    if result.get("available"):
+        frame = panel.copy()
+        treated = pd.to_numeric(frame["treatment"], errors="coerce").eq(1)
+        controls = pd.to_numeric(frame["treatment"], errors="coerce").eq(0)
+        component_summary = {}
+        for column in (
+            "roster_quality_delta",
+            "roster_complementarity_delta",
+            "roster_turnover_share",
+        ):
+            if column in frame.columns:
+                values = pd.to_numeric(frame.loc[treated, column], errors="coerce").dropna()
+                control_values = pd.to_numeric(frame.loc[controls, column], errors="coerce").dropna()
+                component_summary[column] = {
+                    "treated_mean": round(float(values.mean()), 4) if not values.empty else None,
+                    "control_mean": round(float(control_values.mean()), 4) if not control_values.empty else None,
+                }
+        result["roster_components"] = component_summary
+    limitations = result.setdefault("limitations", [])
+    limitations.extend([
+        "Il trattamento rappresenta un deterioramento composito del supporto del roster: calo della qualità BB-Rating pregressa dei compagni o perdita di copertura dei ruoli; non isola il coefficiente causale di ogni singolo compagno.",
+        "La copertura dei ruoli è un proxy di complementarità strutturale, non una misura di sinergia osservata nei quintetti.",
+        "Il risultato osservazionale non viene sommato alle stime di cambio squadra, upgrade del roster o singoli compagni.",
+        "La branca roster è sperimentale e non promossa: richiede validazione temporale, placebo, sensibilità e verifica del confondimento non osservato.",
+    ])
+    return result
+
+
+
 def estimate_teammate_exposure_att(
     panel: pd.DataFrame,
     *,
