@@ -1329,6 +1329,8 @@ def persist_causal_panel(
     treatment_definition = (
         "new_teammate_joins_focal_team_while_focal_team_stays_constant"
         if source_type.strip() == "teammate_exposure"
+        else "roster_quality_or_role_coverage_upgrade_between_baseline_and_exposure_season_while_focal_team_remains_stable"
+        if source_type.strip() == "roster_context"
         else "team_switch_between_adjacent_completed_seasons"
     )
 
@@ -1341,11 +1343,32 @@ def persist_causal_panel(
         # Keep the reason attached to the persisted cohort row so the operator
         # can distinguish identity/context gaps from missing source metrics.
         # This uses the existing JSONB details column; no schema migration needed.
-        if source_type.strip() == "teammate_exposure":
+        if source_type.strip() in {"teammate_exposure", "roster_context"}:
             for flag in ("focal_team_changed", "teammate_team_changed"):
                 value = row.get(flag)
                 if value is not None and not pd.isna(value):
                     details[flag] = bool(value)
+        if source_type.strip() == "roster_context":
+            for column in (
+                "roster_quality_pre", "roster_complementarity_pre",
+                "roster_quality_delta", "roster_complementarity_delta",
+                "roster_turnover_share", "roster_exposure_season",
+                "roster_baseline_season", "roster_outcome_season",
+                "roster_size_pre", "roster_size_exposure",
+                "roster_rated_share_pre", "roster_rated_share_exposure",
+                "roster_role_observed_share_pre", "roster_role_observed_share_exposure",
+                "roster_quality_exposure", "roster_complementarity_exposure",
+                "roster_new_teammates", "roster_departed_teammates",
+            ):
+                value = row.get(column)
+                if value is not None and not pd.isna(value):
+                    details[column] = float(value) if column not in {
+                        "roster_exposure_season", "roster_baseline_season",
+                        "roster_outcome_season", "roster_size_pre",
+                        "roster_size_exposure", "roster_new_teammates",
+                        "roster_departed_teammates",
+                    } else int(value)
+            details["focal_team_changed"] = False
         diagnostic = row.get("_team_strength_diagnostic")
         if (
             source_type.strip() == "teammate_exposure"
