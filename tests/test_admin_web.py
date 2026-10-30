@@ -405,6 +405,7 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
         "refresh:2025",
         "causal:team_switch",
         "causal:teammate_exposure",
+        "causal:roster_context",
         "BB-Rating calibration",
         "BB Prediction Model (1–100)",
         "Future Performance",
