@@ -349,7 +349,7 @@ They remain separate from team-switch ATT and one-named-teammate ATT.
 - The baseline roster is `t-1`; the exposure roster is `t`; the outcome is
   the focal player's canonical BB-Rating in `t+1`, compared with baseline
   `t-1`.
-- Every teammate is valued using canonical BB-Rating from `t-1), including
+- Every teammate is valued using canonical BB-Rating from `t-1`, including
   arrivals who played for another team in that baseline season. No teammate
   rating from `t` or `t+1` defines exposure.
 - Teammate quality is the mean BB-Rating of the eight highest-minute roster
