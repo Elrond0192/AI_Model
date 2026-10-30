@@ -408,9 +408,6 @@ def train_causal_attribution_candidate(
 
     _check(cancel_check)
     now = datetime.now(timezone.utc)
-    candidate_id = now.strftime("%Y%m%dT%H%M%SZ") + "-causal-" + uuid.uuid4().hex[:8]
-    candidate_dir = Path(model_root) / "candidates" / "causal-attribution" / candidate_id
-    candidate_dir.mkdir(parents=True, exist_ok=False)
     validation = {
         "method": "historical_transition_cohort_temporal_validation",
         "temporal_folds": int(temporal_folds),
@@ -466,13 +463,34 @@ def train_causal_attribution_candidate(
             "The current in-progress season is excluded from candidate validation.",
         ],
     }
+    # Cohort validation is a hard prerequisite. Keep the complete validation
+    # report inspectable, but do not create a candidate directory or metadata
+    # artifact while any required team-switch / teammate gate is failing.
+    if failures:
+        if progress:
+            progress(100, "Validazione coorti non superata · candidate NON creata")
+        return {
+            "candidate_created": False,
+            "candidate_id": None,
+            "candidate_dir": None,
+            "artifact": artifact,
+            "validation": validation,
+            "gate_failures": list(failures),
+        }
+
+    _check(cancel_check)
+    candidate_id = now.strftime("%Y%m%dT%H%M%SZ") + "-causal-" + uuid.uuid4().hex[:8]
+    candidate_dir = Path(model_root) / "candidates" / "causal-attribution" / candidate_id
+    candidate_dir.mkdir(parents=True, exist_ok=False)
     path = candidate_dir / "metadata.json"
     path.write_text(json.dumps(artifact, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     if progress:
-        progress(100, "Candidate causale creato · promozione consentita solo se tutti i gate passano")
+        progress(100, "Candidate causale creato · tutti i gate obbligatori superati")
     return {
+        "candidate_created": True,
         "candidate_id": candidate_id,
         "candidate_dir": str(candidate_dir),
         "artifact": artifact,
         "validation": validation,
+        "gate_failures": [],
     }
