@@ -272,6 +272,7 @@ def test_roster_context_upgrade_att_requires_roster_covariates_and_keeps_experim
     n = 800
     panel = _panel(n, seed=20261030)
     panel["treatment"] = rng.binomial(1, 0.45, n)
+    panel.loc[panel.index[0], "treatment"] = 1
     panel["pretrend_delta_bb_rating"] = 0.0
     panel["pretrend_placebo_delta_bb_rating"] = 0.0
     panel["team_pre_id"] = np.arange(n) % 40
