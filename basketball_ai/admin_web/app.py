@@ -2369,6 +2369,10 @@ class CausalPanelRefreshPayload(BaseModel):
 @app.post("/admin-api/causal-panels/refresh")
 def refresh_causal_panel(payload: CausalPanelRefreshPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
     """Explicitly refresh a causal evidence panel; never triggered by chat."""
+    with STATE.lock:
+        candidate_active = STATE.causal_model_job.get("status") in {"queued", "running"}
+    if candidate_active:
+        raise HTTPException(status_code=409, detail="Il refresh delle coorti è già gestito dalla validazione della candidate.")
     with CAUSAL_REFRESH_LOCK:
         if CAUSAL_SUPPORT_DIAGNOSTICS_ACTIVE:
             raise HTTPException(status_code=409, detail="La diagnostica dei pannelli causali è in esecuzione.")
@@ -3036,6 +3040,10 @@ def run_teammate_support_diagnostics(
 ) -> dict[str, Any]:
     """Audit teammate support by named identity and exact league/competition/season."""
     _ensure_no_data_onboarding_job()
+    with STATE.lock:
+        candidate_active = STATE.causal_model_job.get("status") in {"queued", "running"}
+    if candidate_active:
+        raise HTTPException(status_code=409, detail="Il supporto dei nuovi compagni viene già valutato nella validazione della candidate.")
     global CAUSAL_SUPPORT_DIAGNOSTICS_ACTIVE
     with CAUSAL_REFRESH_LOCK:
         if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
@@ -3333,6 +3341,10 @@ def start_causal_panel_refresh_all(
 ) -> dict[str, Any]:
     _ensure_no_data_onboarding_job()
     with STATE.lock:
+        candidate_active = STATE.causal_model_job.get("status") in {"queued", "running"}
+    if candidate_active:
+        raise HTTPException(status_code=409, detail="Il refresh delle coorti è già gestito dalla validazione della candidate.")
+    with STATE.lock:
         data = STATE.data
         active_profile = STATE.active_profile
     if not active_profile:
@@ -3543,6 +3555,11 @@ def model_releases(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
 def start_causal_model_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
     _ensure_no_data_onboarding_job()
     actor = user["username"]
+    with CAUSAL_REFRESH_LOCK:
+        if CAUSAL_SUPPORT_DIAGNOSTICS_ACTIVE:
+            raise HTTPException(status_code=409, detail="La diagnostica dei pannelli causali è in esecuzione.")
+        if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="Un refresh causale separato è già in esecuzione.")
     with STATE.lock:
         job = dict(STATE.causal_model_job)
         active_profile = STATE.active_profile
@@ -3763,7 +3780,6 @@ def _run_data_onboarding(
     engine = None
     warnings: list[str] = []
     training_failures: list[str] = []
-    causal_panels_ok = True
     try:
         _set_data_onboarding(
             status="running",
@@ -3918,73 +3934,6 @@ def _run_data_onboarding(
                 {"store_present": False, "refreshed": False},
             )
 
-        for kind, label, progress in (
-            ("team_switch", "Refresh coorti causal team-switch", 36),
-            ("teammate_exposure", "Refresh coorti causal teammate-exposure", 43),
-            ("roster_context", "Refresh coorti causal roster quality e complementarità", 50),
-        ):
-            _check_data_onboarding_cancelled()
-            CAUSAL_REFRESH_CANCEL_EVENT.clear()
-            with CAUSAL_REFRESH_LOCK:
-                if CAUSAL_REFRESH_JOB.get("status") in {"queued", "running"}:
-                    raise RuntimeError("Un refresh causale separato è già in esecuzione.")
-                CAUSAL_REFRESH_JOB.update(
-                    status="queued", kind=kind, stage="In coda", progress=0,
-                    message=f"{label} accodato dal flusso completo.",
-                    results=[], summary=None, error=None,
-                    cancel_requested=False, started_at=_utcnow(), finished_at=None,
-                )
-            _set_data_onboarding(
-                stage=label,
-                progress=progress,
-                message=f"Aggiornamento globale delle coorti osservazionali: {label}…",
-                active_cancel_key="causal-panels",
-            )
-            _check_data_onboarding_cancelled()
-            causal_errors: list[BaseException] = []
-
-            def _run_causal_refresh(kind_value: str = kind) -> None:
-                try:
-                    _run_causal_panel_refresh_all(kind_value, actor, active_profile, fresh_data)
-                except BaseException as exc:
-                    causal_errors.append(exc)
-
-            causal_thread = threading.Thread(
-                target=_run_causal_refresh,
-                name=f"data-onboarding-causal-{kind}",
-                daemon=True,
-            )
-            causal_thread.start()
-            while causal_thread.is_alive():
-                causal_thread.join(timeout=1.0)
-                if DATA_ONBOARDING_CANCEL_EVENT.is_set():
-                    CAUSAL_REFRESH_CANCEL_EVENT.set()
-                with CAUSAL_REFRESH_LOCK:
-                    panel_live = dict(CAUSAL_REFRESH_JOB)
-                child_progress = max(0, min(100, int(panel_live.get("progress") or 0)))
-                _set_data_onboarding(
-                    progress=min(progress + 6, progress + int(6 * child_progress / 100)),
-                    stage=label,
-                    message=f"{label} · {panel_live.get('stage') or 'in corso'}: {panel_live.get('message') or ''}",
-                )
-            if causal_errors:
-                raise causal_errors[0]
-            with CAUSAL_REFRESH_LOCK:
-                panel_result = json.loads(json.dumps(CAUSAL_REFRESH_JOB, default=str))
-            _set_data_onboarding(active_cancel_key=None)
-            panel_status = str(panel_result.get("status", "failed"))
-            details = {
-                "contexts_total": (panel_result.get("summary") or {}).get("contexts_total"),
-                "contexts_refreshed": (panel_result.get("summary") or {}).get("contexts_refreshed"),
-                "contexts_failed": (panel_result.get("summary") or {}).get("contexts_failed"),
-                "rows_written": (panel_result.get("summary") or {}).get("rows_written"),
-                "error": panel_result.get("error"),
-            }
-            _record_data_onboarding_step(label, panel_status, str(panel_result.get("message") or label), details)
-            if panel_status != "complete":
-                causal_panels_ok = False
-                warnings.append(f"{label}: stato {panel_status}.")
-            _check_data_onboarding_cancelled()
 
         model_steps = [
             ("BB-Rating calibration", 53, "bb-rating", "bb_rating", _bb_rating_worker),
@@ -4001,21 +3950,13 @@ def _run_data_onboarding(
             ):
                 training_failures.append(label)
 
-        if causal_panels_ok:
-            _check_data_onboarding_cancelled()
-            if not _onboarding_run_model_step(
-                label="Causal Attribution Model", progress=87,
-                cancel_key="causal-attribution", state_attribute="causal_model_job",
-                worker=_causal_model_training_worker, active_profile=active_profile, actor=actor,
-            ):
-                training_failures.append("Causal Attribution Model")
-        else:
-            _record_data_onboarding_step(
-                "Causal Attribution Model", "skipped",
-                "Training causale saltato perché almeno uno dei refresh delle coorti è terminato con anomalie; correggere i pannelli e rilanciare la sequenza.",
-            )
-            training_failures.append("Causal Attribution Model (refresh coorti incompleto)")
-
+        _check_data_onboarding_cancelled()
+        if not _onboarding_run_model_step(
+            label="Causal Attribution Model", progress=87,
+            cancel_key="causal-attribution", state_attribute="causal_model_job",
+            worker=_causal_model_training_worker, active_profile=active_profile, actor=actor,
+        ):
+            training_failures.append("Causal Attribution Model")
         _check_data_onboarding_cancelled()
         if warnings or training_failures:
             final_status = "partial"
