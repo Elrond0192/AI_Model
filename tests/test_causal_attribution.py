@@ -295,7 +295,7 @@ def test_roster_context_upgrade_att_requires_roster_covariates_and_keeps_experim
     assert result["available"] is True, result
     assert result["effect_bb_rating_points"] > 1.0
     assert result["focus_player_counterfactual"]["counterfactual_label"] == "without_roster_support_upgrade"
-    assert any("proxy strutturale" in item for item in result["limitations"])
+    assert any("proxy di complementarità strutturale" in item for item in result["limitations"])
 
 
 def test_persist_causal_panel_rejects_native_rating_and_noncanonical_outcomes():
