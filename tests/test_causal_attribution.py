@@ -5,6 +5,7 @@ import basketball_ai.scenarios.causal_attribution as causal_attribution
 from basketball_ai.scenarios.causal_attribution import (
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
+    estimate_roster_context_upgrade_att,
     persist_causal_panel,
 )
 
@@ -255,6 +256,45 @@ def test_teammate_exposure_att_rejects_mixed_context_and_missing_teammate():
     missing = estimate_teammate_exposure_att(panel, teammate_global_id="NO-SUCH-TEAMMATE")
     assert missing["available"] is False
     assert missing["reason"] == "named_teammate_not_in_panel"
+
+
+
+def test_roster_context_upgrade_att_requires_roster_covariates_and_keeps_experimental_status():
+    incomplete = _panel(100)
+    incomplete["team_pre_id"] = np.arange(len(incomplete)) % 20
+    incomplete["team_post_id"] = incomplete["team_pre_id"]
+    result = estimate_roster_context_upgrade_att(incomplete)
+    assert result["available"] is False
+    assert "roster_quality_pre" in result["reason"]
+    assert result["estimand"] == "average_treatment_effect_on_treated_roster_support_upgrades"
+
+    rng = np.random.default_rng(20261030)
+    n = 800
+    panel = _panel(n, seed=20261030)
+    panel["treatment"] = rng.binomial(1, 0.45, n)
+    panel["pretrend_delta_bb_rating"] = 0.0
+    panel["pretrend_placebo_delta_bb_rating"] = 0.0
+    panel["team_pre_id"] = np.arange(n) % 40
+    panel["team_post_id"] = panel["team_pre_id"]
+    panel["roster_quality_pre"] = rng.normal(64, 5, n)
+    panel["roster_complementarity_pre"] = rng.uniform(0.45, 0.95, n)
+    panel["roster_quality_delta"] = np.where(panel["treatment"].eq(1), 3.5, 0.0)
+    panel["roster_complementarity_delta"] = np.where(panel["treatment"].eq(1), 0.12, 0.0)
+    panel["roster_turnover_share"] = np.where(panel["treatment"].eq(1), 0.25, 0.05)
+    panel["outcome"] = panel["baseline_bb_rating"] + (
+        2.5 * panel["treatment"] + rng.normal(0, 1.0, n)
+    )
+
+    result = estimate_roster_context_upgrade_att(panel, focus_global_id="p0")
+    assert result["estimand"] == "average_treatment_effect_on_treated_roster_support_upgrades"
+    assert result["causal_model"]["release_status"] == "partial_not_promoted"
+    assert result["causal_model"]["feature_version"] == "roster-quality-role-coverage-pre-treatment-v1"
+    assert result["treatment"].startswith("roster_quality_or_role_coverage")
+    assert result["outcome_window"] == "baseline_t_minus_1_to_outcome_t_plus_1_after_roster_exposure_in_t"
+    assert result["available"] is True, result
+    assert result["effect_bb_rating_points"] > 1.0
+    assert result["focus_player_counterfactual"]["counterfactual_label"] == "without_roster_support_upgrade"
+    assert any("proxy strutturale" in item for item in result["limitations"])
 
 
 def test_persist_causal_panel_rejects_native_rating_and_noncanonical_outcomes():
