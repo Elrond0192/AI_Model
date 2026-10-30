@@ -170,7 +170,10 @@ def test_roster_context_panel_uses_prior_season_teammate_ratings_and_role_covera
                     "minutes_per_game": minutes,
                     "usg_pct": 20.0,
                     "age": 26,
-                    "role": position_cycle[player_id % len(position_cycle)],
+                    "role": (
+                        "F" if global_id in {"A9", "X"}
+                        else position_cycle[player_id % len(position_cycle)]
+                    ),
                 })
 
     team_stats = []
@@ -226,15 +229,29 @@ def test_roster_context_panel_uses_prior_season_teammate_ratings_and_role_covera
     assert set(panel["roster_baseline_season"]) == {2021}
     assert set(panel["roster_exposure_season"]) == {2022}
     assert set(panel["roster_outcome_season"]) == {2023}
-    treated = panel[panel["global_id"].str.startswith("A")]
-    controls = panel[panel["global_id"].str.startswith(("B", "C"))]
+    treated = panel[
+        panel["global_id"].str.startswith("A")
+        & pd.to_numeric(panel["treatment_upgrade"], errors="coerce").eq(1)
+    ]
+    controls = panel[
+        panel["global_id"].str.startswith(("B", "C"))
+        & pd.to_numeric(panel["treatment_upgrade"], errors="coerce").eq(0)
+    ]
+    deteriorated = panel[
+        panel["global_id"].str.startswith("D")
+        & pd.to_numeric(panel["treatment_decline"], errors="coerce").eq(1)
+    ]
     assert len(treated) == 9
-    assert treated["treatment"].eq(1).all()
     assert (treated["roster_quality_delta"] >= 2.0).all()
     assert len(controls) == 20
-    assert controls["treatment"].eq(0).all()
     assert controls["roster_quality_delta"].eq(0.0).all()
+    assert len(deteriorated) == 9
+    assert deteriorated["treatment_decline"].eq(1).all()
+    assert (deteriorated["roster_quality_delta"] <= -2.0).all()
+    assert treated["treatment_decline"].isna().all()
+    assert deteriorated["treatment_upgrade"].isna().all()
     assert treated["team_pre_id"].equals(treated["team_post_id"])
+    assert deteriorated["team_pre_id"].equals(deteriorated["team_post_id"])
     # The arriving player's score is always queried from the t-1 baseline,
     # never from the exposure or outcome season.
     x_calls = [year for player, year in rating_calls if player == "X"]
