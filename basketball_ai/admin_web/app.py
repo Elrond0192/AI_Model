@@ -3688,9 +3688,14 @@ def _causal_model_training_worker(
 
         def report_progress(value: int, message: str) -> None:
             mapped_progress = 27 + int(max(0, min(100, value)) * 0.68)
+            stage = (
+                "Creazione candidate"
+                if "creazione candidate" in message.lower()
+                else "Validazione coorti walk-forward"
+            )
             _set_causal_model_job(
-                stage="Validazione temporale walk-forward",
-                progress=min(95, mapped_progress),
+                stage=stage,
+                progress=min(98, mapped_progress),
                 message=message,
             )
 
