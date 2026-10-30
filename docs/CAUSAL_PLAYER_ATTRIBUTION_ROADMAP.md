@@ -324,6 +324,9 @@ decision first. Only when that field is absent may equal pre/post local team
 IDs establish stability; different local IDs or missing IDs remain unknown and
 are excluded from the support count. Changed and unknown complete-case rows
 are reported separately from rows excluded for incomplete model fields.
+The admin report displays stable eligible rows, incomplete-data exclusions and
+complete rows excluded for changed/unknown focal-team stability as separate
+counts, so those distinct exclusion reasons are not conflated.
 
 This prevents the SQL pre-screen from promoting groups whose nominal treated
 count includes focal players who changed clubs, even though the estimator
