@@ -2572,7 +2572,11 @@ class ChatScenarioEngine:
                 "league_key": str(self._league_key(source_league) or "").strip().upper(),
                 "competition": competition_key,
                 "transition_season": int(outcome_year),
-                "treatment": int(treatment),
+                # Legacy alias maps to the upgrade arm; both directional
+                # treatment flags are persisted and estimated separately.
+                "treatment": int(treatment_upgrade) if pd.notna(treatment_upgrade) else np.nan,
+                "treatment_upgrade": treatment_upgrade,
+                "treatment_decline": treatment_decline,
                 "outcome": float(outcome_rating),
                 "baseline_bb_rating": float(baseline_rating),
                 "pretrend_delta_bb_rating": float(prior_rating) - float(older_rating),
