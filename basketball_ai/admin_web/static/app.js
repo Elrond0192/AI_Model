@@ -449,7 +449,7 @@ async function renderModelReleases(){
       return '<div class="summary-row"><span>'+esc(step.step||'Passaggio')+'<small>'+esc(step.message||'')+'</small></span><strong>'+esc((step.status||'—')+(suffix?' · '+suffix:''))+'</strong></div>';
     }).join('');
     onboardingNode.innerHTML=
-      '<div class="job-head"><div><div class="job-status">'+esc(current.stage||'Aggiornamento non avviato')+'</div><div class="job-message">'+esc(current.error||current.message||'Nessuna operazione eseguita.')+'</div></div><span class="registry-badge '+(active?'candidate':'')+'">'+esc(current.status||'idle')+'</span></div>'+
+      '<div class="job-head"><div><div class="job-status">'+esc(current.stage||'Aggiornamento non avviato')+'</div><div class="job-message">'+esc(current.error||current.message||'Nessuna operazione eseguita.')+'</div></div><span class="registry-badge '+(active?'candidate':'')+'">'+esc(statusLabel)+'</span></div>'+
       progressMarkup(current)+
       (rows?'<div class="data-onboarding-results">'+rows+'</div>':'')+
       ((current.warnings||[]).length?'<div class="job-message">Avvisi: '+esc(current.warnings.join(' · '))+'</div>':'')+
