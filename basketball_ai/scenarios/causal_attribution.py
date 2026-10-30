@@ -883,9 +883,19 @@ def estimate_roster_context_upgrade_att(
     team-switch release and remains partial pending temporal validation.
     """
     estimand = "average_treatment_effect_on_treated_roster_support_upgrades"
+    model_metadata = {
+        "name": "BBallstat Causal Attribution Model · Roster Context",
+        "version": "experimental-roster-context-0.1.0",
+        "release_status": "partial_not_promoted",
+        "estimand": estimand,
+        "feature_version": "roster-quality-role-coverage-pre-treatment-v1",
+        "estimator": "doubly_robust_AIPW_ATT",
+        "propensity_c": float(propensity_c) if propensity_c is not None else None,
+    }
     if not isinstance(panel, pd.DataFrame) or panel.empty:
         result = _unavailable("roster_context_panel_empty")
         result["estimand"] = estimand
+        result["causal_model"] = model_metadata
         return result
     required = {"roster_quality_pre", "roster_complementarity_pre"}
     missing = sorted(required - set(panel.columns))
@@ -895,10 +905,12 @@ def estimate_roster_context_upgrade_att(
             rows=len(panel),
         )
         result["estimand"] = estimand
+        result["causal_model"] = model_metadata
         return result
-    if not np.isfinite(float(propensity_c)) or float(propensity_c) <= 0:
+    if propensity_c is None or not np.isfinite(float(propensity_c)) or float(propensity_c) <= 0:
         result = _unavailable("roster_context_invalid_propensity_hyperparameter", rows=len(panel))
         result["estimand"] = estimand
+        result["causal_model"] = model_metadata
         return result
 
     result = _estimate_team_switch_att_impl(
@@ -910,15 +922,8 @@ def estimate_roster_context_upgrade_att(
         include_missing_pre_treatment_covariates=True,
     )
     result["estimand"] = estimand
-    result["causal_model"] = {
-        "name": "BBallstat Causal Attribution Model · Roster Context",
-        "version": "experimental-roster-context-0.1.0",
-        "release_status": "partial_not_promoted",
-        "estimand": estimand,
-        "feature_version": "roster-quality-role-coverage-pre-treatment-v1",
-        "estimator": "doubly_robust_AIPW_ATT",
-        "propensity_c": float(propensity_c),
-    }
+    model_metadata["propensity_c"] = float(propensity_c)
+    result["causal_model"] = model_metadata
     if result.get("available"):
         frame = panel.copy()
         treated = pd.to_numeric(frame["treatment"], errors="coerce").eq(1)
