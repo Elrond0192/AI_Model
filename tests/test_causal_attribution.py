@@ -238,6 +238,7 @@ def test_teammate_exposure_att_does_not_infer_transfer_from_different_local_team
     result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X")
     assert result["available"] is False
     assert result["reason"] == "focal_team_stability_unobservable_in_persisted_panel"
+    assert result["diagnostics"]["focal_team_stability_unknown_rows"] == 80
 
 
 def test_teammate_exposure_att_rejects_mixed_context_and_missing_teammate():
