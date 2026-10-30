@@ -1961,6 +1961,7 @@ BEGIN
     FOREACH read_role IN ARRAY ARRAY[
         'ai_model',
         'hm_admin',
+        'hm_local_workers',
         requested_role
     ]
     LOOP
@@ -1971,6 +1972,11 @@ BEGIN
             FROM pg_catalog.pg_roles
             WHERE rolname = read_role
         ) THEN
+            EXECUTE format(
+                'GRANT CONNECT ON DATABASE %I TO %I',
+                current_database(),
+                read_role
+            );
             EXECUTE format(
                 'GRANT USAGE ON SCHEMA "AI_Source" TO %I',
                 read_role
