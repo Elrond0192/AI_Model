@@ -1072,6 +1072,7 @@ def estimate_teammate_exposure_att(
     # details payload. Read that decision before consulting local numeric team
     # IDs: local IDs can change between source seasons even when the canonical
     # team identity is unchanged.
+
     def read_bool(value: Any) -> bool | None:
         if value is None or (not isinstance(value, (dict, list)) and pd.isna(value)):
             return None
