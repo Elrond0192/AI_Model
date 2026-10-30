@@ -46,6 +46,7 @@ from basketball_ai.scenarios.causal_attribution import (
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
     estimate_roster_context_upgrade_att,
+    estimate_roster_context_decline_att,
     persist_causal_panel,
 )
 
@@ -3219,6 +3220,22 @@ class ChatScenarioEngine:
             "confidence_interval_95": None,
             "identification": "unavailable",
             "reason": "roster_context_not_evaluated",
+            "causal_model": {
+                "version": "experimental-roster-context-0.2.0",
+                "release_status": "partial_not_promoted",
+            },
+        }
+        roster_context_deterioration_estimate = {
+            "available": False,
+            "estimand": "average_treatment_effect_on_treated_roster_support_declines",
+            "effect_bb_rating_points": None,
+            "confidence_interval_95": None,
+            "identification": "unavailable",
+            "reason": "roster_context_not_evaluated",
+            "causal_model": {
+                "version": "experimental-roster-context-0.2.0",
+                "release_status": "partial_not_promoted",
+            },
         }
         focal_player_roster_context: dict[str, Any] | None = None
         team_context_decline_estimate = {
@@ -3658,24 +3675,42 @@ class ChatScenarioEngine:
                             "current_season_rows_after_game_gate": provisional_teammate_rows_after_game_gate,
                         })
         if causal_estimate_requested and provisional_current_season_requested:
-            roster_context_upgrade_estimate = {
-                "available": False,
-                "estimand": "average_treatment_effect_on_treated_roster_support_upgrades",
-                "effect_bb_rating_points": None,
-                "confidence_interval_95": None,
-                "identification": "unavailable",
-                "reason": "roster_context_requires_completed_outcome_season",
-                "causal_model": {
-                    "name": "BBallstat Causal Attribution Model · Roster Context",
-                    "version": "experimental-roster-context-0.1.0",
-                    "release_status": "partial_not_promoted",
-                },
-            }
+            unavailable_roster_reason = "roster_context_requires_completed_outcome_season"
+            roster_context_upgrade_estimate["reason"] = unavailable_roster_reason
+            roster_context_deterioration_estimate["reason"] = unavailable_roster_reason
         elif causal_estimate_requested:
             try:
                 roster_context_panel = self._build_roster_context_causal_panel(
                     source_league, competition, season
                 )
+                if not roster_context_panel.empty:
+                    transition_seasons = sorted({
+                        int(value)
+                        for value in pd.to_numeric(
+                            roster_context_panel["transition_season"], errors="coerce"
+                        ).dropna().tolist()
+                    })
+                    upgrade_panel = roster_context_panel[
+                        pd.to_numeric(
+                            roster_context_panel["treatment_upgrade"], errors="coerce"
+                        ).isin([0, 1])
+                    ].copy()
+                    decline_panel = roster_context_panel[
+                        pd.to_numeric(
+                            roster_context_panel["treatment_decline"], errors="coerce"
+                        ).isin([0, 1])
+                    ].copy()
+                    upgrade_panel["treatment"] = pd.to_numeric(
+                        upgrade_panel["treatment_upgrade"], errors="coerce"
+                    ).astype(int)
+                    decline_panel["treatment"] = pd.to_numeric(
+                        decline_panel["treatment_decline"], errors="coerce"
+                    ).astype(int)
+                else:
+                    transition_seasons = []
+                    upgrade_panel = pd.DataFrame()
+                    decline_panel = pd.DataFrame()
+
                 focus_roster_rows = (
                     roster_context_panel[
                         roster_context_panel["global_id"].astype(str).str.strip().str.casefold()
@@ -3687,32 +3722,51 @@ class ChatScenarioEngine:
                     focus_roster_rows.iloc[-1].to_dict()
                     if not focus_roster_rows.empty else None
                 )
-                focus_for_roster_estimator = (
-                    global_id
-                    if focus_roster_row is not None
+                focus_is_current_transition = (
+                    focus_roster_row is not None
                     and int(focus_roster_row.get("roster_outcome_season", 0) or 0) == int(season)
+                )
+                focus_upgrade = (
+                    global_id if focus_is_current_transition
+                    and int(focus_roster_row.get("treatment_upgrade", -1)) == 1
+                    else None
+                )
+                focus_decline = (
+                    global_id if focus_is_current_transition
+                    and int(focus_roster_row.get("treatment_decline", -1)) == 1
                     else None
                 )
                 roster_context_upgrade_estimate = estimate_roster_context_upgrade_att(
-                    roster_context_panel,
-                    focus_global_id=focus_for_roster_estimator,
+                    upgrade_panel, focus_global_id=focus_upgrade
                 )
-                roster_context_upgrade_estimate["transition_seasons"] = (
-                    sorted({
-                        int(value)
-                        for value in roster_context_panel.get(
-                            "transition_season", pd.Series(dtype=float)
-                        ).dropna().tolist()
-                    })
-                    if not roster_context_panel.empty else []
+                roster_context_deterioration_estimate = estimate_roster_context_decline_att(
+                    decline_panel, focus_global_id=focus_decline
                 )
+                roster_context_upgrade_estimate["transition_seasons"] = transition_seasons
+                roster_context_deterioration_estimate["transition_seasons"] = transition_seasons
+
                 if focus_roster_row is not None:
+                    upgrade_flag = pd.to_numeric(
+                        pd.Series([focus_roster_row.get("treatment_upgrade")]), errors="coerce"
+                    ).iloc[0]
+                    decline_flag = pd.to_numeric(
+                        pd.Series([focus_roster_row.get("treatment_decline")]), errors="coerce"
+                    ).iloc[0]
+                    roster_status = (
+                        "material_upgrade" if pd.notna(upgrade_flag) and int(upgrade_flag) == 1
+                        else "material_deterioration" if pd.notna(decline_flag) and int(decline_flag) == 1
+                        else "stable_control" if (
+                            pd.notna(upgrade_flag) and int(upgrade_flag) == 0
+                            and pd.notna(decline_flag) and int(decline_flag) == 0
+                        )
+                        else "mixed_change_excluded"
+                    )
                     focal_player_roster_context = {
                         "status": "observed_roster_context",
+                        "roster_change_classification": roster_status,
                         "baseline_season": int(focus_roster_row["roster_baseline_season"]),
                         "roster_exposure_season": int(focus_roster_row["roster_exposure_season"]),
                         "outcome_season": int(focus_roster_row["roster_outcome_season"]),
-                        "treatment": int(focus_roster_row["treatment"]),
                         "roster_quality_pre_bb_rating": round(
                             float(focus_roster_row["roster_quality_pre"]), 2
                         ),
@@ -3731,19 +3785,16 @@ class ChatScenarioEngine:
                         "new_teammates": int(focus_roster_row["roster_new_teammates"]),
                         "departed_teammates": int(focus_roster_row["roster_departed_teammates"]),
                         "interpretation": (
-                            "Misura descrittiva del cambiamento del roster; l'effetto sul BB-Rating "
-                            "è valutato separatamente dalla stima ATT di coorte."
+                            "Descrizione della qualità pregressa dei compagni e della copertura "
+                            "dei ruoli; l'effetto sul BB-Rating è stimato separatamente a livello "
+                            "di coorte per deterioramenti e miglioramenti."
                         ),
                     }
             except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
-                roster_context_upgrade_estimate = {
-                    "available": False,
-                    "estimand": "average_treatment_effect_on_treated_roster_support_upgrades",
-                    "effect_bb_rating_points": None,
-                    "confidence_interval_95": None,
-                    "identification": "unavailable",
-                    "reason": "roster_context_model_failed:" + str(exc)[:180],
-                }
+                error_reason = "roster_context_model_failed:" + str(exc)[:180]
+                roster_context_upgrade_estimate["reason"] = error_reason
+                roster_context_deterioration_estimate["reason"] = error_reason
+
 
         latest = history.iloc[-1]
         previous = history.iloc[-2] if len(history) >= 2 else None
@@ -4017,27 +4068,41 @@ class ChatScenarioEngine:
             "status": (
                 "observed_roster_context"
                 if focal_player_roster_context is not None
-                else "insufficient_evidence"
-                if not roster_context_upgrade_estimate.get("available")
                 else "cohort_evidence_only"
+                if roster_context_upgrade_estimate.get("available")
+                or roster_context_deterioration_estimate.get("available")
+                else "insufficient_evidence"
             ),
             "focal_player": focal_player_roster_context,
-            "cohort_att": {
-                "available": bool(roster_context_upgrade_estimate.get("available")),
-                "effect_bb_rating_points": roster_context_upgrade_estimate.get("effect_bb_rating_points"),
-                "confidence_interval_95": roster_context_upgrade_estimate.get("confidence_interval_95"),
-                "reason": roster_context_upgrade_estimate.get("reason"),
-                "release_status": (
-                    roster_context_upgrade_estimate.get("causal_model") or {}
-                ).get("release_status", "partial_not_promoted"),
-                "transition_seasons": roster_context_upgrade_estimate.get("transition_seasons", []),
+            "cohort_atts": {
+                "deterioration": {
+                    "available": bool(roster_context_deterioration_estimate.get("available")),
+                    "effect_bb_rating_points": roster_context_deterioration_estimate.get("effect_bb_rating_points"),
+                    "confidence_interval_95": roster_context_deterioration_estimate.get("confidence_interval_95"),
+                    "reason": roster_context_deterioration_estimate.get("reason"),
+                    "release_status": (
+                        roster_context_deterioration_estimate.get("causal_model") or {}
+                    ).get("release_status", "partial_not_promoted"),
+                    "transition_seasons": roster_context_deterioration_estimate.get("transition_seasons", []),
+                },
+                "upgrade": {
+                    "available": bool(roster_context_upgrade_estimate.get("available")),
+                    "effect_bb_rating_points": roster_context_upgrade_estimate.get("effect_bb_rating_points"),
+                    "confidence_interval_95": roster_context_upgrade_estimate.get("confidence_interval_95"),
+                    "reason": roster_context_upgrade_estimate.get("reason"),
+                    "release_status": (
+                        roster_context_upgrade_estimate.get("causal_model") or {}
+                    ).get("release_status", "partial_not_promoted"),
+                    "transition_seasons": roster_context_upgrade_estimate.get("transition_seasons", []),
+                },
             },
             "is_additive_to_team_or_named_teammate_effects": False,
             "is_individual_causal_effect": False,
             "interpretation": (
-                "Il cambiamento del roster è osservato separatamente dal cambio squadra e dai singoli compagni. "
-                "Il confronto ATT riguarda la coorte di giocatori in squadre stabili e non attribuisce un effetto "
-                "causale individuale al giocatore o a un singolo acquisto."
+                "Deterioramento e miglioramento del roster sono confronti ATT separati contro roster "
+                "stabili, per giocatori rimasti nella stessa squadra. Non vengono sommati tra loro, "
+                "al cambio squadra o agli effetti dei singoli compagni, e non dimostrano un effetto "
+                "causale individuale."
             ),
         }
 
@@ -4165,6 +4230,7 @@ class ChatScenarioEngine:
                 "player_specific_team_attribution": player_specific_team_attribution,
                 "teammate_exposure_cohort_att": teammate_exposure_estimate,
                 "teammate_exposure_cohort_ats": teammate_exposure_cohort_ats,
+                "roster_context_deterioration_cohort_att": roster_context_deterioration_estimate,
                 "roster_context_upgrade_cohort_att": roster_context_upgrade_estimate,
                 "focal_player_roster_context": focal_player_roster_context,
                 "association": {
