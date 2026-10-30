@@ -3164,6 +3164,163 @@ def _causal_refresh_contexts(data: dict[str, Any]) -> list[dict[str, Any]]:
     return contexts
 
 
+def _refresh_causal_panels_before_candidate(
+    data: dict[str, Any],
+    active_profile: str,
+    actor: str,
+    cancel_event: threading.Event | None,
+) -> dict[str, Any]:
+    """Refresh persisted causal serving panels before temporal candidate validation.
+
+    Team-switch and named-teammate panels are required by the promoted protocol.
+    Roster-context panels are refreshed as an experimental extension; their
+    failures are reported but do not block the two released estimands.
+    """
+    contexts = _causal_refresh_contexts(data)
+    if not contexts:
+        raise RuntimeError(
+            "Nessun contesto lega/competizione con stagioni completate disponibile per il refresh causale."
+        )
+
+    panel_specs = (
+        ("team_switch", "coorti cambio squadra", "team_switch"),
+        ("teammate_exposure", "coorti nuovi compagni", "teammate_exposure"),
+        ("roster_context", "coorti qualità roster e complementarità sperimentali", "roster_context_experimental"),
+    )
+    summary: dict[str, Any] = {
+        "contexts_total": len(contexts),
+        "operations_total": len(contexts) * len(panel_specs),
+        "team_switch": {
+            "contexts_refreshed": 0, "contexts_without_cohort": 0,
+            "contexts_failed": 0, "rows_written": 0,
+        },
+        "teammate_exposure": {
+            "contexts_refreshed": 0, "contexts_without_cohort": 0,
+            "contexts_failed": 0, "rows_written": 0,
+        },
+        "roster_context_experimental": {
+            "contexts_refreshed": 0, "contexts_without_cohort": 0,
+            "contexts_failed": 0, "rows_written": 0,
+        },
+        "issues": [],
+        "core_refresh_ok": True,
+    }
+
+    database_engine = None
+    try:
+        _check_cancelled(cancel_event)
+        bb_engine = BBRatingEngine(
+            data["player_stats"], data.get("players"), data.get("leagues")
+        )
+        scenario_engine = ChatScenarioEngine(
+            StrictProductionEnsembleModel(), data, bb_rating_engine=bb_engine
+        )
+        database_engine = get_engine(profile_url(active_profile))
+        _audit(
+            actor,
+            "causal_candidate_panel_refresh_started",
+            active_profile,
+            json.dumps({"contexts": len(contexts), "panel_types": [row[0] for row in panel_specs]}),
+        )
+
+        completed = 0
+        operations_total = max(1, len(contexts) * len(panel_specs))
+        for context_index, context in enumerate(contexts, start=1):
+            for kind, label, summary_key in panel_specs:
+                _check_cancelled(cancel_event)
+                try:
+                    if kind == "team_switch":
+                        result = scenario_engine.refresh_team_switch_causal_panel(
+                            database_engine,
+                            source_league=context["league_id"],
+                            competition=context["competition"],
+                            through_season=context["through_season"],
+                        )
+                    elif kind == "teammate_exposure":
+                        result = scenario_engine.refresh_teammate_exposure_causal_panel(
+                            database_engine,
+                            source_league=context["league_id"],
+                            competition=context["competition"],
+                            through_season=context["through_season"],
+                            teammate_global_id=None,
+                        )
+                    else:
+                        result = scenario_engine.refresh_roster_context_causal_panel(
+                            database_engine,
+                            source_league=context["league_id"],
+                            competition=context["competition"],
+                            through_season=context["through_season"],
+                        )
+                    status = str(result.get("status", "unavailable"))
+                    rows_written = max(0, int(result.get("rows", 0) or 0))
+                    reason = str(result.get("reason") or "")
+                except Exception as exc:
+                    status = "failed"
+                    rows_written = 0
+                    reason = _safe_error(exc)
+
+                bucket = summary[summary_key]
+                bucket["rows_written"] += rows_written
+                if status in {"complete", "written", "refreshed"}:
+                    bucket["contexts_refreshed"] += 1
+                elif status in {"failed", "error"}:
+                    bucket["contexts_failed"] += 1
+                    summary["issues"].append({
+                        "kind": kind,
+                        "league": context["league"],
+                        "competition": context["competition"],
+                        "through_season": context["through_season"],
+                        "status": status,
+                        "reason": reason[:300],
+                    })
+                else:
+                    # No eligible transitions is a valid empty refresh. The
+                    # panel builder removes stale rows where the design requires it.
+                    bucket["contexts_without_cohort"] += 1
+                    if reason and len(summary["issues"]) < 30:
+                        summary["issues"].append({
+                            "kind": kind,
+                            "league": context["league"],
+                            "competition": context["competition"],
+                            "through_season": context["through_season"],
+                            "status": status,
+                            "reason": reason[:300],
+                        })
+
+                completed += 1
+                percent = 7 + int(18 * completed / operations_total)
+                message = (
+                    f"{label}: {context['league']}/{context['competition']} "
+                    f"({context['through_season']}) · contesto {context_index}/{len(contexts)}"
+                )
+                _set_causal_model_job(
+                    status="running",
+                    stage="Aggiornamento automatico delle coorti",
+                    progress=min(25, percent),
+                    message=message,
+                )
+
+        for key in ("team_switch", "teammate_exposure"):
+            if summary[key]["contexts_failed"] > 0:
+                summary["core_refresh_ok"] = False
+        summary["roster_refresh_warning"] = bool(
+            summary["roster_context_experimental"]["contexts_failed"]
+        )
+        _audit(
+            actor,
+            "causal_candidate_panel_refresh_completed",
+            active_profile,
+            json.dumps(summary, ensure_ascii=False, default=str),
+        )
+        return summary
+    finally:
+        if database_engine is not None:
+            try:
+                database_engine.dispose()
+            except Exception:
+                pass
+
+
 def _run_causal_panel_refresh_all(kind: str, actor: str, active_profile: str, data: dict[str, Any]) -> None:
     started = _utcnow()
     with CAUSAL_REFRESH_LOCK:
@@ -3410,6 +3567,7 @@ def _causal_model_training_worker(
     cancel_event: threading.Event | None = None,
 ) -> None:
     candidate_dir: Path | None = None
+    panel_refresh_summary: dict[str, Any] | None = None
     try:
         _check_cancelled(cancel_event)
         if not active_profile:
@@ -3467,10 +3625,39 @@ def _causal_model_training_worker(
         if not isinstance(data.get("player_stats"), pd.DataFrame) or data["player_stats"].empty:
             raise RuntimeError("Nessuna stagione storica idonea dopo i controlli sul ciclo di vita")
 
+        # Refresh the persisted inference panels first. The validator below
+        # separately rebuilds expanding historical folds in memory; those folds
+        # must remain cutoff-specific and must never be replaced by serving rows.
+        panel_refresh_summary = _refresh_causal_panels_before_candidate(
+            data, active_profile, actor, cancel_event
+        )
+        if not panel_refresh_summary.get("core_refresh_ok", False):
+            failed = []
+            for key, label in (
+                ("team_switch", "cambio squadra"),
+                ("teammate_exposure", "nuovi compagni"),
+            ):
+                count = int((panel_refresh_summary.get(key) or {}).get("contexts_failed", 0))
+                if count:
+                    failed.append(f"{label}: {count} contesti")
+            raise RuntimeError(
+                "Refresh delle coorti principali non completato ("
+                + "; ".join(failed)
+                + "). La candidate non è stata creata per evitare di validare dati di serving non aggiornati."
+            )
+
+        _set_causal_model_job(
+            status="running",
+            stage="Validazione temporale walk-forward",
+            progress=27,
+            message="Coorti di serving aggiornate. Avvio della validazione storica separata per squadra e compagni…",
+        )
+
         def report_progress(value: int, message: str) -> None:
+            mapped_progress = 27 + int(max(0, min(100, value)) * 0.68)
             _set_causal_model_job(
-                stage="Validazione temporale",
-                progress=int(max(5, min(95, value))),
+                stage="Validazione temporale walk-forward",
+                progress=min(95, mapped_progress),
                 message=message,
             )
 
@@ -3490,6 +3677,7 @@ def _causal_model_training_worker(
             "model_version": artifact.get("model_version"),
             "validation": result.get("validation", {}),
             "gate_failures": (result.get("validation") or {}).get("gate_failures", []),
+            "panel_refresh": panel_refresh_summary,
         }
         _audit(
             "causal_model_training_completed",
@@ -3502,8 +3690,13 @@ def _causal_model_training_worker(
             stage="Candidate pronto per validazione/promozione",
             progress=100,
             message=(
-                "Candidate creato. Promozione consentita solo se i gate temporali, "
-                "di supporto e di sensibilità risultano superati."
+                "Coorti di serving aggiornate e candidate creata. Promozione consentita "
+                "solo se i gate temporali, di supporto e di sensibilità risultano superati."
+                + (
+                    " Attenzione: il refresh roster sperimentale ha riportato anomalie; "
+                    "non influisce sui gate del modello principale."
+                    if panel_refresh_summary.get("roster_refresh_warning") else ""
+                )
             ),
             error=None,
             finished_at=_utcnow(),
@@ -3531,6 +3724,7 @@ def _causal_model_training_worker(
             error=str(exc)[:1000],
             finished_at=_utcnow(),
             cancel_requested=False,
+            output={"panel_refresh": panel_refresh_summary} if panel_refresh_summary is not None else None,
         )
 
 
