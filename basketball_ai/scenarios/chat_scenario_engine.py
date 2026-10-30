@@ -3726,14 +3726,24 @@ class ChatScenarioEngine:
                     focus_roster_row is not None
                     and int(focus_roster_row.get("roster_outcome_season", 0) or 0) == int(season)
                 )
+                upgrade_flag = pd.to_numeric(
+                    pd.Series([focus_roster_row.get("treatment_upgrade")])
+                    if focus_roster_row is not None else pd.Series([np.nan]),
+                    errors="coerce",
+                ).iloc[0]
+                decline_flag = pd.to_numeric(
+                    pd.Series([focus_roster_row.get("treatment_decline")])
+                    if focus_roster_row is not None else pd.Series([np.nan]),
+                    errors="coerce",
+                ).iloc[0]
                 focus_upgrade = (
                     global_id if focus_is_current_transition
-                    and int(focus_roster_row.get("treatment_upgrade", -1)) == 1
+                    and pd.notna(upgrade_flag) and int(upgrade_flag) == 1
                     else None
                 )
                 focus_decline = (
                     global_id if focus_is_current_transition
-                    and int(focus_roster_row.get("treatment_decline", -1)) == 1
+                    and pd.notna(decline_flag) and int(decline_flag) == 1
                     else None
                 )
                 roster_context_upgrade_estimate = estimate_roster_context_upgrade_att(
@@ -3746,12 +3756,6 @@ class ChatScenarioEngine:
                 roster_context_deterioration_estimate["transition_seasons"] = transition_seasons
 
                 if focus_roster_row is not None:
-                    upgrade_flag = pd.to_numeric(
-                        pd.Series([focus_roster_row.get("treatment_upgrade")]), errors="coerce"
-                    ).iloc[0]
-                    decline_flag = pd.to_numeric(
-                        pd.Series([focus_roster_row.get("treatment_decline")]), errors="coerce"
-                    ).iloc[0]
                     roster_status = (
                         "material_upgrade" if pd.notna(upgrade_flag) and int(upgrade_flag) == 1
                         else "material_deterioration" if pd.notna(decline_flag) and int(decline_flag) == 1
