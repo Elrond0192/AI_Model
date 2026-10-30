@@ -25,14 +25,30 @@ The guarded team-switch and teammate-exposure ATT estimators build completed
 adjacent-season cohorts and can persist them through the canonical BB-Rating
 engine and atomic writer.
 
-The **Model Releases** page exposes explicit bulk-refresh actions for team-switch
-and teammate-exposure panels. Each action discovers all canonical
-league/competition contexts with completed adjacent seasons, chooses the latest
-completed transition available per context, records per-context outcomes and
-row counts, and audits the start and completion/failure. This is a manual,
-operator-triggered maintenance workflow: it is not a chat side effect and is not
-one of the recurring scheduler task types. A panel must not be assumed populated
-because its schema exists; inspect the refresh status and persisted-row counts.
+The **Valida / crea candidate** action is the single operator workflow for causal
+panel maintenance and candidate validation. Before temporal validation it
+discovers every canonical league/competition context with completed seasons and
+refreshes the persisted serving panels for team-switch, named-teammate exposure
+and the experimental roster-context deterioration/upgrade estimands. This also
+replaces the former separate teammate-support diagnostic: named-teammate
+support, overlap, balance and sensitivity are evaluated during candidate
+validation for each canonical teammate risk set.
+
+A write failure in either promoted panel (team-switch or named-teammate exposure)
+stops candidate creation so production serving cannot silently keep stale rows.
+An experimental roster-panel failure is reported but does not block the two
+promoted estimands. A context with no eligible completed transitions is reported
+as having no cohort, not as a persistence failure. The candidate job displays
+the refresh counts and then the temporal-validation progress; cancellation
+applies to the complete sequence. The refresh is never triggered by chat and is
+not a recurring scheduler task.
+
+After persisting the current serving panels, the validator independently
+rebuilds expanding, cutoff-specific historical cohorts in memory for its
+walk-forward folds. Those validation folds must not be replaced by the latest
+persisted serving panels, because doing so would leak future transitions into
+earlier cutoffs. The experimental roster branch is refreshed for descriptive
+serving evidence but remains outside the promoted model's candidate gates.
 
 The **Causal Attribution Model** is now a separate versioned release in Model
 Releases. Its candidate-validation job evaluates completed historical transition
