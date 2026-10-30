@@ -3101,7 +3101,7 @@ def download_teammate_support_diagnostics_csv(
 
 
 class CausalPanelBulkRefreshPayload(BaseModel):
-    kind: str = Field(pattern="^(team_switch|teammate_exposure)$")
+    kind: str = Field(pattern="^(team_switch|teammate_exposure|roster_context)$")
 
 
 def _causal_refresh_contexts(data: dict[str, Any]) -> list[dict[str, Any]]:
