@@ -44,14 +44,17 @@ def test_causal_team_effect_loads_context_bounded_team_and_teammate_panels(monke
         queries.append((sql, dict(params or {})))
         if '"SimulationCausalPanel"' in sql:
             return pd.DataFrame({
-                "source_type": ["team_switch", "teammate_exposure", "roster_context"],
-                "global_id": ["player-1", "player-2", "player-3"],
-                "teammate_global_id": [None, "teammate-1", None],
-                "league_key": ["ITA1", "ITA1", "ITA1"],
-                "competition": ["RS", "RS", "RS"],
-                "transition_season": [2025, 2025, 2025],
-                "treatment": [1, 0, 1],
-                "next_outcome": [45.0, 51.0, 62.0],
+                "source_type": [
+                    "team_switch", "teammate_exposure", "roster_context",
+                    "roster_context_upgrade",
+                ],
+                "global_id": ["player-1", "player-2", "player-3", "player-4"],
+                "teammate_global_id": [None, "teammate-1", None, None],
+                "league_key": ["ITA1", "ITA1", "ITA1", "ITA1"],
+                "competition": ["RS", "RS", "RS", "RS"],
+                "transition_season": [2025, 2025, 2025, 2025],
+                "treatment": [1, 0, 1, 0],
+                "next_outcome": [45.0, 51.0, 62.0, 58.0],
             })
         feed = (
             "lineup_game_stints" if '"SimulationLineupGameStints"' in sql
@@ -72,8 +75,10 @@ def test_causal_team_effect_loads_context_bounded_team_and_teammate_panels(monke
         )
 
         causal = result["causal_panel"]
-        assert len(causal) == 3
-        assert set(causal["source_type"]) == {"team_switch", "teammate_exposure", "roster_context"}
+        assert len(causal) == 4
+        assert set(causal["source_type"]) == {
+            "team_switch", "teammate_exposure", "roster_context", "roster_context_upgrade"
+        }
     assert "causal_panel" in loader._SCENARIO_FEEDS["causal_team_effect"]
     assert "causal_panel" in loader._SCENARIO_FEEDS["player_intelligence_team_attribution"]
     assert "lineup_game_stints" in loader._SCENARIO_FEEDS["causal_team_effect"]
@@ -82,7 +87,8 @@ def test_causal_team_effect_loads_context_bounded_team_and_teammate_panels(monke
     assert len(causal_queries) == 2
     for sql, params in causal_queries:
         assert "transition_season BETWEEN :season_min AND :season_max" in sql
-        assert "source_type IN (:team_switch_source, :teammate_exposure_source, :roster_context_source)" in sql
+        assert "source_type IN (:team_switch_source, :teammate_exposure_source, :roster_context_source, :roster_context_upgrade_source)" in sql
+        assert params["roster_context_upgrade_source"] == "roster_context_upgrade"
         assert params["roster_context_source"] == "roster_context"
         assert "league_key IN (:league_0)" in sql
         assert params["season_min"] == 2022
