@@ -419,6 +419,36 @@ def _safe_error(exc: Exception) -> str:
     return message[:1200]
 
 
+def _database_connect_failure_detail(
+    exc: Exception,
+    profile: dict[str, Any] | None,
+    profile_name: str | None = None,
+) -> str:
+    """Explain PostgreSQL database CONNECT denials without exposing credentials."""
+    raw = str(exc).strip()
+    if "permission denied for database" not in raw.lower():
+        return _safe_error(exc)
+
+    configured = profile or {}
+    database = str(configured.get("database") or "database selezionato").strip()
+    role = str(configured.get("user") or "").strip()
+    profile_label = f" (profilo '{profile_name}')" if profile_name else ""
+    quote_ident = lambda value: '"' + str(value).replace('"', '""') + '"'
+    grant = (
+        f"GRANT CONNECT ON DATABASE {quote_ident(database)} TO {quote_ident(role)};"
+        if role else
+        f"GRANT CONNECT ON DATABASE {quote_ident(database)} TO <ruolo_del_profilo>;"
+    )
+    return (
+        f"PostgreSQL ha negato CONNECT sul database '{database}' al ruolo "
+        f"'{role or 'non identificato'}'{profile_label}. "
+        "Il problema è a livello database, non sui grant delle singole tabelle. "
+        "Un superuser PostgreSQL o il proprietario del database deve eseguire, "
+        f"connesso a un database amministrativo: {grant} "
+        "Poi ripeti il controllo del profilo. Non concedere privilegi da superuser al ruolo applicativo."
+    )[:1800]
+
+
 def _registry() -> dict[str, Any]:
     try:
         return get_promotion_status(str(MODEL_ROOT))
@@ -3216,6 +3246,8 @@ def _refresh_causal_panels_before_candidate(
             StrictProductionEnsembleModel(), data, bb_rating_engine=bb_engine
         )
         database_engine = get_engine(profile_url(active_profile))
+        with database_engine.connect():
+            pass
         _audit(
             actor,
             "causal_candidate_panel_refresh_started",
@@ -3567,6 +3599,7 @@ def _causal_model_training_worker(
     cancel_event: threading.Event | None = None,
 ) -> None:
     candidate_dir: Path | None = None
+    profile: dict[str, Any] | None = None
     panel_refresh_summary: dict[str, Any] | None = None
     try:
         _check_cancelled(cancel_event)
@@ -3648,7 +3681,7 @@ def _causal_model_training_worker(
 
         _set_causal_model_job(
             status="running",
-            stage="Validazione temporale walk-forward",
+            stage="Validazione coorti walk-forward",
             progress=27,
             message="Coorti di serving aggiornate. Avvio della validazione storica separata per squadra e compagni…",
         )
@@ -3669,8 +3702,47 @@ def _causal_model_training_worker(
             progress=report_progress,
             cancel_check=lambda: _check_cancelled(cancel_event),
         )
+        artifact = result.get("artifact") or {}
+        validation = result.get("validation") or {}
+        gate_failures = list(result.get("gate_failures") or validation.get("gate_failures") or [])
+        candidate_created = bool(result.get("candidate_created", True))
+        if (
+            not candidate_created
+            or not bool(artifact.get("promotion_gate_passed"))
+            or gate_failures
+        ):
+            # Validation is a hard gate: no candidate directory, training
+            # artifact or promotion path is exposed after a failed cohort check.
+            summary = {
+                "candidate_created": False,
+                "promotion_gate_passed": False,
+                "model_version": artifact.get("model_version"),
+                "validation": validation,
+                "gate_failures": gate_failures,
+                "panel_refresh": panel_refresh_summary,
+            }
+            _audit(
+                "causal_model_candidate_not_created_validation_failed",
+                actor,
+                active_profile,
+                json.dumps(summary, ensure_ascii=False, default=str),
+            )
+            _set_causal_model_job(
+                status="validation_failed",
+                stage="Validazione coorti non superata",
+                progress=100,
+                message=(
+                    "Candidate NON creata: almeno un controllo obbligatorio di supporto, "
+                    "copertura temporale o sensibilità delle coorti non è stato superato."
+                ),
+                error=None,
+                finished_at=_utcnow(),
+                cancel_requested=False,
+                output=summary,
+            )
+            return
+
         candidate_dir = Path(result["candidate_dir"])
-        artifact = result["artifact"]
         summary = {
             "candidate_id": result["candidate_id"],
             "promotion_gate_passed": artifact.get("promotion_gate_passed"),
@@ -3710,18 +3782,19 @@ def _causal_model_training_worker(
         if cancel_event is not None:
             _mark_job_cancelled("causal-attribution", cancel_event)
     except Exception as exc:
+        error = _database_connect_failure_detail(exc, profile, active_profile)
         _audit(
             "causal_model_training_failed",
             actor,
             active_profile or "",
-            str(exc)[:1000],
+            error[:1000],
         )
         _set_causal_model_job(
             status="failed",
             stage="Errore training",
             progress=100,
             message="Il training/validazione del Causal Attribution Model non è riuscito.",
-            error=str(exc)[:1000],
+            error=error[:1000],
             finished_at=_utcnow(),
             cancel_requested=False,
             output={"panel_refresh": panel_refresh_summary} if panel_refresh_summary is not None else None,
@@ -3972,6 +4045,7 @@ def _run_data_onboarding(
     actor: str,
 ) -> None:
     engine = None
+    profile: dict[str, Any] | None = None
     warnings: list[str] = []
     training_failures: list[str] = []
     try:
@@ -3989,6 +4063,21 @@ def _run_data_onboarding(
         if not profile:
             raise RuntimeError(f"Profilo PostgreSQL '{active_profile}' non disponibile")
         engine = get_engine(profile_url(active_profile))
+        _set_data_onboarding(
+            stage="Verifica accesso database",
+            progress=2,
+            message=f"Verifica del privilegio CONNECT per il ruolo {profile.get('user', 'configurato')} su {profile.get('database', 'database selezionato')}…",
+        )
+        # SQLAlchemy creates engines lazily. Force the connection now so a
+        # CONNECT denial is reported before any refresh or candidate training.
+        with engine.connect():
+            pass
+        _record_data_onboarding_step(
+            "Connessione PostgreSQL",
+            "complete",
+            f"Connessione riuscita al database {profile.get('database')} con il ruolo {profile.get('user')}.",
+            {"database": profile.get("database"), "role": profile.get("user")},
+        )
 
         if rebuild_source_contract:
             for filename, progress, label in (
@@ -4192,7 +4281,7 @@ def _run_data_onboarding(
         )
         _audit("league_season_onboarding_cancelled", actor, active_profile, json.dumps({"seasons": seasons}))
     except Exception as exc:
-        error = _safe_error(exc)
+        error = _database_connect_failure_detail(exc, profile, active_profile)
         _set_data_onboarding(
             status="failed",
             stage="Errore",
