@@ -2740,6 +2740,8 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                         p.usage_pre,
                         p.age_pre,
                         p.team_strength_pre,
+                        p.pretrend_delta_bb_rating,
+                        p.pretrend_placebo_delta_bb_rating,
                         p.details,
                         p.team_pre_id,
                         p.team_post_id,
