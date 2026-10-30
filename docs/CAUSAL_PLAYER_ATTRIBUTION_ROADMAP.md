@@ -335,22 +335,23 @@ minimums (60 eligible rows, 20 treated and 20 controls), propensity bounds,
 retention, effective-sample-size and balance gates are unchanged. No new
 imputation, cross-season borrowing or causal claim is introduced.
 
-## Experimental roster-context upgrade estimand
+## Experimental roster-context ATT: deterioration and upgrade
 
-A separate, unpromoted `roster_context` panel measures a stable focal player's
-exposure to a material change in teammate quality and structural role coverage.
-It is kept distinct from both team-switch ATT and one-named-teammate ATT.
+Two distinct, unpromoted `roster_context` estimands measure stable focal players'
+exposure to material changes in teammate quality and structural role coverage.
+They remain separate from team-switch ATT and one-named-teammate ATT.
 
 ### Temporal design and features
 
-- Five consecutive completed seasons are required: (t-3,t-2,t-1,t,t+1).
-  The focal player must remain with the same canonical team in all five seasons.
-- The baseline roster is the roster in (t-1); the exposure roster is the
-  roster in (t); the outcome is the focal player's canonical BB-Rating in
-  (t+1), compared with baseline (t-1).
-- Every teammate is valued using canonical BB-Rating from (t-1), including
+- Five consecutive completed seasons are required: `t-3`, `t-2`, `t-1`,
+  `t`, `t+1`. The focal player must remain with the same canonical team in
+  all five seasons.
+- The baseline roster is `t-1`; the exposure roster is `t`; the outcome is
+  the focal player's canonical BB-Rating in `t+1`, compared with baseline
+  `t-1`.
+- Every teammate is valued using canonical BB-Rating from `t-1), including
   arrivals who played for another team in that baseline season. No teammate
-  rating from (t) or (t+1) is allowed to define exposure.
+  rating from `t` or `t+1` defines exposure.
 - Teammate quality is the mean BB-Rating of the eight highest-minute roster
   players excluding the focal player. At least five ratings and at least 70%
   coverage of the available rotation slots are required.
@@ -358,24 +359,44 @@ It is kept distinct from both team-switch ATT and one-named-teammate ATT.
   rotation's G/F/C role distribution. At least five role labels and 70% role
   coverage are required. This is a roster-balance proxy, not measured lineup
   synergy.
-- A treatment is a quality increase of at least 2 BB-Rating points or a role
-  coverage increase of at least 0.10, provided neither component deteriorates
-  by more than 2 quality points or 0.10 role-coverage units. Controls have no
-  increase in either component and no material deterioration. Intermediate
-  and materially deteriorating rosters are excluded, not reassigned to controls.
+
+### Direction-specific treatments
+
+Let `q` be the change in teammate roster quality (BB-Rating points) and
+`c` the change in role-coverage entropy.
+
+- Shared stable-roster controls require `-2 < q < 2` and
+  `-0.10 < c < 0.10).
+- Upgrade treatment requires `q >= 2` or `c >= 0.10), without a material
+  deterioration in the other component (`q > -2` and `c > -0.10)).
+- Deterioration treatment requires `q <= -2` or `c <= -0.10), without a
+  material improvement in the other component (`q < 2` and `c < 0.10`).
+- Mixed-direction cases, intermediate bands and materially ambiguous changes
+  are excluded from both comparisons rather than forced into a treatment arm.
+
+The two panels are persisted separately: `roster_context` for deterioration
+and `roster_context_upgrade` for upgrades. Each panel includes its treated
+players and the same definition of stable-roster controls; it is estimated
+separately and is never combined with the other directional ATT.
 
 ### Estimation and release status
 
-The experimental cohort uses the doubly robust ATT machinery with baseline
+Each experimental cohort uses the doubly robust ATT machinery with baseline
 roster quality and role coverage as pre-treatment covariates, distinct pretrend
 adjustment and placebo windows, team clustering, common-support and balance
-gates. The result is exposed separately as
-`roster_context_upgrade_cohort_att`, with the requested player's observed
-roster decomposition in `focal_player_roster_context`.
+gates. Both estimate the focal player's canonical BB-Rating change from
+baseline `t-1` to outcome season `t+1`, after roster exposure in `t`.
 
-This branch remains `partial_not_promoted`. It is not summed with the team
-switch or named-teammate effects, and it does not assign an individual causal
-effect to any one arrival. Before promotion it requires the same out-of-time,
-placebo, sensitivity, calibration-comparability and unobserved-confounding
-checks as the other causal branches. The existing team-switch and teammate
-release specifications and their support thresholds are unchanged.
+The results are exposed separately as
+`roster_context_deterioration_cohort_att` and
+`roster_context_upgrade_cohort_att`. The requested player's observed roster
+decomposition is exposed in `focal_player_roster_context`; it is descriptive
+and does not itself establish a causal effect.
+
+Both branches remain `partial_not_promoted`. Their ATT values are not summed
+with each other, team-switch ATT or named-teammate effects, and they do not
+assign an individual causal coefficient to any one arrival. Before promotion
+they require out-of-time validation, placebo equivalence, sensitivity analysis,
+calibration comparability and an explicit assessment of unobserved confounding.
+The existing team-switch and teammate release specifications and their support
+thresholds are unchanged.
