@@ -2740,6 +2740,9 @@ def _build_teammate_support_diagnostics(active_profile: str) -> dict[str, Any]:
                         p.usage_pre,
                         p.age_pre,
                         p.team_strength_pre,
+                        p.details,
+                        p.team_pre_id,
+                        p.team_post_id,
                         p.role_pre
                     FROM "AI_Source"."SimulationCausalPanel" p
                     JOIN selected s
