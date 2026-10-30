@@ -666,9 +666,15 @@ async function renderModelReleases(){
     try{
       const report=await api('/admin-api/causal-panels/teammate-support-diagnostics',{method:'POST',body:{}});
       const s=report.summary||{};
+      const stability=s.focal_team_stability||{};
+      const excludedForTeamInstability=
+        Number(stability.complete_case_rows_excluded_changed||0)+
+        Number(stability.complete_case_rows_excluded_unknown||0);
       const lines=[
         'Righe persistite: '+(s.panel_rows??0)+' · gruppi distinti: '+(s.groups_total??0),
-        'Righe complete per il modello: '+(s.total_eligible_complete_case_rows??0)+' · righe escluse: '+(s.total_excluded_complete_case_rows??0),
+        'Righe complete e con squadra stabile, eleggibili per il modello: '+(s.total_eligible_complete_case_rows??0),
+        'Esclusioni: '+(s.total_excluded_complete_case_rows??0)+' per dati incompleti · '+excludedForTeamInstability+' complete ma escluse per stabilità squadra',
+        'Dettaglio stabilità squadra: '+(stability.complete_case_rows_excluded_changed??0)+' trasferimenti · '+(stability.complete_case_rows_excluded_unknown??0)+' non verificabili',
         'Gruppi pooled con supporto grezzo sufficiente (≥60 righe, ≥20 trattati, ≥20 controlli): '+(s.groups_raw_support_passed??0),
         'Gruppi pooled con gate statistici superati: '+(s.groups_with_statistical_gates_passed??0)+' · diagnostiche eseguite: '+(s.groups_diagnostics_evaluated??0),
         'Gruppi non valutati per limite operativo: '+(s.groups_not_evaluated_due_limit??0),
