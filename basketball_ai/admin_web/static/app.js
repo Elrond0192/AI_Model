@@ -600,7 +600,7 @@ async function renderModelReleases(){
     }catch(e){toast(e.message,'error');causalModelCancelButton.disabled=false;}
   };
 
-  const causalButtons=[$('#causal-refresh-team-switch'),$('#causal-refresh-teammate'),$('#causal-teammate-diagnose')].filter(Boolean);
+  const causalButtons=[$('#causal-refresh-team-switch'),$('#causal-refresh-teammate'),$('#causal-refresh-roster-context'),$('#causal-teammate-diagnose')].filter(Boolean);
   const causalResult=$('#causal-refresh-result');
   const causalProgress=$('#causal-refresh-progress');
   const causalCancel=$('#causal-refresh-cancel');
@@ -827,6 +827,7 @@ async function renderModelReleases(){
   $('#causal-teammate-diagnose')?.addEventListener('click',runTeammateSupportDiagnostics);
   $('#causal-refresh-team-switch')?.addEventListener('click',()=>runCausalRefresh('team_switch'));
   $('#causal-refresh-teammate')?.addEventListener('click',()=>runCausalRefresh('teammate_exposure'));
+  $('#causal-refresh-roster-context')?.addEventListener('click',()=>runCausalRefresh('roster_context'));
   causalCancel?.addEventListener('click',async()=>{
     causalCancel.disabled=true;
     try{
