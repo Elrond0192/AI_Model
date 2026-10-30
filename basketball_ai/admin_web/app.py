@@ -445,7 +445,8 @@ def _database_connect_failure_detail(
         "Il problema è a livello database, non sui grant delle singole tabelle. "
         "Un superuser PostgreSQL o il proprietario del database deve eseguire, "
         f"connesso a un database amministrativo: {grant} "
-        "Poi ripeti il controllo del profilo. Non concedere privilegi da superuser al ruolo applicativo."
+        "Poi ripeti il controllo del profilo. Non concedere privilegi da superuser al ruolo applicativo. "
+        f"Dettaglio PostgreSQL: {_safe_error(exc)}"
     )[:1800]
 
 
