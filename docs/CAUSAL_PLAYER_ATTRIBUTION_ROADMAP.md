@@ -38,12 +38,17 @@ The former separate bulk-refresh buttons have been removed; there is no longer a
 
 A write failure in either promoted panel (team-switch or named-teammate exposure)
 stops candidate creation so production serving cannot silently keep stale rows.
-An experimental roster-panel failure is reported but does not block the two
-promoted estimands. A context with no eligible completed transitions is reported
-as having no cohort, not as a persistence failure. The candidate job displays
-the refresh counts and then the temporal-validation progress; cancellation
-applies to the complete sequence. The refresh is never triggered by chat and is
-not a recurring scheduler task.
+After the walk-forward checks, any failed required gate (temporal coverage,
+validated cohort count, passing folds or propensity-specification sensitivity)
+returns the validation report but creates no candidate ID, candidate directory
+or metadata artifact. Candidate materialization starts only after every required
+team-switch and teammate-exposure gate passes. An experimental roster-panel
+failure is reported but does not block the two promoted estimands. A context with
+no eligible completed transitions is reported as having no cohort, not as a
+persistence failure. The candidate job displays the refresh counts, cohort
+validation and only then candidate creation; cancellation applies to the complete
+sequence. The refresh is never triggered by chat and is not a recurring scheduler
+task.
 
 After persisting the current serving panels, the validator independently
 rebuilds expanding, cutoff-specific historical cohorts in memory for its
@@ -251,10 +256,17 @@ out checks, and sensitivity to unobserved confounding pass on production data.
 ## Remaining validation sequence
 
 1. On the deployment database, apply/verify the incremental `SimulationCausalPanel`
-   migration and the required table/procedure permissions by rerunning
-   `basketball_ai/data/ai_scenario_serving.sql` as the PostgreSQL schema owner (normally
-   `hm_admin`). Run both bulk refresh actions and verify persisted rows, unique player transitions, temporal ordering,
-   per-context status and audit history.
+   migration and permissions by rerunning `basketball_ai/data/ai_source_full.sql`
+   and `basketball_ai/data/ai_scenario_serving.sql` as the PostgreSQL database/schema
+   owner (normally `hm_admin`). These contracts reapply the minimum database-level
+   `CONNECT` privilege to the approved roles (`ai_model`, `hm_admin`,
+   `hm_local_workers` and any explicitly configured source-read role), in addition
+   to schema/table/procedure grants. If the selected admin profile receives
+   `permission denied for database`, a superuser or database owner must first run
+   `GRANT CONNECT ON DATABASE <database> TO <profile-login-role>;` from an
+   administrative connection; table grants cannot fix a database CONNECT denial.
+   Then use the single `Valida / crea candidate` action and verify persisted rows,
+   unique player transitions, temporal ordering, per-context status and audit history.
 2. Run rolling-origin/out-of-time, placebo, sensitivity and leave-one-team/season-out
    tests on real completed-season data with prespecified acceptance thresholds.
 3. Validate teammate exposure timing, selection and overlap; shared minutes and
