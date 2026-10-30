@@ -314,3 +314,20 @@ identity but only later team seasons. This distinguishes source-history coverage
 gaps from outright identity mismatches. The estimator still refuses to use
 future team statistics; after deployment, refresh the persisted teammate panel
 before interpreting the new fields.
+
+### Teammate support must use the same focal-team stability cohort
+
+The pooled support summary now applies the same focal-player team-stability
+rule as the teammate ATT estimator before counting eligible rows, treated
+players and controls. It reads the persisted `details.focal_team_changed`
+decision first. Only when that field is absent may equal pre/post local team
+IDs establish stability; different local IDs or missing IDs remain unknown and
+are excluded from the support count. Changed and unknown complete-case rows
+are reported separately from rows excluded for incomplete model fields.
+
+This prevents the SQL pre-screen from promoting groups whose nominal treated
+count includes focal players who changed clubs, even though the estimator
+correctly excludes those players to isolate the named-teammate exposure. The
+minimums (60 eligible rows, 20 treated and 20 controls), propensity bounds,
+retention, effective-sample-size and balance gates are unchanged. No new
+imputation, cross-season borrowing or causal claim is introduced.
