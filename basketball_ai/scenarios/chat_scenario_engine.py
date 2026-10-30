@@ -45,6 +45,7 @@ from basketball_ai.scenarios.causal_attribution import (
     discover_focal_new_teammates,
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
+    estimate_roster_context_upgrade_att,
     persist_causal_panel,
 )
 
@@ -3141,6 +3142,15 @@ class ChatScenarioEngine:
             "reason": "named_teammate_not_requested",
         }
         teammate_exposure_cohort_ats: list[dict[str, Any]] = []
+        roster_context_upgrade_estimate = {
+            "available": False,
+            "estimand": "average_treatment_effect_on_treated_roster_support_upgrades",
+            "effect_bb_rating_points": None,
+            "confidence_interval_95": None,
+            "identification": "unavailable",
+            "reason": "roster_context_not_evaluated",
+        }
+        focal_player_roster_context: dict[str, Any] | None = None
         team_context_decline_estimate = {
             "available": False,
             "estimand": "average_treatment_effect_on_treated_team_context_decliners",
@@ -3577,6 +3587,80 @@ class ChatScenarioEngine:
                             "current_season_rows_before_game_gate": provisional_teammate_rows_before_game_gate,
                             "current_season_rows_after_game_gate": provisional_teammate_rows_after_game_gate,
                         })
+        if causal_estimate_requested:
+            try:
+                roster_context_panel = self._build_roster_context_causal_panel(
+                    source_league, competition, season
+                )
+                focus_roster_rows = (
+                    roster_context_panel[
+                        roster_context_panel["global_id"].astype(str).str.strip().str.casefold()
+                        == global_id.casefold()
+                    ].copy()
+                    if not roster_context_panel.empty else pd.DataFrame()
+                )
+                focus_roster_row = (
+                    focus_roster_rows.iloc[-1].to_dict()
+                    if not focus_roster_rows.empty else None
+                )
+                focus_for_roster_estimator = (
+                    global_id
+                    if focus_roster_row is not None
+                    and int(focus_roster_row.get("roster_outcome_season", 0) or 0) == int(season)
+                    else None
+                )
+                roster_context_upgrade_estimate = estimate_roster_context_upgrade_att(
+                    roster_context_panel,
+                    focus_global_id=focus_for_roster_estimator,
+                )
+                roster_context_upgrade_estimate["transition_seasons"] = (
+                    sorted({
+                        int(value)
+                        for value in roster_context_panel.get(
+                            "transition_season", pd.Series(dtype=float)
+                        ).dropna().tolist()
+                    })
+                    if not roster_context_panel.empty else []
+                )
+                if focus_roster_row is not None:
+                    focal_player_roster_context = {
+                        "status": "observed_roster_context",
+                        "baseline_season": int(focus_roster_row["roster_baseline_season"]),
+                        "roster_exposure_season": int(focus_roster_row["roster_exposure_season"]),
+                        "outcome_season": int(focus_roster_row["roster_outcome_season"]),
+                        "treatment": int(focus_roster_row["treatment"]),
+                        "roster_quality_pre_bb_rating": round(
+                            float(focus_roster_row["roster_quality_pre"]), 2
+                        ),
+                        "roster_quality_change_bb_rating_points": round(
+                            float(focus_roster_row["roster_quality_delta"]), 2
+                        ),
+                        "role_complementarity_pre": round(
+                            float(focus_roster_row["roster_complementarity_pre"]), 3
+                        ),
+                        "role_complementarity_change": round(
+                            float(focus_roster_row["roster_complementarity_delta"]), 3
+                        ),
+                        "roster_turnover_share": round(
+                            float(focus_roster_row["roster_turnover_share"]), 3
+                        ),
+                        "new_teammates": int(focus_roster_row["roster_new_teammates"]),
+                        "departed_teammates": int(focus_roster_row["roster_departed_teammates"]),
+                        "interpretation": (
+                            "Misura descrittiva del cambiamento del roster; l'effetto sul BB-Rating "
+                            "è valutato separatamente dalla stima ATT di coorte."
+                        ),
+                    }
+            except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                roster_context_upgrade_estimate = {
+                    "available": False,
+                    "estimand": "average_treatment_effect_on_treated_roster_support_upgrades",
+                    "effect_bb_rating_points": None,
+                    "confidence_interval_95": None,
+                    "identification": "unavailable",
+                    "reason": "roster_context_model_failed:" + str(exc)[:180],
+                }
+
         latest = history.iloc[-1]
         previous = history.iloc[-2] if len(history) >= 2 else None
         observed_change_decomposition = {
@@ -3860,6 +3944,8 @@ class ChatScenarioEngine:
             "Compagni, quintetti, allenatore, infortuni, calendario, cambi di lega e selezione del campione possono ancora confondere l'associazione.",
             "Il confronto tra lineup con e senza il giocatore misura il Net Rating di squadra osservato nei quintetti, non il BB-Rating del giocatore né il suo contributo causale.",
             "Le differenze per compagno sono associazioni del Net Rating di squadra nei possessi condivisi rispetto a quelli senza quel compagno, non stime del valore individuale o di un effetto causale.",
+            "Il ramo roster misura un upgrade composito di qualità BB-Rating pregressa dei compagni e copertura dei ruoli; la complementarità di ruolo è un proxy strutturale, non una sinergia di quintetto.",
+            "La branca roster è sperimentale e non promossa; richiede validazione temporale, placebo, sensibilità e verifica del confondimento non osservato.",
             "L'effetto causale resta non identificato senza un controfattuale difendibile e un controllo esplicito dei confondenti.",
         ]
         if cohort_switch_estimate.get("available"):
@@ -3967,6 +4053,8 @@ class ChatScenarioEngine:
                 "player_specific_team_attribution": player_specific_team_attribution,
                 "teammate_exposure_cohort_att": teammate_exposure_estimate,
                 "teammate_exposure_cohort_ats": teammate_exposure_cohort_ats,
+                "roster_context_upgrade_cohort_att": roster_context_upgrade_estimate,
+                "focal_player_roster_context": focal_player_roster_context,
                 "association": {
                     "label": association_label,
                     "bb_rating_vs_team_context_correlation": round(correlation, 3) if correlation is not None else None,
