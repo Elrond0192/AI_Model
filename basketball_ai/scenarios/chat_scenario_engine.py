@@ -2521,24 +2521,26 @@ class ChatScenarioEngine:
             complementarity_delta = (
                 exposure_roster["role_coverage"] - baseline_roster["role_coverage"]
             )
-            # Keep material upgrades and non-upgrade controls; exclude the
-            # ambiguous band and large one-sided deteriorations instead of
-            # forcing them into either arm.
-            no_material_deterioration = (
-                quality_delta >= -2.0 and complementarity_delta >= -0.10
+            # Keep upgrade and deterioration contrasts separate. Stable rosters
+            # form the shared control group; mixed-direction changes are excluded.
+            stable_roster = (
+                -2.0 < quality_delta < 2.0
+                and -0.10 < complementarity_delta < 0.10
             )
-            if no_material_deterioration and (
-                quality_delta >= 2.0 or complementarity_delta >= 0.10
-            ):
-                treatment = 1
-            elif (
-                no_material_deterioration
-                and quality_delta <= 0.0
-                and complementarity_delta <= 0.0
-            ):
-                treatment = 0
-            else:
+            material_upgrade = (
+                (quality_delta >= 2.0 or complementarity_delta >= 0.10)
+                and quality_delta > -2.0
+                and complementarity_delta > -0.10
+            )
+            material_deterioration = (
+                (quality_delta <= -2.0 or complementarity_delta <= -0.10)
+                and quality_delta < 2.0
+                and complementarity_delta < 0.10
+            )
+            if not (stable_roster or material_upgrade or material_deterioration):
                 continue
+            treatment_upgrade = 1 if material_upgrade else 0 if stable_roster else np.nan
+            treatment_decline = 1 if material_deterioration else 0 if stable_roster else np.nan
 
             baseline_members = roster_by_team_year.get(
                 (stable_team_key, baseline_year), set()
