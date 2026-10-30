@@ -202,7 +202,13 @@ def test_teammate_exposure_att_reads_canonical_stability_from_persisted_details(
 
     def fake_estimator(filtered, **kwargs):
         observed["global_ids"] = set(filtered["global_id"].astype(str))
-        return {"available": False, "reason": "synthetic support gate", "limitations": []}
+        observed["focus_global_id"] = kwargs.get("focus_global_id")
+        return {
+            "available": False,
+            "reason": "synthetic support gate",
+            "limitations": [],
+            "focus_player_counterfactual": {"status": "modelled_counterfactual"},
+        }
 
     monkeypatch.setattr(causal_attribution, "estimate_team_switch_att", fake_estimator)
     result = estimate_teammate_exposure_att(
@@ -210,9 +216,12 @@ def test_teammate_exposure_att_reads_canonical_stability_from_persisted_details(
         teammate_global_id="TEAMMATE-X",
         require_pretrend_validation=True,
         model_spec=default_model_spec(),
+        focus_global_id="p10",
     )
 
     assert result["reason"] == "synthetic support gate"
+    assert result["focus_player_counterfactual"]["status"] == "modelled_counterfactual"
+    assert observed["focus_global_id"] == "p10"
     assert len(observed["global_ids"]) == 75
     assert not set(panel.loc[panel.index[:5], "global_id"]).intersection(observed["global_ids"])
 
