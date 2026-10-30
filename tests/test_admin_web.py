@@ -2198,6 +2198,8 @@ def test_teammate_support_diagnostics_passes_persisted_team_stability_to_estimat
         "usage_pre": 0.21,
         "age_pre": 27.0,
         "team_strength_pre": 1.5,
+        "pretrend_delta_bb_rating": 1.2,
+        "pretrend_placebo_delta_bb_rating": -0.4,
         "details": {"focal_team_changed": False},
         "team_pre_id": 101,
         "team_post_id": 101,
@@ -2241,6 +2243,8 @@ def test_teammate_support_diagnostics_passes_persisted_team_stability_to_estimat
                 return FakeResult(all_rows=[aggregate])
             if "WITH selected(teammate_global_id, league_key, competition)" in sql:
                 # Guard the actual SQL projection, not only the estimator stub.
+                assert "p.pretrend_delta_bb_rating" in sql
+                assert "p.pretrend_placebo_delta_bb_rating" in sql
                 assert "p.details" in sql
                 assert "p.team_pre_id" in sql
                 assert "p.team_post_id" in sql
@@ -2273,6 +2277,8 @@ def test_teammate_support_diagnostics_passes_persisted_team_stability_to_estimat
     result = admin._build_teammate_support_diagnostics("production")
 
     assert {"details", "team_pre_id", "team_post_id"}.issubset(received["columns"])
+    assert received["row"]["pretrend_delta_bb_rating"] == 1.2
+    assert received["row"]["pretrend_placebo_delta_bb_rating"] == -0.4
     assert received["row"]["details"] == {"focal_team_changed": False}
     assert received["row"]["team_pre_id"] == 101
     assert received["row"]["team_post_id"] == 101
