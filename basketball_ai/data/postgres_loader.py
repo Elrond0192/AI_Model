@@ -539,11 +539,12 @@ def load_scenario_feeds(
                 "team_switch_source": "team_switch",
                 "teammate_exposure_source": "teammate_exposure",
                 "roster_context_source": "roster_context",
+                "roster_context_upgrade_source": "roster_context_upgrade",
             }
             predicates = [
                 "transition_season BETWEEN :season_min AND :season_max",
                 "upper(competition) = :competition",
-                "source_type IN (:team_switch_source, :teammate_exposure_source, :roster_context_source)",
+                "source_type IN (:team_switch_source, :teammate_exposure_source, :roster_context_source, :roster_context_upgrade_source)",
             ]
         else:
             params = {
