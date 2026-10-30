@@ -2172,6 +2172,9 @@ def test_teammate_support_diagnostics_passes_persisted_team_stability_to_estimat
         "unique_focal_players": 60,
         "missing_focal_identity_rows": 0,
         "duplicate_focal_rows": 0,
+        "focal_team_stable_rows": 60,
+        "focal_team_changed_rows": 0,
+        "focal_team_stability_unknown_rows": 0,
         "eligible_rows": 60,
         "treated": 20,
         "control": 40,
@@ -2240,6 +2243,10 @@ def test_teammate_support_diagnostics_passes_persisted_team_stability_to_estimat
             if "team_strength_pre_diagnostic" in sql:
                 return FakeResult(all_rows=[])
             if "COUNT(DISTINCT transition_season)" in sql:
+                # Raw support must match the estimator's stay-on-same-team cohort.
+                assert "details ->> 'focal_team_changed'" in sql
+                assert "focal_team_changed IS FALSE" in sql
+                assert "team_pre_id" in sql and "team_post_id" in sql
                 return FakeResult(all_rows=[aggregate])
             if "WITH selected(teammate_global_id, league_key, competition)" in sql:
                 # Guard the actual SQL projection, not only the estimator stub.
@@ -2285,3 +2292,10 @@ def test_teammate_support_diagnostics_passes_persisted_team_stability_to_estimat
     assert received["teammate_global_id"] == "TEAMMATE-X"
     assert result["summary"]["groups_diagnostics_evaluated"] == 1
     assert result["summary"]["status_counts"] == {"synthetic_test_marker": 1}
+    assert result["summary"]["focal_team_stability"] == {
+        "stable_rows": 60,
+        "changed_rows": 0,
+        "unknown_rows": 0,
+        "complete_case_rows_excluded_changed": 0,
+        "complete_case_rows_excluded_unknown": 0,
+    }
