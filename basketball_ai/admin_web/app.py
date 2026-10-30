@@ -2359,7 +2359,7 @@ def start_bb_rating_prediction(user: dict[str, str] = Depends(_csrf)) -> dict[st
 
 
 class CausalPanelRefreshPayload(BaseModel):
-    kind: str = Field(pattern="^(team_switch|teammate_exposure)$")
+    kind: str = Field(pattern="^(team_switch|teammate_exposure|roster_context)$")
     league: str = Field(min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_]+$")
     competition: str = Field(default="RS", min_length=1, max_length=16, pattern=r"^[A-Za-z0-9_]+$")
     through_season: int = Field(ge=2000, le=2100)
@@ -2399,10 +2399,15 @@ def refresh_causal_panel(payload: CausalPanelRefreshPayload, user: dict[str, str
                 database_engine, source_league=league_id, competition=payload.competition,
                 through_season=payload.through_season,
             )
-        else:
+        elif payload.kind == "teammate_exposure":
             result = scenario_engine.refresh_teammate_exposure_causal_panel(
                 database_engine, source_league=league_id, competition=payload.competition,
                 through_season=payload.through_season, teammate_global_id=payload.teammate_global_id,
+            )
+        else:
+            result = scenario_engine.refresh_roster_context_causal_panel(
+                database_engine, source_league=league_id, competition=payload.competition,
+                through_season=payload.through_season,
             )
         status = str(result.get("status", "unavailable"))
         _audit(actor, "causal_panel_refresh", payload.kind, json.dumps({
@@ -3204,13 +3209,20 @@ def _run_causal_panel_refresh_all(kind: str, actor: str, active_profile: str, da
                         competition=context["competition"],
                         through_season=context["through_season"],
                     )
-                else:
+                elif kind == "teammate_exposure":
                     result = scenario_engine.refresh_teammate_exposure_causal_panel(
                         database_engine,
                         source_league=context["league_id"],
                         competition=context["competition"],
                         through_season=context["through_season"],
                         teammate_global_id=None,
+                    )
+                else:
+                    result = scenario_engine.refresh_roster_context_causal_panel(
+                        database_engine,
+                        source_league=context["league_id"],
+                        competition=context["competition"],
+                        through_season=context["through_season"],
                     )
                 status = str(result.get("status", "unavailable"))
                 rows_written = int(result.get("rows", 0) or 0)
@@ -3909,6 +3921,7 @@ def _run_data_onboarding(
         for kind, label, progress in (
             ("team_switch", "Refresh coorti causal team-switch", 36),
             ("teammate_exposure", "Refresh coorti causal teammate-exposure", 43),
+            ("roster_context", "Refresh coorti causal roster quality e complementarità", 50),
         ):
             _check_data_onboarding_cancelled()
             CAUSAL_REFRESH_CANCEL_EVENT.clear()
