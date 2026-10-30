@@ -370,17 +370,6 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
     monkeypatch.setattr(admin, "load_all_data", lambda *args, **kwargs: _data(range(2021, 2026)))
     monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
 
-    def fake_causal(kind, _actor, _profile, _data_value):
-        calls.append("causal:" + kind)
-        with admin.CAUSAL_REFRESH_LOCK:
-            admin.CAUSAL_REFRESH_JOB.update(
-                status="complete", stage="Completato", progress=100,
-                message="refresh ok", error=None,
-                summary={"contexts_total": 1, "contexts_refreshed": 1, "contexts_failed": 0, "rows_written": 3},
-            )
-
-    monkeypatch.setattr(admin, "_run_causal_panel_refresh_all", fake_causal)
-
     model_steps = [
         ("bb_rating", "_bb_rating_worker", "BB-Rating calibration"),
         ("bb_rating_prediction_job", "_bb_rating_prediction_job_worker", "BB Prediction Model (1–100)"),
@@ -403,9 +392,6 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
         "sql:ai_source_full.sql",
         "sql:ai_scenario_serving.sql",
         "refresh:2025",
-        "causal:team_switch",
-        "causal:teammate_exposure",
-        "causal:roster_context",
         "BB-Rating calibration",
         "BB Prediction Model (1–100)",
         "Future Performance",
@@ -420,6 +406,157 @@ def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence
     assert not any("promote" in call.lower() for call in calls)
     _reset_state()
 
+
+
+
+
+def test_candidate_panel_refresh_updates_all_panels_and_keeps_roster_experimental(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    class DatabaseEngine:
+        def dispose(self):
+            calls.append("dispose")
+
+    class ScenarioEngine:
+        def refresh_team_switch_causal_panel(self, *_args, **_kwargs):
+            calls.append("team_switch")
+            return {"status": "refreshed", "rows": 120}
+
+        def refresh_teammate_exposure_causal_panel(self, *_args, **_kwargs):
+            calls.append("teammate_exposure")
+            return {"status": "refreshed", "rows": 84}
+
+        def refresh_roster_context_causal_panel(self, *_args, **_kwargs):
+            calls.append("roster_context")
+            return {"status": "failed", "rows": 0, "reason": "experimental panel write failed"}
+
+    contexts = [{
+        "league_id": 1, "league": "ITA1", "competition": "RS", "through_season": 2025,
+    }]
+    monkeypatch.setattr(admin, "_causal_refresh_contexts", lambda _data: contexts)
+    monkeypatch.setattr(admin, "BBRatingEngine", lambda *args, **kwargs: object())
+    monkeypatch.setattr(admin, "StrictProductionEnsembleModel", lambda: object())
+    monkeypatch.setattr(admin, "ChatScenarioEngine", lambda *args, **kwargs: ScenarioEngine())
+    monkeypatch.setattr(admin, "get_engine", lambda _url: DatabaseEngine())
+    monkeypatch.setattr(admin, "profile_url", lambda _profile: "postgresql://test")
+    monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
+
+    result = admin._refresh_causal_panels_before_candidate(
+        {"player_stats": object()}, "production", "tester", None
+    )
+
+    assert calls == ["team_switch", "teammate_exposure", "roster_context", "dispose"]
+    assert result["core_refresh_ok"] is True
+    assert result["team_switch"]["rows_written"] == 120
+    assert result["teammate_exposure"]["rows_written"] == 84
+    assert result["roster_context_experimental"]["contexts_failed"] == 1
+    assert result["roster_refresh_warning"] is True
+
+
+def test_causal_candidate_worker_refreshes_panels_before_temporal_validation(monkeypatch, tmp_path):
+    import basketball_ai.causal_model.training as causal_training
+
+    _reset_state()
+    calls = []
+    candidate_dir = tmp_path / "candidate"
+    candidate_dir.mkdir()
+    data = {"player_stats": pd.DataFrame({"season": [2021, 2022, 2023, 2024, 2025]})}
+    panel_summary = {
+        "core_refresh_ok": True,
+        "roster_refresh_warning": False,
+        "team_switch": {"contexts_refreshed": 1, "rows_written": 120},
+        "teammate_exposure": {"contexts_refreshed": 1, "rows_written": 84},
+        "roster_context_experimental": {"contexts_refreshed": 1, "rows_written": 24},
+    }
+
+    monkeypatch.setattr(admin, "load_profiles", lambda: {"production": {"source_schema": "AI_Source"}})
+    monkeypatch.setattr(admin, "profile_url", lambda _profile: "postgresql://test")
+    monkeypatch.setattr(admin, "load_all_data", lambda *args, **kwargs: data)
+    monkeypatch.setattr(admin, "_seasons", lambda _data: [2021, 2022, 2023, 2024, 2025])
+    monkeypatch.setattr(admin, "_future_performance_training_seasons", lambda _years: ([], [], []))
+
+    def refresh(*args, **kwargs):
+        calls.append("refresh")
+        return panel_summary
+
+    def train(*args, **kwargs):
+        calls.append("walk_forward_validation")
+        kwargs["progress"](50, "fold temporale di test")
+        return {
+            "candidate_id": "candidate-123",
+            "candidate_dir": str(candidate_dir),
+            "artifact": {"promotion_gate_passed": True, "model_version": "1.0.0"},
+            "validation": {"gate_failures": [], "temporal_folds": 5},
+        }
+
+    monkeypatch.setattr(admin, "_refresh_causal_panels_before_candidate", refresh)
+    monkeypatch.setattr(causal_training, "train_causal_attribution_candidate", train)
+    monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(admin, "MODEL_ROOT", tmp_path / "models")
+
+    admin._causal_model_training_worker("production", "tester", None)
+
+    assert calls == ["refresh", "walk_forward_validation"]
+    assert admin.STATE.causal_model_job["status"] == "complete"
+    assert admin.STATE.causal_model_job["output"]["panel_refresh"] == panel_summary
+    assert admin.STATE.causal_model_job["output"]["promotion_gate_passed"] is True
+    _reset_state()
+
+
+def test_causal_candidate_worker_stops_when_core_panel_refresh_fails(monkeypatch):
+    import basketball_ai.causal_model.training as causal_training
+
+    _reset_state()
+    calls = []
+    data = {"player_stats": pd.DataFrame({"season": [2021, 2022, 2023, 2024, 2025]})}
+    panel_summary = {
+        "core_refresh_ok": False,
+        "roster_refresh_warning": False,
+        "team_switch": {"contexts_failed": 1},
+        "teammate_exposure": {"contexts_failed": 0},
+    }
+
+    monkeypatch.setattr(admin, "load_profiles", lambda: {"production": {"source_schema": "AI_Source"}})
+    monkeypatch.setattr(admin, "profile_url", lambda _profile: "postgresql://test")
+    monkeypatch.setattr(admin, "load_all_data", lambda *args, **kwargs: data)
+    monkeypatch.setattr(admin, "_seasons", lambda _data: [2021, 2022, 2023, 2024, 2025])
+    monkeypatch.setattr(admin, "_future_performance_training_seasons", lambda _years: ([], [], []))
+    monkeypatch.setattr(admin, "_refresh_causal_panels_before_candidate", lambda *args, **kwargs: panel_summary)
+    monkeypatch.setattr(
+        causal_training,
+        "train_causal_attribution_candidate",
+        lambda *args, **kwargs: calls.append("must_not_run"),
+    )
+    monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
+
+    admin._causal_model_training_worker("production", "tester", None)
+
+    assert calls == []
+    assert admin.STATE.causal_model_job["status"] == "failed"
+    assert "Refresh delle coorti principali non completato" in admin.STATE.causal_model_job["error"]
+    assert admin.STATE.causal_model_job["output"]["panel_refresh"] == panel_summary
+    _reset_state()
+
+
+def test_causal_model_admin_removes_separate_refresh_and_diagnostic_controls():
+    static_root = Path(admin.__file__).with_name("static")
+    html = (static_root / "index.html").read_text(encoding="utf-8")
+    javascript = (static_root / "app.js").read_text(encoding="utf-8")
+
+    for control in (
+        "causal-refresh-team-switch",
+        "causal-refresh-teammate",
+        "causal-refresh-roster-context",
+        "causal-teammate-diagnose",
+    ):
+        assert control not in html
+        assert control not in javascript
+    assert "Valida / crea candidate" in html
+    assert "aggiorna automaticamente le coorti persistite" in html
+    assert "causal_model_train" not in javascript
+    assert "causalButtons=" not in javascript
 
 
 
