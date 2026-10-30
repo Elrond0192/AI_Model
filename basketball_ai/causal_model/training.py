@@ -463,6 +463,7 @@ def train_causal_attribution_candidate(
             "The current in-progress season is excluded from candidate validation.",
         ],
     }
+    _check(cancel_check)
     # Cohort validation is a hard prerequisite. Keep the complete validation
     # report inspectable, but do not create a candidate directory or metadata
     # artifact while any required team-switch / teammate gate is failing.
@@ -479,6 +480,8 @@ def train_causal_attribution_candidate(
         }
 
     _check(cancel_check)
+    if progress:
+        progress(98, "Gate superati · creazione candidate")
     candidate_id = now.strftime("%Y%m%dT%H%M%SZ") + "-causal-" + uuid.uuid4().hex[:8]
     candidate_dir = Path(model_root) / "candidates" / "causal-attribution" / candidate_id
     candidate_dir.mkdir(parents=True, exist_ok=False)
