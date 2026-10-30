@@ -548,6 +548,7 @@ async function renderModelReleases(){
   const renderCausalModelJob=jobValue=>{
     const current=jobValue||{};
     const active=['running','queued'].includes(current.status);
+    const statusLabel=current.status==='validation_failed'?'VALIDAZIONE NON SUPERATA':(current.status||'idle');
     const output=current.output||{};
     const validation=output.validation||{};
     const teammate=validation.teammate_exposure||{};
@@ -555,7 +556,8 @@ async function renderModelReleases(){
     const panelStatus=kind=>{const item=panelRefresh[kind]||{};return item.contexts_refreshed===undefined?'—':(item.contexts_refreshed+' aggiornati · '+(item.contexts_without_cohort||0)+' senza coorte · '+(item.contexts_failed||0)+' errori · '+(item.rows_written||0)+' righe');};
     const gateStatus=(value,status)=>value===true?'SUPERATA':status==='not_evaluable'?'NON VALUTABILE':value===false?'NON SUPERATA':'—';
     const rows=[
-      ['Stato training',current.status||'idle'],
+      ['Stato',statusLabel],
+      ['Candidate creata',output.candidate_created===false?'NO':output.candidate_created===true?'SÌ':'—'],
       ['Versione candidate',output.model_version||'—'],
       ['Coorti cambio squadra',panelStatus('team_switch')],
       ['Coorti nuovi compagni',panelStatus('teammate_exposure')],
