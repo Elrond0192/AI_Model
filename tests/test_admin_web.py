@@ -2124,7 +2124,7 @@ def test_login_form_uses_post_and_versioned_assets():
     html = (static_root / "index.html").read_text(encoding="utf-8")
     js = (static_root / "app.js").read_text(encoding="utf-8")
     assert 'id="login-form" class="login-card" method="post" action="/admin-api/login"' in html
-    assert '/assets/app.js?v=2.7.0' in html
+    assert '/assets/app.js?v=2.7.1' in html
     assert "URLSearchParams(window.location.search).get('login')" in js
 
 
@@ -2139,7 +2139,7 @@ def test_admin_navigation_uses_query_all_for_repeated_elements():
     assert "$$('.jump',root).forEach" in js
     assert "function activateNav(page){$('.nav-item').forEach" not in js
     assert "function showApp(user){App.user=user;$('#login-screen').classList.add('hidden');$('#app-shell').classList.remove('hidden');$('#user-name').textContent=user.username;$('#user-role').textContent=user.role==='admin'?'Administrator':user.role;$('#user-avatar').textContent=(user.username||'A')[0].toUpperCase();$('.admin-only').forEach" not in js
-    assert '/assets/app.js?v=2.7.0' in html
+    assert '/assets/app.js?v=2.7.1' in html
 
 
 
