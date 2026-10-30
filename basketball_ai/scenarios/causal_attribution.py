@@ -847,8 +847,9 @@ def estimate_teammate_exposure_att(
     require_pretrend_validation: bool = True,
     propensity_c: float | None = None,
     model_spec: dict[str, Any] | None = None,
+    focus_global_id: str | None = None,
 ) -> dict[str, Any]:
-    """Estimate a cohort ATT for exposure to one newly observed teammate.
+    """Estimate a cohort ATT and optional focal-player contrast for one teammate.
 
     A named teammate is a distinct treatment definition. The function filters to
     that identity before estimation, preventing a focal player with several
@@ -974,6 +975,7 @@ def estimate_teammate_exposure_att(
         treatment_label="teammate_exposure",
         propensity_c=resolved_c,
         model_spec=spec,
+        focus_global_id=focus_global_id,
     )
     result["estimand"] = "observational_teammate_exposure_ATT"
     result["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
