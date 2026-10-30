@@ -196,7 +196,7 @@ def test_teammate_exposure_att_reads_canonical_stability_from_persisted_details(
     # the canonical team identity comparison made by the panel builder.
     panel["team_pre_id"] = 10
     panel["team_post_id"] = 20
-    panel["details"] = ['{"focal_team_changed": false}'] * len(panel)
+    panel["details"] = [{"focal_team_changed": False} for _ in range(len(panel))]
     panel.loc[panel.index[:5], "details"] = '{"focal_team_changed": true}'
     observed = {}
 
