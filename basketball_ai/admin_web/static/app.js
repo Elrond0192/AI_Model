@@ -1,4 +1,4 @@
-const App={user:null,page:'overview',overview:null,trainingTimer:null,bbRatingTimer:null,futurePerformanceTimer:null,bbRatingPredictionTimer:null,controllers:new Set()};
+const App={user:null,page:'overview',overview:null,trainingTimer:null,bbRatingTimer:null,futurePerformanceTimer:null,bbRatingPredictionTimer:null,dataOnboardingTimer:null,controllers:new Set()};
 const $=(s,r=document)=>r.querySelector(s);const $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const root=$('#page-root');
 
@@ -101,6 +101,8 @@ async function navigate(page){
   clearTimeout(App.futurePerformanceTimer);
   clearTimeout(App.bbRatingPredictionTimer);
   clearTimeout(App.causalModelTimer);
+  clearTimeout(App.dataOnboardingTimer);
+  App.dataOnboardingTimer=null;
   App.page=page;
   activateNav(page);
   mountTemplate(page);
@@ -400,6 +402,35 @@ async function renderBBRating(){
 }
 
 async function renderModelReleases(){
+  const onboardingStartButton=$('#data-onboarding-start');
+  if(onboardingStartButton){
+    onboardingStartButton.type='button';
+    onboardingStartButton.onclick=async()=>{
+      const onboardingSeasonsField=$('#data-onboarding-seasons');
+      const onboardingRebuildField=$('#data-onboarding-rebuild-contract');
+      const raw=String(onboardingSeasonsField?.value||'').trim();
+      const tokens=raw.split(',').map(value=>value.trim()).filter(Boolean);
+      const seasons=tokens.map(value=>Number(value));
+      if(!seasons.length||seasons.some(value=>!Number.isInteger(value)||value<2000||value>2100)||new Set(seasons).size!==seasons.length||seasons.length>20){
+        toast('Inserisci da 1 a 20 stagioni valide, separate da virgola e senza duplicati.','error');
+        return;
+      }
+      const rebuild=!!onboardingRebuildField?.checked;
+      const message=rebuild
+        ?'La procedura applicherà ai_source_full.sql e ai_scenario_serving.sql, aggiornando il contratto canonico e i serving (non importa dati assenti dall’ETL). Poi aggiornerà le stagioni '+seasons.join(', ')+' e creerà candidate per tutti i modelli previsti. Nessuna release verrà promossa.'
+        :'La procedura aggiornerà le stagioni '+seasons.join(', ')+', ricostruirà le coorti causali e creerà candidate per i modelli previsti. Nessuna release verrà promossa.';
+      if(!confirm(message))return;
+      onboardingStartButton.disabled=true;
+      try{
+        await api('/admin-api/data-onboarding/start',{method:'POST',body:{seasons,rebuild_source_contract:rebuild}});
+        toast('Aggiornamento completo avviato');
+        await renderModelReleases();
+      }catch(e){
+        toast(e.message,'error');
+        onboardingStartButton.disabled=false;
+      }
+    };
+  }
   const data=await api('/admin-api/model-releases');
   const prediction=await api('/admin-api/bb-rating-prediction');
   const onboarding=await api('/admin-api/data-onboarding');
@@ -470,26 +501,6 @@ async function renderModelReleases(){
     }
     if(onboardingSeasons)onboardingSeasons.disabled=active;
     if(onboardingRebuild)onboardingRebuild.disabled=active;
-  };
-  if(onboardingStart)onboardingStart.onclick=async()=>{
-    const raw=String(onboardingSeasons?.value||'').trim();
-    const tokens=raw.split(',').map(value=>value.trim()).filter(Boolean);
-    const seasons=tokens.map(value=>Number(value));
-    if(!seasons.length||seasons.some(value=>!Number.isInteger(value)||value<2000||value>2100)||new Set(seasons).size!==seasons.length||seasons.length>20){
-      toast('Inserisci da 1 a 20 stagioni valide, separate da virgola e senza duplicati.','error');
-      return;
-    }
-    const rebuild=!!onboardingRebuild?.checked;
-    const message=rebuild
-      ?'La procedura applicherà ai_source_full.sql e ai_scenario_serving.sql, aggiornando il contratto canonico e i serving (non importa dati assenti dall’ETL). Poi aggiornerà le stagioni '+seasons.join(', ')+' e creerà candidate per tutti i modelli previsti. Nessuna release verrà promossa. Continuare?'
-      :'La procedura aggiornerà le stagioni '+seasons.join(', ')+', ricostruirà le coorti causali e creerà candidate per i modelli previsti. Nessuna release verrà promossa. Continuare?';
-    if(!confirm(message))return;
-    onboardingStart.disabled=true;
-    try{
-      await api('/admin-api/data-onboarding/start',{method:'POST',body:{seasons,rebuild_source_contract:rebuild}});
-      toast('Aggiornamento completo avviato');
-      await renderModelReleases();
-    }catch(e){toast(e.message,'error');onboardingStart.disabled=false;}
   };
   if(onboardingCancel)onboardingCancel.onclick=async()=>{
     onboardingCancel.disabled=true;
@@ -636,7 +647,13 @@ async function renderModelReleases(){
   if(['running','queued'].includes(causalModelJob.status)&&App.page==='model-releases')App.causalModelTimer=setTimeout(()=>renderModelReleases().catch(e=>toast(e.message,'error')),2500);
   if(onboardingActive&&App.page==='model-releases'){
     if(App.dataOnboardingTimer)clearTimeout(App.dataOnboardingTimer);
-    App.dataOnboardingTimer=setTimeout(()=>renderModelReleases().catch(e=>toast(e.message,'error')),2000);
+    App.dataOnboardingTimer=setTimeout(()=>{
+      App.dataOnboardingTimer=null;
+      if(App.page==='model-releases')renderModelReleases().catch(e=>toast(e.message,'error'));
+    },2000);
+  }else if(App.dataOnboardingTimer){
+    clearTimeout(App.dataOnboardingTimer);
+    App.dataOnboardingTimer=null;
   }
 }
 
