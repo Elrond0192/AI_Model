@@ -2277,10 +2277,6 @@ class ChatScenarioEngine:
             (str(row["_global_id"]), int(row["_year"])): row
             for row in frame.to_dict("records")
         }
-        player_team_by_global_year = {
-            (str(row["_global_id"]), int(row["_year"])): str(row["_team_key"])
-            for row in frame.to_dict("records")
-        }
         roster_by_team_year: dict[tuple[str, int], set[str]] = {}
         for row in frame[["_global_id", "_year", "_team_key"]].to_dict("records"):
             key = (str(row["_team_key"]), int(row["_year"]))
