@@ -107,6 +107,139 @@ def _engine() -> ChatScenarioEngine:
     )
 
 
+
+def test_roster_context_panel_uses_prior_season_teammate_ratings_and_role_coverage(monkeypatch):
+    seasons = [2019, 2020, 2021, 2022, 2023]
+    teams = {
+        101: [f"A{i}" for i in range(9)] + ["A9"],
+        202: [f"B{i}" for i in range(10)],
+        303: [f"C{i}" for i in range(10)],
+        404: [f"D{i}" for i in range(9)] + ["X"],
+    }
+    global_to_local = {
+        global_id: 1000 + idx
+        for idx, global_id in enumerate(sorted({item for roster in teams.values() for item in roster}))
+    }
+    position_cycle = ["PG", "SG", "SF", "PF", "C", "G", "F", "C", "PG", "SF"]
+    player_rows = []
+    player_meta = []
+    team_meta = [
+        {"id": team_id, "global_id": f"TEAM-{team_id}", "name": f"Team {team_id}", "league_id": 10}
+        for team_id in teams
+    ]
+    for global_id, player_id in global_to_local.items():
+        player_meta.append({
+            "id": player_id, "global_id": global_id, "name": global_id,
+            "position": position_cycle[player_id % len(position_cycle)],
+        })
+
+    def roster_for(team_id, year):
+        if year < 2022:
+            return teams[team_id]
+        if team_id == 101:
+            return [f"A{i}" for i in range(9)] + ["X"]
+        if team_id == 404:
+            return [f"D{i}" for i in range(9)] + ["A9"]
+        return teams[team_id]
+
+    def team_for(player, year):
+        for team_id in teams:
+            if player in roster_for(team_id, year):
+                return team_id
+        raise AssertionError(player)
+
+    for year in seasons:
+        for team_id in teams:
+            for global_id in roster_for(team_id, year):
+                player_id = global_to_local[global_id]
+                if global_id in {"A9", "X"}:
+                    minutes = 35.0
+                else:
+                    minutes = 30.0 - (player_id % 9)
+                player_rows.append({
+                    "player_id": player_id,
+                    "team_id": team_id,
+                    "team_global_id": f"TEAM-{team_id}",
+                    "league_id": 10,
+                    "league_key": "EL",
+                    "season": year,
+                    "competition": "RS",
+                    "minutes_per_game": minutes,
+                    "usg_pct": 20.0,
+                    "age": 26,
+                    "role": position_cycle[player_id % len(position_cycle)],
+                })
+
+    team_stats = []
+    for year in seasons:
+        for team_id in teams:
+            team_stats.append({
+                "team_id": team_id,
+                "global_id": f"TEAM-{team_id}",
+                "name": f"Team {team_id}",
+                "league_id": 10,
+                "league_key": "EL",
+                "season": year,
+                "competition": "RS",
+                "net_rtg": 1.0,
+                "offensive_rating": 110.0,
+                "defensive_rating": 109.0,
+                "pace": 72.0,
+                "three_point_attempt_rate": 0.38,
+                "assists_per_game": 18.0,
+            })
+
+    data = {
+        "player_stats": pd.DataFrame(player_rows),
+        "players": pd.DataFrame(player_meta),
+        "teams": pd.DataFrame(team_meta),
+        "team_season_stats": pd.DataFrame(team_stats),
+    }
+    engine = ChatScenarioEngine(
+        SimpleNamespace(),
+        data,
+        bb_rating_engine=object(),
+    )
+    rating_calls = []
+
+    def canonical_rating(global_id, league_id, season, competition):
+        rating_calls.append((str(global_id), int(season)))
+        if global_id == "A9":
+            return 50
+        if global_id == "X":
+            return 90
+        if season == 2023:
+            return 68
+        return 65
+
+    monkeypatch.setattr(engine, "_bb_rating_for_season", canonical_rating)
+    monkeypatch.setattr(engine, "_league_key", lambda _league: "EL")
+
+    panel = engine._build_roster_context_causal_panel(
+        source_league=10, competition="RS", through_season=2023
+    )
+
+    assert not panel.empty
+    assert set(panel["roster_baseline_season"]) == {2021}
+    assert set(panel["roster_exposure_season"]) == {2022}
+    assert set(panel["roster_outcome_season"]) == {2023}
+    treated = panel[panel["global_id"].str.startswith("A")]
+    controls = panel[panel["global_id"].str.startswith(("B", "C"))]
+    assert len(treated) == 9
+    assert treated["treatment"].eq(1).all()
+    assert (treated["roster_quality_delta"] >= 2.0).all()
+    assert len(controls) == 20
+    assert controls["treatment"].eq(0).all()
+    assert controls["roster_quality_delta"].eq(0.0).all()
+    assert treated["team_pre_id"].equals(treated["team_post_id"])
+    # The arriving player's score is always queried from the t-1 baseline,
+    # never from the exposure or outcome season.
+    x_calls = [year for player, year in rating_calls if player == "X"]
+    assert x_calls and set(x_calls) == {2021}
+    assert treated["roster_new_teammates"].eq(1).all()
+    assert treated["roster_departed_teammates"].eq(1).all()
+
+
 def test_bb_prediction_model_uses_direct_official_rating_and_hides_native_rating():
     data = _analysis_data()
     data["player_dict"][1]["global_id"] = "PLAYER-ALPHA"
