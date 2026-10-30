@@ -2617,7 +2617,7 @@ class ChatScenarioEngine:
     def refresh_roster_context_causal_panel(
         self, database_engine, *, source_league, competition: str, through_season: int
     ) -> dict[str, Any]:
-        """Refresh the experimental roster-support cohort for one context."""
+        """Refresh deterioration and upgrade roster cohorts independently."""
         if self.bb_rating_engine is None:
             return {"status": "not_written", "rows": 0, "reason": "canonical_bb_rating_engine_unavailable"}
         league_key = str(self._league_key(source_league) or "").strip().upper()
@@ -2627,20 +2627,29 @@ class ChatScenarioEngine:
         panel = self._build_roster_context_causal_panel(
             source_league, competition_key, int(through_season)
         )
+
+        def clear_source(source_type: str) -> int:
+            with database_engine.begin() as connection:
+                result = connection.execute(
+                    text(
+                        'DELETE FROM "AI_Source"."SimulationCausalPanel" '
+                        "WHERE source_type = :source_type "
+                        "AND league_key = :league_key AND competition = :competition"
+                    ),
+                    {
+                        "source_type": source_type,
+                        "league_key": league_key,
+                        "competition": competition_key,
+                    },
+                )
+            return max(0, int(getattr(result, "rowcount", 0) or 0))
+
         if panel.empty:
             try:
-                with database_engine.begin() as connection:
-                    deleted = connection.execute(
-                        text(
-                            'DELETE FROM "AI_Source"."SimulationCausalPanel" '
-                            "WHERE source_type = 'roster_context' "
-                            "AND league_key = :league_key AND competition = :competition"
-                        ),
-                        {"league_key": league_key, "competition": competition_key},
-                    )
+                deleted = clear_source("roster_context") + clear_source("roster_context_upgrade")
                 return {
-                    "status": "refreshed", "rows": 0,
-                    "deleted_rows": max(0, int(getattr(deleted, "rowcount", 0) or 0)),
+                    "status": "refreshed", "rows": 0, "deleted_rows": deleted,
+                    "decline_rows": 0, "upgrade_rows": 0,
                     "reason": "no_supported_completed_roster_transitions",
                 }
             except Exception as exc:
@@ -2648,10 +2657,52 @@ class ChatScenarioEngine:
                     "status": "failed", "rows": 0,
                     "reason": "empty_roster_panel_cleanup_failed:" + str(exc)[:200],
                 }
-        return persist_causal_panel(
-            panel, database_engine, source_type="roster_context",
-            league_key=league_key, competition=competition_key,
-        )
+
+        outcomes: dict[str, dict[str, Any]] = {}
+        for source_type, treatment_column, label in (
+            ("roster_context", "treatment_decline", "deterioration"),
+            ("roster_context_upgrade", "treatment_upgrade", "upgrade"),
+        ):
+            subset = panel[
+                pd.to_numeric(panel[treatment_column], errors="coerce").isin([0, 1])
+            ].copy()
+            if subset.empty:
+                try:
+                    deleted = clear_source(source_type)
+                    outcomes[label] = {
+                        "status": "refreshed", "rows": 0,
+                        "deleted_rows": deleted,
+                        "reason": "no_supported_directional_roster_cohort",
+                    }
+                except Exception as exc:
+                    outcomes[label] = {
+                        "status": "failed", "rows": 0,
+                        "reason": "empty_directional_panel_cleanup_failed:" + str(exc)[:200],
+                    }
+                continue
+            subset["treatment"] = pd.to_numeric(
+                subset[treatment_column], errors="coerce"
+            ).astype(int)
+            outcomes[label] = persist_causal_panel(
+                subset, database_engine, source_type=source_type,
+                league_key=league_key, competition=competition_key,
+            )
+
+        failed = [
+            label for label, result in outcomes.items()
+            if result.get("status") == "failed"
+        ]
+        return {
+            "status": "failed" if failed else "refreshed",
+            "rows": sum(int(result.get("rows", 0) or 0) for result in outcomes.values()),
+            "decline_rows": int(outcomes["deterioration"].get("rows", 0) or 0),
+            "upgrade_rows": int(outcomes["upgrade"].get("rows", 0) or 0),
+            "directional_results": outcomes,
+            "reason": (
+                "directional_roster_persistence_failed:" + ",".join(failed)
+                if failed else None
+            ),
+        }
 
 
     def _causal_team_effect(self, spec, players, teams, source_league, target_league):
