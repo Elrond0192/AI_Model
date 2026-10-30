@@ -498,6 +498,43 @@ def test_causal_panel_refresh_endpoint_uses_canonical_bb_rating_and_audit(monkey
     assert audit and audit[0][1] == "causal_panel_refresh"
 
 
+
+def test_roster_context_refresh_endpoint_and_bulk_payload_are_supported(monkeypatch):
+    from types import SimpleNamespace
+
+    payload = admin.CausalPanelRefreshPayload(
+        kind="roster_context", league="ITA1", competition="RS", through_season=2025
+    )
+    bulk_payload = admin.CausalPanelBulkRefreshPayload(kind="roster_context")
+    assert bulk_payload.kind == "roster_context"
+
+    monkeypatch.setattr(admin.STATE, "data", {
+        "player_stats": object(), "league_dict": {1: {"league_key": "ITA1"}},
+        "players": object(), "leagues": object(),
+    })
+    monkeypatch.setattr(admin.STATE, "active_profile", "production")
+    monkeypatch.setattr(admin, "BBRatingEngine", lambda *args, **kwargs: object())
+    monkeypatch.setattr(admin, "ChatScenarioEngine", lambda *args, **kwargs: SimpleNamespace(
+        refresh_roster_context_causal_panel=lambda *args, **kwargs: {
+            "status": "refreshed", "rows": 24, "source_type": "roster_context",
+        }
+    ))
+    monkeypatch.setattr(admin, "StrictProductionEnsembleModel", lambda: object())
+    monkeypatch.setattr(admin, "get_engine", lambda url: object())
+    monkeypatch.setattr(admin, "profile_url", lambda name: "postgresql+psycopg://test")
+    audit = []
+    monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: audit.append(args))
+
+    result = admin.refresh_causal_panel(
+        payload, {"username": "admin", "role": "admin", "token": "test"}
+    )
+    assert result["ok"] is True
+    assert result["kind"] == "roster_context"
+    assert result["source_type"] == "roster_context"
+    assert result["rows"] == 24
+    assert audit and audit[0][1] == "causal_panel_refresh"
+
+
 def test_causal_refresh_contexts_enumerate_all_league_competitions(monkeypatch):
     data = {
         "player_stats": pd.DataFrame([
@@ -786,7 +823,8 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert 'id="causal-maintenance" class="causal-maintenance"' in causal_panel
     assert "Manutenzione e diagnostica" in causal_panel
     for control_id in (
-        "causal-refresh-team-switch", "causal-refresh-teammate", "causal-refresh-cancel",
+        "causal-refresh-team-switch", "causal-refresh-teammate",
+        "causal-refresh-roster-context", "causal-refresh-cancel",
         "causal-refresh-progress", "causal-refresh-result", "causal-teammate-diagnose",
         "causal-teammate-diagnostics-result", "causal-teammate-diagnostic-download",
     ):
@@ -805,6 +843,8 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
     assert 'id="causal-refresh-season"' not in releases_page
     assert 'id="causal-refresh-teammate-id"' not in releases_page
     assert "/admin-api/causal-panels/refresh-all" in js
+    assert "causal-refresh-roster-context" in js
+    assert "runCausalRefresh('roster_context')" in js
     assert "/admin-api/causal-panels/teammate-support-diagnostics" in js
     assert "missingness_by_field" in js
     assert "team_strength_missing_reasons" in js
