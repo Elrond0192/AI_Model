@@ -185,6 +185,62 @@ def test_teammate_exposure_att_excludes_focal_team_switchers(monkeypatch):
     assert not set(panel.loc[panel.index[:5], "global_id"]).intersection(observed["global_ids"])
 
 
+def test_teammate_exposure_att_reads_canonical_stability_from_persisted_details(monkeypatch):
+    from basketball_ai.causal_model.protocol import default_model_spec
+
+    panel = _panel(80)
+    panel["teammate_global_id"] = "TEAMMATE-X"
+    panel["league_key"] = "EL"
+    panel["competition"] = "RS"
+    # Source-local IDs differ between seasons, but persisted details contains
+    # the canonical team identity comparison made by the panel builder.
+    panel["team_pre_id"] = 10
+    panel["team_post_id"] = 20
+    panel["details"] = [{"focal_team_changed": False} for _ in range(len(panel))]
+    panel.loc[panel.index[:5], "details"] = '{"focal_team_changed": true}'
+    observed = {}
+
+    def fake_estimator(filtered, **kwargs):
+        observed["global_ids"] = set(filtered["global_id"].astype(str))
+        observed["focus_global_id"] = kwargs.get("focus_global_id")
+        return {
+            "available": False,
+            "reason": "synthetic support gate",
+            "limitations": [],
+            "focus_player_counterfactual": {"status": "modelled_counterfactual"},
+        }
+
+    monkeypatch.setattr(causal_attribution, "estimate_team_switch_att", fake_estimator)
+    result = estimate_teammate_exposure_att(
+        panel,
+        teammate_global_id="TEAMMATE-X",
+        require_pretrend_validation=True,
+        model_spec=default_model_spec(),
+        focus_global_id="p10",
+    )
+
+    assert result["reason"] == "synthetic support gate"
+    assert result["focus_player_counterfactual"]["status"] == "modelled_counterfactual"
+    assert observed["focus_global_id"] == "p10"
+    assert len(observed["global_ids"]) == 75
+    assert not set(panel.loc[panel.index[:5], "global_id"]).intersection(observed["global_ids"])
+
+
+def test_teammate_exposure_att_does_not_infer_transfer_from_different_local_team_ids():
+    panel = _panel(80)
+    panel["teammate_global_id"] = "TEAMMATE-X"
+    panel["league_key"] = "EL"
+    panel["competition"] = "RS"
+    panel["team_pre_id"] = 10
+    panel["team_post_id"] = 20
+    # No canonical flag/details: unequal local IDs are ambiguous, not proof
+    # that the focal player changed teams.
+    result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X")
+    assert result["available"] is False
+    assert result["reason"] == "focal_team_stability_unobservable_in_persisted_panel"
+    assert result["diagnostics"]["focal_team_stability_unknown_rows"] == 80
+
+
 def test_teammate_exposure_att_rejects_mixed_context_and_missing_teammate():
     panel = _panel(80)
     panel["teammate_global_id"] = ["TEAMMATE-X"] * len(panel)
