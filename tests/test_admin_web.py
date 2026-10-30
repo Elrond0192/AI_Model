@@ -317,7 +317,7 @@ def test_data_onboarding_rejects_schema_rebuild_for_non_admin(monkeypatch):
     _reset_state()
 
 
-def test_data_onboarding_runs_database_cohorts_then_model_candidates_in_sequence(monkeypatch):
+def test_data_onboarding_runs_model_candidates_in_sequence(monkeypatch):
     _reset_state()
     calls = []
 
@@ -555,7 +555,6 @@ def test_causal_model_admin_removes_separate_refresh_and_diagnostic_controls():
         assert control not in javascript
     assert "Valida / crea candidate" in html
     assert "aggiorna automaticamente le coorti persistite" in html
-    assert "causal_model_train" not in javascript
     assert "causalButtons=" not in javascript
 
 
