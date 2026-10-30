@@ -2361,11 +2361,28 @@ class ChatScenarioEngine:
             if not raw or raw in {"NAN", "NONE", "UNKNOWN", "N/A"}:
                 return None
             compact = raw.replace(" ", "").replace("_", "")
-            if compact in {"C", "5", "CENTER", "CENTRE", "PIVOT"} or "CENTER" in compact or "CENTRE" in compact:
+            tokens = {
+                token for token in compact.replace("-", "/").split("/")
+                if token
+            }
+            if (
+                compact in {"C", "5", "CENTER", "CENTRE", "PIVOT"}
+                or "CENTER" in compact or "CENTRE" in compact
+                or "PIVOT" in compact
+                or tokens.intersection({"C", "5"})
+            ):
                 return "C"
-            if compact in {"PG", "SG", "G", "1", "2", "GUARD"} or "GUARD" in compact or "PLAYMAKER" in compact:
+            if (
+                compact in {"PG", "SG", "G", "1", "2", "GUARD", "PLAYMAKER"}
+                or "GUARD" in compact or "PLAYMAKER" in compact
+                or tokens.intersection({"PG", "SG", "G", "1", "2"})
+            ):
                 return "G"
-            if compact in {"F", "SF", "PF", "3", "4", "FORWARD", "ALA"} or "FORWARD" in compact:
+            if (
+                compact in {"F", "SF", "PF", "3", "4", "FORWARD", "ALA"}
+                or "FORWARD" in compact or "ALA" in compact
+                or tokens.intersection({"F", "SF", "PF", "3", "4"})
+            ):
                 return "F"
             return None
 
