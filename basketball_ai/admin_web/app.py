@@ -433,7 +433,8 @@ def _database_connect_failure_detail(
     database = str(configured.get("database") or "database selezionato").strip()
     role = str(configured.get("user") or "").strip()
     profile_label = f" (profilo '{profile_name}')" if profile_name else ""
-    quote_ident = lambda value: '"' + str(value).replace('"', '""') + '"'
+    def quote_ident(value: str) -> str:
+        return '"' + str(value).replace('"', '""') + '"'
     grant = (
         f"GRANT CONNECT ON DATABASE {quote_ident(database)} TO {quote_ident(role)};"
         if role else
