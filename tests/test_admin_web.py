@@ -2140,3 +2140,142 @@ def test_admin_navigation_uses_query_all_for_repeated_elements():
     assert "function activateNav(page){$('.nav-item').forEach" not in js
     assert "function showApp(user){App.user=user;$('#login-screen').classList.add('hidden');$('#app-shell').classList.remove('hidden');$('#user-name').textContent=user.username;$('#user-role').textContent=user.role==='admin'?'Administrator':user.role;$('#user-avatar').textContent=(user.username||'A')[0].toUpperCase();$('.admin-only').forEach" not in js
     assert '/assets/app.js?v=2.7.0' in html
+
+
+
+def test_teammate_support_diagnostics_passes_persisted_team_stability_to_estimator(monkeypatch):
+    """The pooled diagnostic must provide JSONB and team IDs to the estimator."""
+    missingness = {
+        "total_rows": 60,
+        "missing_focal_identity_rows": 0,
+        "missing_teammate_identity_rows": 0,
+        "missing_league_rows": 0,
+        "missing_competition_rows": 0,
+        "missing_transition_season_rows": 0,
+        "invalid_treatment_rows": 0,
+        "invalid_outcome_rows": 0,
+        "missing_baseline_bb_rating_rows": 0,
+        "missing_minutes_pre_rows": 0,
+        "missing_usage_pre_rows": 0,
+        "missing_age_pre_rows": 0,
+        "missing_team_strength_pre_rows": 0,
+        "complete_case_rows": 60,
+    }
+    aggregate = {
+        "teammate_global_id": "TEAMMATE-X",
+        "league_key": "EL",
+        "competition": "RS",
+        "transition_seasons": 5,
+        "first_transition_season": 2021,
+        "last_transition_season": 2025,
+        "panel_rows": 60,
+        "unique_focal_players": 60,
+        "missing_focal_identity_rows": 0,
+        "duplicate_focal_rows": 0,
+        "eligible_rows": 60,
+        "treated": 20,
+        "control": 40,
+        "excluded_complete_case_rows": 0,
+        "invalid_treatment_rows": 0,
+        "missing_baseline_bb_rating_rows": 0,
+        "missing_minutes_pre_rows": 0,
+        "missing_usage_pre_rows": 0,
+        "missing_age_pre_rows": 0,
+        "missing_team_strength_pre_rows": 0,
+        "invalid_outcome_rows": 0,
+        "last_refresh": "2026-10-30T12:31:47+01:00",
+    }
+    persisted_detail = {
+        "global_id": "FOCAL-1",
+        "teammate_global_id": "TEAMMATE-X",
+        "league_key": "EL",
+        "competition": "RS",
+        "transition_season": 2025,
+        "treatment": 1,
+        "outcome": 70.0,
+        "baseline_bb_rating": 65.0,
+        "minutes_pre": 24.0,
+        "usage_pre": 0.21,
+        "age_pre": 27.0,
+        "team_strength_pre": 1.5,
+        "details": {"focal_team_changed": False},
+        "team_pre_id": 101,
+        "team_post_id": 101,
+        "role_pre": "F",
+    }
+
+    class FakeResult:
+        def __init__(self, *, scalar=None, one=None, all_rows=None):
+            self._scalar = scalar
+            self._one = one
+            self._all_rows = all_rows or []
+
+        def scalar_one(self):
+            return self._scalar
+
+        def mappings(self):
+            return self
+
+        def one(self):
+            return self._one
+
+        def all(self):
+            return self._all_rows
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, _params=None):
+            sql = str(statement)
+            if "SELECT COUNT(*) FROM" in sql:
+                return FakeResult(scalar=60)
+            if "AS total_rows" in sql:
+                return FakeResult(one=missingness)
+            if "team_strength_pre_diagnostic" in sql:
+                return FakeResult(all_rows=[])
+            if "COUNT(DISTINCT transition_season)" in sql:
+                return FakeResult(all_rows=[aggregate])
+            if "WITH selected(teammate_global_id, league_key, competition)" in sql:
+                # Guard the actual SQL projection, not only the estimator stub.
+                assert "p.details" in sql
+                assert "p.team_pre_id" in sql
+                assert "p.team_post_id" in sql
+                return FakeResult(all_rows=[persisted_detail])
+            raise AssertionError(f"Unexpected diagnostics SQL: {sql[:240]}")
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConnection()
+
+        def dispose(self):
+            pass
+
+    received = {}
+
+    def fake_estimator(panel, *, teammate_global_id):
+        received["columns"] = set(panel.columns)
+        received["row"] = panel.iloc[0].to_dict()
+        received["teammate_global_id"] = teammate_global_id
+        return {
+            "available": False,
+            "reason": "synthetic_test_marker",
+            "diagnostics": {"focal_team_stability_unknown_rows": 0},
+        }
+
+    monkeypatch.setattr(admin, "profile_url", lambda _profile: "postgresql+psycopg://test")
+    monkeypatch.setattr(admin, "get_engine", lambda _url: FakeEngine())
+    monkeypatch.setattr(admin, "estimate_teammate_exposure_att", fake_estimator)
+
+    result = admin._build_teammate_support_diagnostics("production")
+
+    assert {"details", "team_pre_id", "team_post_id"}.issubset(received["columns"])
+    assert received["row"]["details"] == {"focal_team_changed": False}
+    assert received["row"]["team_pre_id"] == 101
+    assert received["row"]["team_post_id"] == 101
+    assert received["teammate_global_id"] == "TEAMMATE-X"
+    assert result["summary"]["groups_diagnostics_evaluated"] == 1
+    assert result["summary"]["status_counts"] == {"synthetic_test_marker": 1}
