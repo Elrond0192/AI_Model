@@ -650,6 +650,21 @@ def test_causal_candidate_worker_does_not_materialize_candidate_when_cohort_gate
 
 
 
+
+def test_ai_source_contracts_grant_database_connect_separately_from_table_access():
+    data_dir = Path(admin.__file__).parents[1] / "data"
+    source_sql = (data_dir / "ai_source_full.sql").read_text(encoding="utf-8")
+    serving_sql = (data_dir / "ai_scenario_serving.sql").read_text(encoding="utf-8")
+    for contract in (source_sql, serving_sql):
+        assert "GRANT CONNECT ON DATABASE %I TO %I" in contract
+        assert "current_database()" in contract
+        assert "'hm_admin'" in contract
+        assert "'hm_local_workers'" in contract
+    assert "GRANT SELECT ON TABLE" in source_sql
+    assert "GRANT EXECUTE ON PROCEDURE" in serving_sql
+
+
+
 def test_model_release_promotion_passes_selected_candidate_id(monkeypatch, tmp_path):
     selected = {}
 
