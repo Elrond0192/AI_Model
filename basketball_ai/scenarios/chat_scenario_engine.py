@@ -2150,6 +2150,490 @@ class ChatScenarioEngine:
             league_key=league_key, competition=competition_key,
         )
 
+
+    def _build_roster_context_causal_panel(
+        self, source_league, competition, through_season
+    ) -> pd.DataFrame:
+        """Build stable-team roster-upgrade cohorts with strictly pre-season values.
+
+        Roster exposure is measured from the baseline roster (t-1) to the
+        treatment-season roster (t). Every teammate is valued with canonical
+        BB-Rating from t-1, before the treatment season. The focal player must
+        remain with the same canonical team from t-3 through outcome season
+        t+1. The outcome is the focal player's canonical BB-Rating in t+1,
+        compared with baseline t-1.
+        """
+        empty = pd.DataFrame()
+        if self.bb_rating_engine is None:
+            return empty
+        frame = self.data.get("player_stats", pd.DataFrame()).copy()
+        players_frame = self.data.get("players", pd.DataFrame()).copy()
+        team_stats = self.data.get("team_season_stats", pd.DataFrame()).copy()
+        if frame.empty or players_frame.empty or team_stats.empty:
+            return empty
+        required_stats = {"player_id", "season", "league_id", "competition", "team_id"}
+        if not required_stats.issubset(frame.columns):
+            return empty
+        if not {"id", "global_id"}.issubset(players_frame.columns):
+            return empty
+        if not {"team_id", "season", "league_id", "competition"}.issubset(team_stats.columns):
+            return empty
+
+        league_id = _nullable_int(source_league)
+        competition_key = normalize_competition(competition)
+        cutoff = min(
+            int(through_season),
+            int(pd.Timestamp.utcnow().year) - 1,
+        )
+        frame["_year"] = frame["season"].map(_nullable_year)
+        frame["_league_int"] = frame["league_id"].map(_nullable_int)
+        frame["_competition"] = frame["competition"].map(normalize_competition)
+        frame = frame[
+            frame["_year"].notna()
+            & (frame["_league_int"] == league_id)
+            & (frame["_competition"] == competition_key)
+            & (frame["_year"] <= cutoff)
+        ].copy()
+        if frame.empty:
+            return empty
+
+        canonical = players_frame[
+            ["id", "global_id"] + [
+                column for column in ("birth_date", "age", "position")
+                if column in players_frame.columns
+            ]
+        ].copy()
+        canonical["id"] = canonical["id"].map(_nullable_int)
+        canonical["global_id"] = canonical["global_id"].fillna("").astype(str).str.strip()
+        canonical = canonical[
+            canonical["id"].notna() & canonical["global_id"].ne("")
+        ].drop_duplicates("id", keep="last")
+        id_to_global = canonical.set_index("id")["global_id"]
+        meta_by_global = {
+            str(row["global_id"]).strip(): row
+            for row in canonical.to_dict("records")
+        }
+        frame["_player_local_id"] = frame["player_id"].map(_nullable_int)
+        frame["_global_id"] = frame["_player_local_id"].map(id_to_global)
+        if "global_id" in frame.columns:
+            frame["_global_id"] = frame["_global_id"].fillna(
+                frame["global_id"].fillna("").astype(str).str.strip()
+            )
+        frame["_global_id"] = frame["_global_id"].fillna("").astype(str).str.strip()
+        frame["_team_int"] = frame["team_id"].map(_nullable_int)
+        frame = frame[
+            frame["_global_id"].ne("") & frame["_team_int"].notna()
+        ].copy()
+        if frame.empty:
+            return empty
+
+        def normalize_team_global(value):
+            if value is None or pd.isna(value):
+                return ""
+            normalized = str(value).strip().casefold()
+            return "" if normalized in {"", "nan", "none", "null", "<na>"} else normalized
+
+        teams_frame = self.data.get("teams", pd.DataFrame()).copy()
+        team_global_by_local: dict[int, str] = {}
+        global_team_local_ids: dict[str, set[int]] = {}
+        if not teams_frame.empty and {"id", "global_id"}.issubset(teams_frame.columns):
+            for row in teams_frame[["id", "global_id"]].to_dict("records"):
+                local_id = _nullable_int(row.get("id"))
+                global_id_value = normalize_team_global(row.get("global_id"))
+                if local_id is not None and global_id_value:
+                    team_global_by_local[local_id] = global_id_value
+                    global_team_local_ids.setdefault(global_id_value, set()).add(local_id)
+
+        direct_team_global = (
+            frame["team_global_id"].map(normalize_team_global)
+            if "team_global_id" in frame.columns
+            else pd.Series("", index=frame.index, dtype=object)
+        )
+        frame["_team_global_id"] = direct_team_global.where(
+            direct_team_global.ne(""),
+            frame["_team_int"].map(team_global_by_local).fillna(""),
+        )
+        frame["_team_key"] = "local:" + frame["_team_int"].astype("Int64").astype(str)
+        has_global = frame["_team_global_id"].ne("")
+        frame.loc[has_global, "_team_key"] = (
+            "global:" + frame.loc[has_global, "_team_global_id"].astype(str)
+        )
+
+        if "minutes_per_game" in frame.columns:
+            frame["_minutes_sort"] = pd.to_numeric(
+                frame["minutes_per_game"], errors="coerce"
+            ).fillna(-1.0)
+            frame = frame.sort_values(
+                ["_global_id", "_year", "_minutes_sort"], kind="stable"
+            )
+        else:
+            frame = frame.sort_values(["_global_id", "_year"], kind="stable")
+        frame = frame.drop_duplicates(["_global_id", "_year"], keep="last").copy()
+        if frame.empty:
+            return empty
+
+        player_rows_by_global_year = {
+            (str(row["_global_id"]), int(row["_year"])): row
+            for row in frame.to_dict("records")
+        }
+        player_team_by_global_year = {
+            (str(row["_global_id"]), int(row["_year"])): str(row["_team_key"])
+            for row in frame.to_dict("records")
+        }
+        roster_by_team_year: dict[tuple[str, int], set[str]] = {}
+        for row in frame[["_global_id", "_year", "_team_key"]].to_dict("records"):
+            key = (str(row["_team_key"]), int(row["_year"]))
+            roster_by_team_year.setdefault(key, set()).add(str(row["_global_id"]))
+
+        # A single stable numeric cluster identifier is required by the existing
+        # two-way cluster sandwich. For canonical teams, use the registry ID (or
+        # the lowest observed alias ID); for local-only teams, retain the local ID.
+        cluster_id_by_team_key: dict[str, int] = {}
+        for team_key, group in frame.groupby("_team_key", sort=False):
+            global_values = {
+                normalize_team_global(value)
+                for value in group.get("_team_global_id", pd.Series(dtype=object)).tolist()
+            }
+            global_values.discard("")
+            if global_values:
+                canonical_ids = global_team_local_ids.get(next(iter(global_values)), set())
+                observed_ids = {
+                    _nullable_int(value) for value in group["_team_int"].tolist()
+                    if _nullable_int(value) is not None
+                }
+                candidates = canonical_ids or observed_ids
+                if candidates:
+                    cluster_id_by_team_key[str(team_key)] = int(min(candidates))
+            else:
+                candidates = {
+                    _nullable_int(value) for value in group["_team_int"].tolist()
+                    if _nullable_int(value) is not None
+                }
+                if len(candidates) == 1:
+                    cluster_id_by_team_key[str(team_key)] = int(next(iter(candidates)))
+
+        team_stats["_year"] = team_stats["season"].map(_nullable_year)
+        team_stats["_team_int"] = team_stats["team_id"].map(_nullable_int)
+        team_stats["_league_int"] = team_stats["league_id"].map(_nullable_int)
+        team_stats["_competition"] = team_stats["competition"].map(normalize_competition)
+        team_identity = pd.Series("", index=team_stats.index, dtype=object)
+        for column in ("global_id", "team_global_id"):
+            if column in team_stats.columns:
+                candidate = team_stats[column].map(normalize_team_global)
+                team_identity = team_identity.where(team_identity.ne(""), candidate)
+        team_stats["_team_global_id"] = team_identity.where(
+            team_identity.ne(""),
+            team_stats["_team_int"].map(team_global_by_local).fillna(""),
+        )
+        team_stats["_team_key"] = "local:" + team_stats["_team_int"].astype("Int64").astype(str)
+        stats_has_global = team_stats["_team_global_id"].ne("")
+        team_stats.loc[stats_has_global, "_team_key"] = (
+            "global:" + team_stats.loc[stats_has_global, "_team_global_id"].astype(str)
+        )
+        team_stats = team_stats[
+            team_stats["_year"].notna()
+            & (team_stats["_league_int"] == league_id)
+            & (team_stats["_competition"] == competition_key)
+            & team_stats["_team_key"].astype(str).ne("")
+            & (team_stats["_year"] <= cutoff)
+        ].copy()
+
+        def team_strength(team_key: str, year: int) -> float:
+            candidates = team_stats[
+                (team_stats["_team_key"].astype(str) == str(team_key))
+                & (team_stats["_year"] == int(year))
+            ]
+            if candidates.empty:
+                return float("nan")
+            row = candidates.iloc[-1]
+            net = _finite(row.get("net_rtg"), np.nan)
+            if math.isfinite(net):
+                return float(net)
+            offense = _finite(row.get("offensive_rating"), np.nan)
+            defense = _finite(row.get("defensive_rating"), np.nan)
+            return float(offense - defense) if math.isfinite(offense) and math.isfinite(defense) else float("nan")
+
+        def role_bucket(value):
+            if value is None or pd.isna(value):
+                return None
+            raw = str(value).strip().upper()
+            if not raw or raw in {"NAN", "NONE", "UNKNOWN", "N/A"}:
+                return None
+            compact = raw.replace(" ", "").replace("_", "")
+            if compact in {"C", "5", "CENTER", "CENTRE", "PIVOT"} or "CENTER" in compact or "CENTRE" in compact:
+                return "C"
+            if compact in {"PG", "SG", "G", "1", "2", "GUARD"} or "GUARD" in compact or "PLAYMAKER" in compact:
+                return "G"
+            if compact in {"F", "SF", "PF", "3", "4", "FORWARD", "ALA"} or "FORWARD" in compact:
+                return "F"
+            return None
+
+        meta_by_global_lower = {
+            key.casefold(): value for key, value in meta_by_global.items()
+        }
+        rating_cache: dict[tuple[str, int], int | None] = {}
+
+        def roster_metrics(team_key: str, roster_year: int, focal_id: str, rating_year: int):
+            member_ids = sorted(
+                roster_by_team_year.get((str(team_key), int(roster_year)), set())
+                - {str(focal_id)}
+            )
+            if not member_ids:
+                return None
+            scored = []
+            for member_id in member_ids:
+                cache_key = (str(member_id), int(rating_year))
+                if cache_key not in rating_cache:
+                    try:
+                        rating_cache[cache_key] = self._bb_rating_for_season(
+                            str(member_id), source_league, int(rating_year), competition_key
+                        )
+                    except (ValueError, KeyError, TypeError, RuntimeError):
+                        rating_cache[cache_key] = None
+                rating = rating_cache[cache_key]
+                if rating is None:
+                    continue
+                prior_row = player_rows_by_global_year.get((str(member_id), int(rating_year)), {})
+                meta = meta_by_global_lower.get(str(member_id).casefold(), {})
+                role_value = next((
+                    value for value in (
+                        prior_row.get("ruolo_combinato"),
+                        prior_row.get("role"),
+                        prior_row.get("position"),
+                        meta.get("position"),
+                    )
+                    if value is not None and not pd.isna(value) and str(value).strip()
+                ), None)
+                minutes = _finite(prior_row.get("minutes_per_game"), 0.0)
+                scored.append({
+                    "global_id": str(member_id),
+                    "rating": float(rating),
+                    "minutes": max(float(minutes), 0.0) if math.isfinite(float(minutes)) else 0.0,
+                    "role": role_bucket(role_value),
+                })
+            rotation_size = min(len(member_ids), 8)
+            minimum_rated = max(5, int(math.ceil(rotation_size * 0.70)))
+            if len(scored) < minimum_rated:
+                return None
+            scored.sort(key=lambda item: (item["minutes"], item["rating"]), reverse=True)
+            rotation = scored[:8]
+            if len(rotation) < 5:
+                return None
+            role_counts = {
+                bucket: sum(item["role"] == bucket for item in rotation)
+                for bucket in ("G", "F", "C")
+            }
+            known_roles = sum(role_counts.values())
+            if known_roles < max(5, int(math.ceil(len(rotation) * 0.70))):
+                return None
+            probabilities = [
+                count / known_roles for count in role_counts.values() if count > 0
+            ]
+            entropy = -sum(value * math.log(value) for value in probabilities)
+            role_coverage = float(np.clip(entropy / math.log(3.0), 0.0, 1.0))
+            return {
+                "quality": float(np.mean([item["rating"] for item in rotation])),
+                "role_coverage": role_coverage,
+                "rated_share": float(len(scored) / max(rotation_size, 1)),
+                "role_observed_share": float(known_roles / max(len(rotation), 1)),
+                "roster_size": int(len(member_ids)),
+                "rated_players": int(len(scored)),
+                "rotation_ids": [item["global_id"] for item in rotation],
+            }
+
+        def focal_role(row, meta):
+            return next((
+                str(value).strip() for value in (
+                    row.get("ruolo_combinato"), row.get("role"), row.get("position"),
+                    meta.get("position"),
+                )
+                if value is not None and not pd.isna(value) and str(value).strip()
+            ), "unknown")
+
+        records = []
+        for focal_global_id, group in frame.groupby("_global_id", sort=False):
+            group = group.sort_values("_year", kind="stable").reset_index(drop=True)
+            valid_transitions = []
+            # Five consecutive completed seasons are required:
+            # t-3/t-2 adjustment, t-2/t-1 placebo, t exposure, t+1 outcome.
+            for idx in range(4, len(group)):
+                older, prior, baseline, exposure, after = (
+                    group.iloc[idx - 4], group.iloc[idx - 3], group.iloc[idx - 2],
+                    group.iloc[idx - 1], group.iloc[idx]
+                )
+                years = [int(row["_year"]) for row in (older, prior, baseline, exposure, after)]
+                if years != list(range(years[0], years[0] + 5)):
+                    continue
+                team_keys = [str(row.get("_team_key", "")).strip()
+                             for row in (older, prior, baseline, exposure, after)]
+                if not team_keys[0] or len(set(team_keys)) != 1:
+                    continue
+                cluster_id = cluster_id_by_team_key.get(team_keys[0])
+                if cluster_id is None:
+                    continue
+                valid_transitions.append((older, prior, baseline, exposure, after, years, team_keys[0], cluster_id))
+            if not valid_transitions:
+                continue
+
+            older, prior, baseline, exposure, after, years, stable_team_key, cluster_id = valid_transitions[-1]
+            older_year, prior_year, baseline_year, exposure_year, outcome_year = years
+            focal_id = str(focal_global_id).strip()
+            baseline_rating = self._bb_rating_for_season(
+                focal_id, source_league, baseline_year, competition_key
+            )
+            prior_rating = self._bb_rating_for_season(
+                focal_id, source_league, prior_year, competition_key
+            )
+            older_rating = self._bb_rating_for_season(
+                focal_id, source_league, older_year, competition_key
+            )
+            outcome_rating = self._bb_rating_for_season(
+                focal_id, source_league, outcome_year, competition_key
+            )
+            if any(value is None for value in (
+                baseline_rating, prior_rating, older_rating, outcome_rating
+            )):
+                continue
+
+            baseline_roster = roster_metrics(
+                stable_team_key, baseline_year, focal_id, baseline_year
+            )
+            exposure_roster = roster_metrics(
+                stable_team_key, exposure_year, focal_id, baseline_year
+            )
+            if baseline_roster is None or exposure_roster is None:
+                continue
+            quality_delta = exposure_roster["quality"] - baseline_roster["quality"]
+            complementarity_delta = (
+                exposure_roster["role_coverage"] - baseline_roster["role_coverage"]
+            )
+            # Keep material upgrades and non-upgrade controls; exclude the
+            # ambiguous band and large one-sided deteriorations instead of
+            # forcing them into either arm.
+            no_material_deterioration = (
+                quality_delta >= -2.0 and complementarity_delta >= -0.10
+            )
+            if no_material_deterioration and (
+                quality_delta >= 2.0 or complementarity_delta >= 0.10
+            ):
+                treatment = 1
+            elif (
+                no_material_deterioration
+                and quality_delta <= 0.0
+                and complementarity_delta <= 0.0
+            ):
+                treatment = 0
+            else:
+                continue
+
+            baseline_members = roster_by_team_year.get(
+                (stable_team_key, baseline_year), set()
+            ) - {focal_id}
+            exposure_members = roster_by_team_year.get(
+                (stable_team_key, exposure_year), set()
+            ) - {focal_id}
+            union_members = baseline_members | exposure_members
+            turnover_share = (
+                len(baseline_members.symmetric_difference(exposure_members))
+                / max(len(union_members), 1)
+            )
+            baseline_row = baseline.to_dict()
+            focal_meta = meta_by_global_lower.get(focal_id.casefold(), {})
+            age = _finite(baseline_row.get("age"), np.nan)
+            if not math.isfinite(age):
+                age = _finite(focal_meta.get("age"), np.nan)
+            if not math.isfinite(age):
+                try:
+                    birth_year = pd.to_datetime(
+                        focal_meta.get("birth_date"), errors="raise"
+                    ).year
+                    age = float(baseline_year - birth_year)
+                except (TypeError, ValueError, OverflowError):
+                    age = np.nan
+
+            records.append({
+                "global_id": focal_id,
+                "league_key": str(self._league_key(source_league) or "").strip().upper(),
+                "competition": competition_key,
+                "transition_season": int(outcome_year),
+                "treatment": int(treatment),
+                "outcome": float(outcome_rating),
+                "baseline_bb_rating": float(baseline_rating),
+                "pretrend_delta_bb_rating": float(prior_rating) - float(older_rating),
+                "pretrend_placebo_delta_bb_rating": float(baseline_rating) - float(prior_rating),
+                "team_pre_id": int(cluster_id),
+                "team_post_id": int(cluster_id),
+                "focal_team_changed": False,
+                "minutes_pre": _finite(baseline_row.get("minutes_per_game"), np.nan),
+                "usage_pre": _ratio(baseline_row.get("usg_pct"), np.nan),
+                "age_pre": age,
+                "team_strength_pre": team_strength(stable_team_key, baseline_year),
+                "roster_quality_pre": float(baseline_roster["quality"]),
+                "roster_complementarity_pre": float(baseline_roster["role_coverage"]),
+                "roster_quality_delta": float(quality_delta),
+                "roster_complementarity_delta": float(complementarity_delta),
+                "roster_turnover_share": float(turnover_share),
+                "roster_exposure_season": int(exposure_year),
+                "roster_baseline_season": int(baseline_year),
+                "roster_outcome_season": int(outcome_year),
+                "roster_size_pre": int(baseline_roster["roster_size"]),
+                "roster_size_exposure": int(exposure_roster["roster_size"]),
+                "roster_rated_share_pre": float(baseline_roster["rated_share"]),
+                "roster_rated_share_exposure": float(exposure_roster["rated_share"]),
+                "roster_role_observed_share_pre": float(baseline_roster["role_observed_share"]),
+                "roster_role_observed_share_exposure": float(exposure_roster["role_observed_share"]),
+                "roster_quality_exposure": float(exposure_roster["quality"]),
+                "roster_complementarity_exposure": float(exposure_roster["role_coverage"]),
+                "roster_new_teammates": int(len(exposure_members - baseline_members)),
+                "roster_departed_teammates": int(len(baseline_members - exposure_members)),
+                "role_pre": focal_role(baseline_row, focal_meta),
+            })
+        if not records:
+            return empty
+        return pd.DataFrame(records).sort_values(
+            ["global_id", "transition_season"], kind="stable"
+        ).drop_duplicates("global_id", keep="last").reset_index(drop=True)
+
+    def refresh_roster_context_causal_panel(
+        self, database_engine, *, source_league, competition: str, through_season: int
+    ) -> dict[str, Any]:
+        """Refresh the experimental roster-support cohort for one context."""
+        if self.bb_rating_engine is None:
+            return {"status": "not_written", "rows": 0, "reason": "canonical_bb_rating_engine_unavailable"}
+        league_key = str(self._league_key(source_league) or "").strip().upper()
+        if not league_key:
+            return {"status": "not_written", "rows": 0, "reason": "league_context_required"}
+        competition_key = normalize_competition(competition)
+        panel = self._build_roster_context_causal_panel(
+            source_league, competition_key, int(through_season)
+        )
+        if panel.empty:
+            try:
+                with database_engine.begin() as connection:
+                    deleted = connection.execute(
+                        text(
+                            'DELETE FROM "AI_Source"."SimulationCausalPanel" '
+                            "WHERE source_type = 'roster_context' "
+                            "AND league_key = :league_key AND competition = :competition"
+                        ),
+                        {"league_key": league_key, "competition": competition_key},
+                    )
+                return {
+                    "status": "refreshed", "rows": 0,
+                    "deleted_rows": max(0, int(getattr(deleted, "rowcount", 0) or 0)),
+                    "reason": "no_supported_completed_roster_transitions",
+                }
+            except Exception as exc:
+                return {
+                    "status": "failed", "rows": 0,
+                    "reason": "empty_roster_panel_cleanup_failed:" + str(exc)[:200],
+                }
+        return persist_causal_panel(
+            panel, database_engine, source_type="roster_context",
+            league_key=league_key, competition=competition_key,
+        )
+
+
     def _causal_team_effect(self, spec, players, teams, source_league, target_league):
         """Measure BB-Rating association with team context; do not claim causality."""
         del teams, target_league
