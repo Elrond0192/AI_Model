@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark"><meta name="theme-color" content="#07131f">
   <title>AI Model Control Center</title>
-  <link rel="stylesheet" href="/assets/app.css?v=2.7.0">
+  <link rel="stylesheet" href="/assets/app.css?v=2.7.5">
   <link rel="stylesheet" href="/assets/assets/phosphor/regular/style.css">
   <link rel="stylesheet" href="/assets/assets/phosphor/fill/style.css">
 </head>
@@ -341,7 +341,7 @@
           <label class="field field-checkbox"><span><input id="data-onboarding-rebuild-contract" type="checkbox"> Nuova lega o sorgenti/schema cambiati: ricostruisci i contratti SQL</span><small>Applica ai_source_full.sql e ai_scenario_serving.sql prima dei refresh. Richiede un profilo PostgreSQL con privilegi DDL e aggiorna il contratto canonico e i serving. Non importa dati che l’ETL a monte non abbia già scritto.</small></label>
         </div>
         <div class="button-row">
-          <button id="data-onboarding-start" class="btn btn-primary">Avvia aggiornamento completo</button>
+          <button id="data-onboarding-start" type="button" class="btn btn-primary">Avvia aggiornamento completo</button>
           <button id="data-onboarding-cancel" class="btn btn-danger hidden">Interrompi sequenza</button>
         </div>
         <div id="data-onboarding-job" class="data-onboarding-job" role="status">Nessun aggiornamento completo eseguito.</div>
@@ -498,7 +498,7 @@
     </section>
   </template>
 
-  <script src="/assets/app.js?v=2.7.4" defer></script>
+  <script src="/assets/app.js?v=2.7.5" defer></script>
 </body>
 </html>
 

@@ -16,6 +16,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Version the roster-complementarity estimator in Causal Attribution Model 1.1.0. Build game-level lineup outcomes from play-by-play, estimate the focal–teammate interaction above additive player/context effects, and report game-cluster bootstrap uncertainty only when strict support gates pass; otherwise keep the result exploratory or unavailable.
 
 ### Fixed
+- Fix the Model Releases full-onboarding button binding: define the onboarding status label in its render scope, bind the Start handler before initial API requests and status rendering, declare the control as `type="button"`, and bump the admin JavaScript cache to v2.7.5 so a render-time or initial-API error cannot leave the start action inert.
+- Bump the admin CSS cache to v2.7.5 so recent Model Releases/onboarding stylesheet fixes are not masked by the stale v2.7.0 URL; clear and page-guard the full-onboarding polling timer when navigating away from Model Releases.
 - Restore teammate-exposure focal-team stability from the persisted canonical JSONB flag before interpreting season-local team IDs; unequal local IDs alone are no longer treated as proof of a transfer. Add regression coverage for remapped local IDs and unknown stability.
 - Expose the focal player's modelled counterfactual for each named new-teammate exposure, alongside the cohort ATT; keep estimates separate and explicitly non-additive.
 - Fix the league/season onboarding SQL-contract checkbox sizing so it stays a native 16×16 control instead of expanding to the full input width.
