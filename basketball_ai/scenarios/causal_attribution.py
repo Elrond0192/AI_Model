@@ -911,8 +911,16 @@ def estimate_teammate_exposure_att(
         if changed is None and {"team_pre_global_id", "team_post_global_id"}.issubset(
             frame.columns
         ):
-            before = str(row.get("team_pre_global_id") or "").strip().casefold()
-            after = str(row.get("team_post_global_id") or "").strip().casefold()
+            before_value = row.get("team_pre_global_id")
+            after_value = row.get("team_post_global_id")
+            before = (
+                "" if before_value is None or pd.isna(before_value)
+                else str(before_value).strip().casefold()
+            )
+            after = (
+                "" if after_value is None or pd.isna(after_value)
+                else str(after_value).strip().casefold()
+            )
             if before and after:
                 changed = before != after
         # Equal local IDs are positive stability evidence. Different local IDs
