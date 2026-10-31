@@ -680,6 +680,8 @@ def _estimate_team_switch_att_impl(
                             if treatment_label == "team_switch"
                             else "without_new_teammate_exposure"
                             if treatment_label == "teammate_exposure"
+                            else "without_teammate_exit_exposure"
+                            if treatment_label == "teammate_exit_exposure"
                             else "without_roster_support_upgrade"
                             if treatment_label == "roster_context_upgrade"
                             else "without_roster_support_deterioration"
@@ -850,8 +852,13 @@ def estimate_team_switch_att(
                 model_version = "builtin-1.0.0"
                 release_status = "builtin_estimand_not_released"
         else:
-            spec = model_spec
-            model_version = str(spec.get("model_version", "1.0.0"))
+            root_spec = model_spec
+            spec = root_spec
+            if treatment_label in {"teammate_exposure", "teammate_exit_exposure"}:
+                nested = root_spec.get(treatment_label)
+                if isinstance(nested, dict):
+                    spec = {**root_spec, **nested}
+            model_version = str(root_spec.get("model_version", "1.0.0"))
             release_status = "candidate_validation"
             expected_estimand = {
                 "team_switch": "average_treatment_effect_on_treated_team_switchers",
