@@ -833,28 +833,37 @@ def estimate_team_switch_att(
         if model_spec is None:
             from basketball_ai.causal_model.protocol import default_model_spec, load_active_model
 
-            if treatment_label in {"team_switch", "teammate_exposure", "teammate_exit_exposure"}:
-                active = load_active_model()
-                base_spec = active["spec"]
-                if treatment_label in {"teammate_exposure", "teammate_exit_exposure"}:
-                    nested = base_spec.get(treatment_label)
-                    if not isinstance(nested, dict):
-                        return _unavailable("causal_release_does_not_include_" + treatment_label)
-                    spec = {**base_spec, **nested}
-                else:
-                    spec = base_spec
+            active = load_active_model()
+            base_spec = active["spec"]
+            if treatment_label == "team_switch":
+                spec = base_spec
                 model_version = active["model_version"]
                 release_status = active["release_status"]
+            elif treatment_label in {
+                "teammate_exposure", "teammate_exit_exposure", "team_context_decline"
+            }:
+                nested = base_spec.get(treatment_label)
+                if not isinstance(nested, dict):
+                    # Older promoted releases predate some fixed component
+                    # estimands. Use the current built-in contract rather than
+                    # silently borrowing a different component's treatment.
+                    builtin_spec = default_model_spec()
+                    nested = builtin_spec.get(treatment_label)
+                    if not isinstance(nested, dict):
+                        return _unavailable("causal_protocol_missing_" + treatment_label)
+                    base_spec = builtin_spec
+                    model_version = "builtin-" + str(builtin_spec.get("version", "current"))
+                    release_status = "builtin_component_protocol"
+                else:
+                    model_version = active["model_version"]
+                    release_status = active["release_status"]
+                spec = {**base_spec, **nested}
             else:
-                # Same-team context decline remains a distinct, unreleased estimand.
-                spec = default_model_spec()
-                spec["estimand"] = "average_treatment_effect_on_treated_team_context_decliners"
-                model_version = "builtin-1.0.0"
-                release_status = "builtin_estimand_not_released"
+                return _unavailable("unsupported_treatment_protocol:" + treatment_label)
         else:
             root_spec = model_spec
             spec = root_spec
-            if treatment_label in {"teammate_exposure", "teammate_exit_exposure"}:
+            if treatment_label in {"teammate_exposure", "teammate_exit_exposure", "team_context_decline"}:
                 nested = root_spec.get(treatment_label)
                 if isinstance(nested, dict):
                     spec = {**root_spec, **nested}
