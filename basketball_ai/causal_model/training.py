@@ -70,13 +70,17 @@ def _prepare_team_context_decline_panel(panel: pd.DataFrame) -> pd.DataFrame:
         "context_baseline_bb_rating", "context_outcome", "context_minutes_pre",
         "context_usage_pre", "context_age_pre", "context_team_strength_pre",
         "context_role_pre", "context_team_pre_id", "context_team_post_id",
-        "context_pretrend_placebo_delta_bb_rating", "transition_season",
+        "context_pretrend_placebo_delta_bb_rating", "pretrend_delta_bb_rating", "transition_season",
     }
     if not isinstance(panel, pd.DataFrame) or panel.empty or not required.issubset(panel.columns):
         return pd.DataFrame()
     frame = panel.copy()
     delta = pd.to_numeric(frame["team_context_change_before_outcome"], errors="coerce")
-    stayers = ~frame["team_changed"].fillna(True).astype(bool)
+    stays_with_team = frame["team_changed"].map(
+        lambda value: value is False
+        or str(value).strip().casefold() in {"false", "0", "no"}
+    )
+    stayers = stays_with_team
     eligible = stayers & delta.notna() & ((delta <= -0.10) | (delta >= -0.05))
     frame = frame.loc[eligible].copy()
     if frame.empty:
