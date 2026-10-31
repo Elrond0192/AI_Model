@@ -15,8 +15,8 @@ from typing import Any
 
 MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
-MODEL_VERSION = "1.3.0"
-FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
+MODEL_VERSION = "1.4.0"
+FEATURE_VERSION = "causal-five-component-attribution-v4"
 LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
 PREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"\nPREVIOUS_POOLED_FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
 LEGACY_FEATURES = [
