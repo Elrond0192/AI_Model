@@ -17,7 +17,8 @@ MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
 MODEL_VERSION = "1.3.0"
 FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
-LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"\nPREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
+LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
+PREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
 LEGACY_FEATURES = [
     "baseline_bb_rating",
     "pretrend_delta_bb_rating",
