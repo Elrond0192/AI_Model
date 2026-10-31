@@ -833,7 +833,7 @@ def estimate_team_switch_att(
     """
     try:
         if model_spec is None:
-            from basketball_ai.causal_model.protocol import default_model_spec, load_active_model
+            from basketball_ai.causal_model.protocol import FEATURE_VERSION, load_active_model
 
             active = load_active_model()
             base_spec = active["spec"]
@@ -853,7 +853,7 @@ def estimate_team_switch_att(
                     if (
                         active.get("release_status") != "promoted"
                         or base_spec.get("feature_version")
-                        != "causal-five-component-attribution-v4"
+                        != FEATURE_VERSION
                     ):
                         return _unavailable(
                             treatment_label + "_requires_promoted_causal_attribution_v1_4_release"
