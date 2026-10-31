@@ -459,7 +459,7 @@ def train_causal_attribution_candidate(
         "context_results": context_results,
         "teammate_context_results": teammate_context_results,
         "notes": [
-            The artifact versions both team-switch and pooled new-teammate exposure estimands; it does not store universal player or team coefficients.",
+            "The artifact versions both team-switch and pooled new-teammate exposure estimands; it does not store universal player or team coefficients.",
             "Nuisance models are fitted within comparable league/competition/transition contexts. Teammate exposure is pooled at unique focal-player/transition level; named-teammate estimates are secondary.",
             "A passing release does not remove the observational no-unmeasured-confounding assumption.",
             "Both estimands must pass the temporal and propensity-sensitivity release gates.",
