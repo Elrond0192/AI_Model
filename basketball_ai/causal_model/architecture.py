@@ -52,7 +52,7 @@ COMPONENTS: dict[str, dict[str, Any]] = {
     },
     "joint_transition": {
         "role": "inseparable_package_estimand",
-        "estimand": "average_treatment_effect_on_treated_team_transition_package",
+        "estimand": "average_treatment_effect_on_treated_team_switchers_as_full_transition_package",
         "treatment": "team_switch_including_the_concurrent_destination_roster_and_team_context_package",
 
         "outcome": "next_observed_season_change_in_canonical_bb_rating",
