@@ -757,6 +757,8 @@ def _estimate_team_switch_att_impl(
             "outcome_window": (
                 "t_minus_2_to_t_inclusive_of_the_team_context_decline_period"
                 if treatment_label == "team_context_decline"
+                else "baseline_t_minus_2_to_outcome_t_after_exit_exposure_in_t_minus_1"
+                if treatment_label == "teammate_exit_exposure"
                 else "baseline_t_minus_1_to_outcome_t_plus_1_after_roster_exposure_in_t"
                 if treatment_label in {"roster_context_upgrade", "roster_context_decline"}
                 else "t_minus_1_to_t"
@@ -792,7 +794,7 @@ def _estimate_team_switch_att_impl(
                     if treatment_label == "team_context_decline"
                     else "Consistency of the team-switch treatment definition."
                 ),
-                "Positivity/common support within the analyzed league and competition and, for teammate exposure, within the named-teammate risk set.",
+                "Positivity/common support within the analyzed league and competition and within the defined focal-player roster transition risk set.",
                 "BB-Rating calibration is comparable across the included seasons.",
             ],
             "limitations": [
