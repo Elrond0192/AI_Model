@@ -577,19 +577,43 @@ class ChatScenarioEngine:
             "bb_rating_change_points"
         )
         focal_team_changed = observed_change_decomposition.get("team_changed") is True
-        pair_complementarity = lineup_context_association.get(
+        raw_pair_complementarity = lineup_context_association.get(
             "pair_complementarity_model"
         )
-        if not isinstance(pair_complementarity, dict):
-            pair_complementarity = {
-                "available": False,
-                "status": "insufficient_evidence",
-                "reason": lineup_context_association.get(
-                    "reason", "pair_lineup_complementarity_not_available"
-                ),
-                "is_causal": False,
-                "outcome": "team_lineup_net_rating_points_per_100_possessions",
-            }
+        if isinstance(raw_pair_complementarity, list):
+            pair_rows = [
+                dict(item) for item in raw_pair_complementarity
+                if isinstance(item, dict)
+            ]
+        elif isinstance(raw_pair_complementarity, dict):
+            pair_rows = [dict(raw_pair_complementarity)]
+        else:
+            pair_rows = []
+        supported_pair_rows = [
+            item for item in pair_rows if bool(item.get("available"))
+        ]
+        pair_complementarity = {
+            "available": bool(supported_pair_rows),
+            "status": (
+                "observational_pair_interactions_available"
+                if supported_pair_rows else "insufficient_evidence"
+            ),
+            "supported_pair_count": len(supported_pair_rows),
+            "pairs": pair_rows[:12],
+            "reason": (
+                None if supported_pair_rows
+                else lineup_context_association.get(
+                    "reason", "no_pair_lineup_interaction_passed_its_request_time_gates"
+                )
+            ),
+            "is_causal": False,
+            "outcome": "team_lineup_net_rating_points_per_100_possessions",
+            "aggregate_effect": None,
+            "aggregate_effect_reason": (
+                "Pair interactions have different teammate exposures and support sets; "
+                "they are reported individually and are not averaged or summed."
+            ),
+        }
         causal_attribution_report = compose_causal_attribution_report(
             observed_change_bb_rating=(
                 float(observed_bb_rating_change)
