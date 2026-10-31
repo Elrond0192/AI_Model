@@ -576,7 +576,7 @@ class ChatScenarioEngine:
         observed_bb_rating_change = observed_change_decomposition.get(
             "bb_rating_change_points"
         )
-        focal_team_changed = observed_change_decomposition.get("team_changed") is True
+        focal_team_changed = bool(observed_change_decomposition.get("team_changed"))
         raw_pair_complementarity = lineup_context_association.get(
             "pair_complementarity_model"
         )
@@ -629,6 +629,20 @@ class ChatScenarioEngine:
                         if player_specific_team_attribution.get("status") == "modelled_counterfactual"
                         else None
                     ),
+                    "modelled_counterfactuals_by_exposure": {
+                        "team_switch_package": cohort_switch_estimate.get(
+                            "focus_player_counterfactual"
+                        ),
+                        "same_team_context_decline": team_context_decline_estimate.get(
+                            "focus_player_counterfactual"
+                        ),
+                        "new_teammate_arrivals": pooled_teammate_exposure_estimate.get(
+                            "focus_player_counterfactual"
+                        ),
+                        "teammate_exits": teammate_exit_estimate.get(
+                            "focus_player_counterfactual"
+                        ),
+                    },
                     "causal_claim": False,
                     "interpretation": (
                         "Variazione osservata del BB-Rating canonico; il confronto modellato "
