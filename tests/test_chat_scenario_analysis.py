@@ -750,6 +750,7 @@ def test_empty_teammate_refresh_clears_stale_context_rows():
 
 
 def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repeats():
+    from basketball_ai.causal_model.protocol import default_model_spec
     from basketball_ai.scenarios.causal_attribution import estimate_teammate_exposure_att
 
     rows = []
@@ -777,10 +778,15 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
             "role_pre": ("guard", "wing", "big")[baseline_index % 3],
         })
     result = estimate_teammate_exposure_att(
-        pd.DataFrame(rows), teammate_global_id="TEAMMATE-X"
+        pd.DataFrame(rows),
+        teammate_global_id="TEAMMATE-X",
+        model_spec=default_model_spec(),
     )
     assert result["available"] is True
-    assert result["estimand"] == "observational_teammate_exposure_ATT"
+    assert result["estimand"] == "secondary_named_teammate_exposure_ATT"
+    assert result["primary_estimand"] == (
+        "average_treatment_effect_on_treated_focal_player_roster_exposures"
+    )
     assert result["treatment"] == "new_teammate_joins_focal_team_while_focal_team_stays_constant"
     assert result["diagnostics"]["rows"] == 80
     assert result["diagnostics"]["treated"] == 40
