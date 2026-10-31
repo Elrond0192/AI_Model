@@ -876,7 +876,7 @@ def train_causal_attribution_candidate(
             ),
             "causal_claim_allowed": False,
         },
-        "teammate_exit_exposure": exit_validation,
+        "teammate_exit_exposure": {**exit_validation, "gate_failures": exit_failures},
         "teammate_exposure": {
             "method": "pooled_focal_player_roster_exposure_temporal_validation",
             "temporal_folds": int(teammate_temporal_folds),
