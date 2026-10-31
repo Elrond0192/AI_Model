@@ -179,7 +179,7 @@ def _estimate_team_switch_att_impl(
         result["estimand"] = (
             "average_treatment_effect_on_treated_team_context_decliners"
             if treatment_label == "team_context_decline"
-            else "average_treatment_effect_on_treated_new_teammate_exposures"
+            else "average_treatment_effect_on_treated_focal_player_roster_exposures"
             if treatment_label == "teammate_exposure"
             else "average_treatment_effect_on_treated_roster_support_upgrades"
             if treatment_label == "roster_context_upgrade"
@@ -707,7 +707,7 @@ def _estimate_team_switch_att_impl(
             "estimand": (
                 "average_treatment_effect_on_treated_team_context_decliners"
                 if treatment_label == "team_context_decline"
-                else "average_treatment_effect_on_treated_new_teammate_exposures"
+                else "average_treatment_effect_on_treated_focal_player_roster_exposures"
                 if treatment_label == "teammate_exposure"
                 else "average_treatment_effect_on_treated_roster_support_upgrades"
                 if treatment_label == "roster_context_upgrade"
@@ -842,9 +842,19 @@ def estimate_team_switch_att(
             release_status = "candidate_validation"
             expected_estimand = {
                 "team_switch": "average_treatment_effect_on_treated_team_switchers",
-                "teammate_exposure": "average_treatment_effect_on_treated_new_teammate_exposures",
+                "teammate_exposure": "average_treatment_effect_on_treated_focal_player_roster_exposures",
                 "team_context_decline": "average_treatment_effect_on_treated_team_context_decliners",
             }.get(treatment_label)
+            if (
+                treatment_label == "teammate_exposure"
+                and spec.get("feature_version") in {
+                    "causal-team-switch-pre-treatment-v1",
+                    "causal-team-switch-pre-treatment-v2",
+                }
+            ):
+                # Existing promoted v1.1/v1.2 artifacts retain the named-teammate
+                # estimand until a v1.3 pooled roster-exposure candidate is promoted.
+                expected_estimand = "average_treatment_effect_on_treated_new_teammate_exposures"
             if spec.get("estimand") != expected_estimand:
                 return _unavailable("causal_model_estimand_mismatch")
         configured_c = (spec.get("hyperparameters") or {}).get("propensity_c", 0.5)
@@ -1060,14 +1070,19 @@ def estimate_teammate_exposure_att(
     missing = sorted(required - set(panel.columns))
     if missing:
         return _unavailable("teammate_panel_missing_columns:" + ",".join(missing), rows=len(panel))
-    if not teammate_global_id:
-        return _unavailable("named_teammate_required_to_avoid_mixed_treatment_cohorts", rows=len(panel))
-    frame = panel[
-        panel["teammate_global_id"].astype(str).str.strip().str.casefold()
-        == str(teammate_global_id).strip().casefold()
-    ].copy()
-    if frame.empty:
-        return _unavailable("named_teammate_not_in_panel")
+    pooled_roster_exposure = teammate_global_id in (None, "__POOLED_ROSTER_EXPOSURE__")
+    if pooled_roster_exposure:
+        # Primary estimand: one observation per focal player and transition,
+        # irrespective of how many new teammates arrived. This prevents a
+        # player with several arrivals from being counted several times.
+        frame = panel.copy()
+    else:
+        frame = panel[
+            panel["teammate_global_id"].astype(str).str.strip().str.casefold()
+            == str(teammate_global_id).strip().casefold()
+        ].copy()
+        if frame.empty:
+            return _unavailable("named_teammate_not_in_panel")
     # Persisted panels keep the canonical stability decision in the JSONB
     # details payload. Read that decision before consulting local numeric team
     # IDs: local IDs can change between source seasons even when the canonical
@@ -1157,6 +1172,41 @@ def estimate_teammate_exposure_att(
             "focal_team_stability_unknown_rows": unknown_count,
         })
         return unavailable
+
+    focal_rows_before_aggregation = int(len(frame))
+    if pooled_roster_exposure:
+        # Treatment is exposure to at least one new teammate. Collapse all
+        # teammate-level rows to one focal-player/transition row. Focal
+        # pre-treatment covariates and outcome are invariant within that key;
+        # treatment is the union of arrivals, not a sum of duplicated players.
+        frame["treatment"] = pd.to_numeric(frame["treatment"], errors="coerce")
+        frame["_new_teammate_id"] = frame["teammate_global_id"].where(
+            frame["treatment"].eq(1)
+        )
+        group_keys = ["global_id", "transition_season"]
+        aggregations: dict[str, Any] = {}
+        for column in frame.columns:
+            if column in group_keys:
+                continue
+            if column == "treatment":
+                aggregations[column] = "max"
+            elif column == "_new_teammate_id":
+                aggregations[column] = "nunique"
+            elif column == "teammate_global_id":
+                aggregations[column] = "first"
+            else:
+                aggregations[column] = "first"
+        frame = frame.groupby(group_keys, as_index=False, dropna=False).agg(aggregations)
+        frame = frame.rename(columns={"_new_teammate_id": "new_teammate_count"})
+        frame["teammate_global_id"] = "__POOLED_ROSTER_EXPOSURE__"
+        frame["new_teammate_count"] = pd.to_numeric(
+            frame["new_teammate_count"], errors="coerce"
+        ).fillna(0).astype(int)
+        frame = frame.sort_values(["transition_season", "global_id"]).drop_duplicates(
+            "global_id", keep="last"
+        )
+        if frame.empty:
+            return _unavailable("pooled_roster_exposure_has_no_focal_player_rows")
     contexts = frame[["league_key", "competition"]].dropna().drop_duplicates()
     if len(contexts) != 1:
         return _unavailable("teammate_panel_mixes_league_or_competition", rows=len(frame))
@@ -1193,8 +1243,21 @@ def estimate_teammate_exposure_att(
     )
     result["estimand"] = "observational_teammate_exposure_ATT"
     result["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
-    result["teammate_global_id"] = str(teammate_global_id)
+    result["teammate_global_id"] = (
+        None if pooled_roster_exposure else str(teammate_global_id)
+    )
+    result["exposure_unit"] = (
+        "focal_player_transition_with_any_new_teammate"
+        if pooled_roster_exposure else "named_teammate_exposure"
+    )
     result["outcome"] = "change_in_next_observed_season_canonical_bb_rating_points"
+    if pooled_roster_exposure:
+        result.setdefault("diagnostics", {}).update({
+            "exposure_unit": "unique_focal_player_transition",
+            "rows_before_player_aggregation": focal_rows_before_aggregation,
+            "unique_focal_player_rows": int(len(frame)),
+            "treatment_definition": "at_least_one_new_teammate_arrives_while_focal_player_stays",
+        })
     result["causal_model"] = {
         "name": "BBallstat Causal Attribution Model",
         "version": model_version,

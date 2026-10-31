@@ -483,3 +483,60 @@ def test_att_overlap_gate_rejects_low_effective_control_sample_size(monkeypatch)
     assert result["diagnostics"]["propensity_overlap_share"] == 1.0
     assert result["diagnostics"]["treated_overlap_share"] == 1.0
     assert result["diagnostics"]["control_effective_sample_size"] < 20
+
+
+def test_pooled_teammate_exposure_deduplicates_focal_players(monkeypatch):
+    from basketball_ai.causal_model.protocol import default_model_spec
+
+    captured = {}
+
+    def fake_impl(panel, **kwargs):
+        captured["panel"] = panel.copy()
+        captured["kwargs"] = kwargs
+        return {
+            "available": True,
+            "effect_bb_rating_points": 1.25,
+            "confidence_interval_95": [0.2, 2.3],
+            "diagnostics": {"rows": len(panel), "treated": int(panel["treatment"].sum()),
+                            "control": int((1 - panel["treatment"]).sum())},
+        }
+
+    monkeypatch.setattr(causal_attribution, "_estimate_team_switch_att_impl", fake_impl)
+    rows = []
+    for focal_index in range(40):
+        for teammate_index in range(2):
+            rows.append({
+                "global_id": f"focal-{focal_index}",
+                "teammate_global_id": f"teammate-{teammate_index}",
+                "league_key": "ITA1",
+                "competition": "RS",
+                "treatment": int(focal_index < 20 and teammate_index == 0),
+                "outcome": 50.0 + focal_index / 10,
+                "baseline_bb_rating": 50.0,
+                "minutes_pre": 25.0,
+                "usage_pre": 0.20,
+                "age_pre": 27.0,
+                "team_strength_pre": 0.5,
+                "transition_season": 2024,
+                "role_pre": "forward",
+                "team_pre_id": focal_index % 20,
+                "team_post_id": focal_index % 20,
+                "focal_team_changed": False,
+                "pretrend_delta_bb_rating": 0.0,
+                "pretrend_placebo_delta_bb_rating": 0.0,
+            })
+
+    result = causal_attribution.estimate_teammate_exposure_att(
+        pd.DataFrame(rows),
+        teammate_global_id=None,
+        require_pretrend_validation=True,
+        model_spec=default_model_spec(),
+    )
+
+    assert result["available"] is True
+    assert result["exposure_unit"] == "focal_player_transition_with_any_new_teammate"
+    assert len(captured["panel"]) == 40
+    assert captured["panel"]["global_id"].nunique() == 40
+    assert int(captured["panel"]["treatment"].sum()) == 20
+    assert result["diagnostics"]["rows_before_player_aggregation"] == 80
+    assert result["diagnostics"]["unique_focal_player_rows"] == 40

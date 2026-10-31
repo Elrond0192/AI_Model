@@ -59,6 +59,13 @@ def test_protocol_accepts_existing_v1_1_promoted_release():
         "causal-team-switch-pre-treatment-v1"
     )
     artifact["spec"]["teammate_exposure"]["features"] = legacy_features.copy()
+    artifact["spec"]["teammate_exposure"]["estimand"] = (
+        "average_treatment_effect_on_treated_new_teammate_exposures"
+    )
+    artifact["spec"]["teammate_exposure"]["treatment"] = (
+        "new_teammate_joins_focal_team_while_focal_team_stays_constant"
+    )
+    artifact["spec"]["teammate_exposure"].pop("exposure_unit", None)
     status = validate_model_artifact(artifact)
     assert status["valid"] is True
     assert status["feature_version"] == "causal-team-switch-pre-treatment-v1"
@@ -171,7 +178,7 @@ def test_teammate_estimator_uses_promoted_teammate_estimand(monkeypatch):
     )
     assert result["available"] is True
     assert result["causal_model"]["version"] == "1.0.8"
-    assert result["causal_model"]["estimand"] == "average_treatment_effect_on_treated_new_teammate_exposures"
+    assert result["causal_model"]["estimand"] == "average_treatment_effect_on_treated_focal_player_roster_exposures"
     assert calls["treatment_label"] == "teammate_exposure"
     assert calls["propensity_c"] == 0.5
 
@@ -364,3 +371,20 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
     assert artifact["validation"]["propensity_specification_sensitivity_status"] == "not_evaluable"
     assert validate_model_artifact(artifact)["valid"] is False
     assert not (tmp_path / "candidates" / "causal-attribution").exists()
+
+
+def test_protocol_keeps_v1_2_named_teammate_release_backward_compatible():
+    artifact = _passing_artifact()
+    artifact["model_version"] = "1.2.0"
+    previous_feature_version = "causal-team-switch-pre-treatment-v2"
+    artifact["feature_version"] = previous_feature_version
+    artifact["spec"]["feature_version"] = previous_feature_version
+    teammate = artifact["spec"]["teammate_exposure"]
+    teammate["feature_version"] = previous_feature_version
+    teammate["estimand"] = "average_treatment_effect_on_treated_new_teammate_exposures"
+    teammate["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
+    teammate.pop("exposure_unit", None)
+
+    status = validate_model_artifact(artifact)
+    assert status["valid"] is True
+    assert status["feature_version"] == previous_feature_version
