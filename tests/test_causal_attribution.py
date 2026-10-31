@@ -5,6 +5,7 @@ import basketball_ai.scenarios.causal_attribution as causal_attribution
 from basketball_ai.scenarios.causal_attribution import (
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
+    estimate_teammate_exit_att,
     estimate_roster_context_upgrade_att,
     estimate_roster_context_decline_att,
     persist_causal_panel,
@@ -540,3 +541,51 @@ def test_pooled_teammate_exposure_deduplicates_focal_players(monkeypatch):
     assert int(captured["panel"]["treatment"].sum()) == 20
     assert result["diagnostics"]["rows_before_player_aggregation"] == 80
     assert result["diagnostics"]["unique_focal_player_rows"] == 40
+
+
+def test_teammate_exit_att_isolates_departures_and_excludes_mixed_or_team_switch_rows(monkeypatch):
+    captured = {}
+
+    def fake_team_switch_att(panel, **kwargs):
+        captured["panel"] = panel.copy()
+        captured["kwargs"] = kwargs
+        return {
+            "available": True,
+            "effect_bb_rating_points": -2.5,
+            "confidence_interval_95": [-3.5, -1.5],
+            "diagnostics": {"rows": len(panel), "treated": int(panel["treatment"].sum()),
+                            "control": int((1 - panel["treatment"]).sum())},
+        }
+
+    monkeypatch.setattr(causal_attribution, "estimate_team_switch_att", fake_team_switch_att)
+    panel = pd.DataFrame({
+        "global_id": ["p1", "p2", "p3", "p4", "p5", "p6", "p7"],
+        "roster_departed_teammates": [1, 2, 0, 0, 1, 2, 1],
+        "roster_new_teammates": [0, 0, 0, 0, 1, 1, 0],
+        "focal_team_changed": [False, False, False, False, False, False, True],
+        "outcome": [45, 48, 52, 55, 43, 46, 40],
+        "baseline_bb_rating": [50, 50, 50, 50, 50, 50, 50],
+        "minutes_pre": [25] * 7,
+        "usage_pre": [.2] * 7,
+        "age_pre": [27] * 7,
+        "team_strength_pre": [0.5] * 7,
+        "pretrend_delta_bb_rating": [0.0] * 7,
+        "pretrend_placebo_delta_bb_rating": [0.0] * 7,
+        "transition_season": [2024] * 7,
+        "role_pre": ["forward"] * 7,
+        "team_pre_id": [10, 11, 12, 13, 14, 15, 16],
+        "team_post_id": [10, 11, 12, 13, 14, 15, 17],
+    })
+
+    result = estimate_teammate_exit_att(panel, focus_global_id="p1", propensity_c=0.25)
+
+    assert result["available"] is True
+    assert result["estimand"] == "average_treatment_effect_on_treated_focal_player_teammate_exit_exposures"
+    assert captured["kwargs"]["treatment_label"] == "teammate_exit_exposure"
+    assert captured["kwargs"]["focus_global_id"] == "p1"
+    assert captured["kwargs"]["propensity_c"] == 0.25
+    assert set(captured["panel"]["global_id"]) == {"p1", "p2", "p3", "p4"}
+    assert captured["panel"].set_index("global_id")["treatment"].to_dict() == {
+        "p1": 1, "p2": 1, "p3": 0, "p4": 0,
+    }
+    assert result["excluded_mixed_transitions"] == 2
