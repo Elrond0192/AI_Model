@@ -26,6 +26,14 @@ def _passing_artifact():
             "validated_context_season_cohorts": 8,
             "propensity_specification_sensitivity_passed": True,
             "gate_failures": [],
+            "team_context_decline": {
+                "temporal_folds": 5,
+                "distinct_transition_seasons": 5,
+                "passed_folds": 3,
+                "validated_context_decline_cohorts": 8,
+                "propensity_specification_sensitivity_passed": True,
+                "gate_failures": [],
+            },
             "teammate_exposure": {
                 "temporal_folds": 5,
                 "distinct_transition_seasons": 5,
@@ -256,10 +264,27 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
             pass
 
         def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
-            # Simulate the production builder's expanding history as of this cutoff.
-            return pd.DataFrame({
-                "transition_season": list(range(current_year - 8, transition_year + 1))
-            })
+            # Simulate the production builder's expanding pre-treatment context panel.
+            rows = []
+            for year in range(current_year - 8, transition_year + 1):
+                for focal_index in range(100):
+                    rows.append({
+                        "global_id": f"ctx-{year}-{focal_index}",
+                        "transition_season": year,
+                        "team_changed": False,
+                        "team_context_change_before_outcome": -0.15 if focal_index < 40 else 0.0,
+                        "context_baseline_bb_rating": 50.0,
+                        "context_outcome": 48.0 if focal_index < 40 else 50.0,
+                        "context_minutes_pre": 25.0,
+                        "context_usage_pre": 0.20,
+                        "context_age_pre": 27.0,
+                        "context_team_strength_pre": 0.5,
+                        "context_role_pre": "forward",
+                        "context_team_pre_id": focal_index % 20,
+                        "context_team_post_id": focal_index % 20,
+                        "context_pretrend_placebo_delta_bb_rating": 0.0,
+                    })
+            return pd.DataFrame(rows)
 
         def _build_teammate_exposure_causal_panel(self, _league, _competition, transition_year, _teammate):
             rows = []
@@ -272,19 +297,6 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
                         "treatment": 1 if focal_index < 40 else 0,
                         "league_key": "ITA1",
                         "competition": "RS",
-                    })
-            return pd.DataFrame(rows)
-
-        def _build_roster_context_causal_panel(self, _league, _competition, through_season):
-            rows = []
-            for year in range(current_year - 8, through_season + 1):
-                for focal_index in range(100):
-                    rows.append({
-                        "global_id": f"exit-{year}-{focal_index}",
-                        "transition_season": year,
-                        "roster_departed_teammates": 1 if focal_index < 40 else 0,
-                        "roster_new_teammates": 0,
-                        "focal_team_changed": False,
                     })
             return pd.DataFrame(rows)
 
@@ -383,6 +395,9 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
                         "competition": "RS",
                     })
             return pd.DataFrame(rows)
+
+        def _build_roster_context_causal_panel(self, _league, _competition, through_season):
+            return pd.DataFrame()
 
     def unavailable_estimator(_panel, **_kwargs):
         return {"available": False, "effect_bb_rating_points": None, "reason": "insufficient_overlap"}
