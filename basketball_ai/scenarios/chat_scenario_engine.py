@@ -41,10 +41,12 @@ from basketball_ai.models.strict_production import (
 from basketball_ai.scenarios.advanced_simulation_engine import AdvancedSimulationEngine
 from basketball_ai.scenarios.provenance import build_scenario_provenance
 from basketball_ai.causal_model.complementarity import estimate_lineup_complementarity
+from basketball_ai.causal_model.architecture import compose_causal_attribution_report
 from basketball_ai.scenarios.causal_attribution import (
     discover_focal_new_teammates,
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
+    estimate_teammate_exit_att,
     estimate_roster_context_upgrade_att,
     estimate_roster_context_decline_att,
     persist_causal_panel,
@@ -571,6 +573,102 @@ class ChatScenarioEngine:
                 if metric in latest and metric in compare and pd.notna(latest.get(metric)) and pd.notna(compare.get(metric)):
                     deltas[metric] = round(_finite(latest[metric]) - _finite(compare[metric]), 4)
         games = int(pd.to_numeric(rows.get("games_played", 0), errors="coerce").fillna(0).sum())
+        observed_bb_rating_change = observed_change_decomposition.get(
+            "bb_rating_change_points"
+        )
+        focal_team_changed = observed_change_decomposition.get("team_changed") is True
+        pair_complementarity = lineup_context_association.get(
+            "pair_complementarity_model"
+        )
+        if not isinstance(pair_complementarity, dict):
+            pair_complementarity = {
+                "available": False,
+                "status": "insufficient_evidence",
+                "reason": lineup_context_association.get(
+                    "reason", "pair_lineup_complementarity_not_available"
+                ),
+                "is_causal": False,
+                "outcome": "team_lineup_net_rating_points_per_100_possessions",
+            }
+        causal_attribution_report = compose_causal_attribution_report(
+            observed_change_bb_rating=(
+                float(observed_bb_rating_change)
+                if observed_bb_rating_change is not None else None
+            ),
+            component_results={
+                "individual_trajectory": {
+                    "available": observed_bb_rating_change is not None,
+                    "effect": None,
+                    "observed_change_bb_rating_points": observed_bb_rating_change,
+                    "modelled_counterfactual": player_specific_team_attribution.get(
+                        "focus_player_counterfactual"
+                    ),
+                    "causal_claim": False,
+                    "interpretation": (
+                        "Variazione osservata del BB-Rating canonico; il confronto modellato "
+                        "non è un effetto causale individuale identificato."
+                    ),
+                },
+                "team_context": {
+                    "available": bool(team_context_decline_estimate.get("available")),
+                    "effect": team_context_decline_estimate.get("effect_bb_rating_points"),
+                    "confidence_interval_95": team_context_decline_estimate.get(
+                        "confidence_interval_95"
+                    ),
+                    "cohort_estimate": team_context_decline_estimate,
+                    "causal_claim": bool(team_context_decline_estimate.get("available")),
+                },
+                "roster_exposure": {
+                    "available": any(bool(item.get("available")) for item in (
+                        pooled_teammate_exposure_estimate,
+                        teammate_exit_estimate,
+                        roster_context_upgrade_estimate,
+                        roster_context_deterioration_estimate,
+                    )),
+                    "effect": None,
+                    "arrivals": pooled_teammate_exposure_estimate,
+                    "departures": teammate_exit_estimate,
+                    "support_upgrade": roster_context_upgrade_estimate,
+                    "support_decline": roster_context_deterioration_estimate,
+                    "named_teammate_secondary_estimates": teammate_exposure_cohort_ats,
+                    "effects_are_additive": False,
+                },
+                "lineup_complementarity": {
+                    **pair_complementarity,
+                    "available": bool(pair_complementarity.get("available")),
+                    "effect": pair_complementarity.get(
+                        "effect_net_rating_points_per_100_possessions"
+                    ),
+                    "causal_claim": False,
+                },
+                "joint_transition": {
+                    "available": bool(
+                        focal_team_changed and cohort_switch_estimate.get("available")
+                    ),
+                    "status": (
+                        "available"
+                        if focal_team_changed and cohort_switch_estimate.get("available")
+                        else "not_applicable"
+                        if not focal_team_changed
+                        else "insufficient_evidence"
+                    ),
+                    "effect": (
+                        cohort_switch_estimate.get("effect_bb_rating_points")
+                        if focal_team_changed else None
+                    ),
+                    "confidence_interval_95": (
+                        cohort_switch_estimate.get("confidence_interval_95")
+                        if focal_team_changed else None
+                    ),
+                    "cohort_estimate": cohort_switch_estimate,
+                    "interpretation": (
+                        "ATT del pacchetto complessivo del trasferimento, inclusi i cambiamenti "
+                        "concomitanti di roster e contesto; non è un effetto puro della sola squadra "
+                        "e non viene sommato agli effetti dei compagni."
+                    ),
+                },
+            },
+        )
         return {
             "result": {
                 "player": self._player_name(players[0]),
@@ -3001,6 +3099,7 @@ class ChatScenarioEngine:
                         ),
                     },
                     "causal_identification": "unavailable",
+                "causal_attribution_model": causal_attribution_report,
                     "causal_effect": None,
                     "player_specific_team_attribution": {
                         "status": "unavailable",
@@ -3213,6 +3312,22 @@ class ChatScenarioEngine:
             "reason": "named_teammate_not_requested",
         }
         teammate_exposure_cohort_ats: list[dict[str, Any]] = []
+        pooled_teammate_exposure_estimate = {
+            "available": False,
+            "estimand": "average_treatment_effect_on_treated_focal_player_roster_exposures",
+            "effect_bb_rating_points": None,
+            "confidence_interval_95": None,
+            "identification": "unavailable",
+            "reason": "pooled_teammate_panel_not_evaluated",
+        }
+        teammate_exit_estimate = {
+            "available": False,
+            "estimand": "average_treatment_effect_on_treated_focal_player_teammate_exit_exposures",
+            "effect_bb_rating_points": None,
+            "confidence_interval_95": None,
+            "identification": "unavailable",
+            "reason": "teammate_exit_panel_not_evaluated",
+        }
         roster_context_upgrade_estimate = {
             "available": False,
             "estimand": "average_treatment_effect_on_treated_roster_support_upgrades",
@@ -3571,6 +3686,28 @@ class ChatScenarioEngine:
                         "current_teammate_panel_build_failed:" + str(exc)[:180]
                     )
 
+            if not teammate_panel.empty:
+                try:
+                    pooled_teammate_exposure_estimate = estimate_teammate_exposure_att(
+                        teammate_panel,
+                        teammate_global_id=None,
+                        require_pretrend_validation=True,
+                        focus_global_id=global_id,
+                    )
+                    pooled_teammate_exposure_estimate["method"] = (
+                        "pooled_any_new_teammate_exposure_one_row_per_focal_player_transition"
+                    )
+                    pooled_teammate_exposure_estimate["named_teammate_estimates_are_secondary"] = True
+                except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                    pooled_teammate_exposure_estimate = {
+                        "available": False,
+                        "estimand": "average_treatment_effect_on_treated_focal_player_roster_exposures",
+                        "effect_bb_rating_points": None,
+                        "confidence_interval_95": None,
+                        "identification": "unavailable",
+                        "reason": "pooled_teammate_estimator_failed:" + str(exc)[:180],
+                    }
+
             discovery = discover_focal_new_teammates(
                 teammate_panel,
                 focal_global_id=global_id,
@@ -3678,6 +3815,7 @@ class ChatScenarioEngine:
             unavailable_roster_reason = "roster_context_requires_completed_outcome_season"
             roster_context_upgrade_estimate["reason"] = unavailable_roster_reason
             roster_context_deterioration_estimate["reason"] = unavailable_roster_reason
+            teammate_exit_estimate["reason"] = unavailable_roster_reason
         elif causal_estimate_requested:
             try:
                 roster_context_panel = self._build_roster_context_causal_panel(
@@ -3752,6 +3890,75 @@ class ChatScenarioEngine:
                 roster_context_deterioration_estimate = estimate_roster_context_decline_att(
                     decline_panel, focus_global_id=focus_decline
                 )
+
+                # Isolate teammate departures from arrivals. Controls have no
+                # roster turnover; simultaneous arrivals and departures are
+                # excluded instead of being attributed to only one direction.
+                exit_departed = pd.to_numeric(
+                    roster_context_panel.get(
+                        "roster_departed_teammates",
+                        pd.Series(index=roster_context_panel.index, dtype=float),
+                    ),
+                    errors="coerce",
+                )
+                exit_arrived = pd.to_numeric(
+                    roster_context_panel.get(
+                        "roster_new_teammates",
+                        pd.Series(index=roster_context_panel.index, dtype=float),
+                    ),
+                    errors="coerce",
+                )
+                exit_team_stable = roster_context_panel.get(
+                    "focal_team_changed",
+                    pd.Series(False, index=roster_context_panel.index),
+                ).map(
+                    lambda value: value is False
+                    or str(value).strip().casefold() in {"false", "0", "no"}
+                )
+                exit_eligible = exit_team_stable & exit_departed.notna() & exit_arrived.notna() & (
+                    ((exit_departed > 0) & (exit_arrived == 0))
+                    | ((exit_departed == 0) & (exit_arrived == 0))
+                )
+                exit_panel = roster_context_panel.loc[exit_eligible].copy()
+                focus_exit_row = (
+                    exit_panel[
+                        exit_panel["global_id"].astype(str).str.strip().str.casefold()
+                        == global_id.casefold()
+                    ].tail(1)
+                    if not exit_panel.empty else pd.DataFrame()
+                )
+                focus_is_exit_transition = (
+                    not focus_exit_row.empty
+                    and int(focus_exit_row.iloc[-1].get("roster_outcome_season", 0) or 0) == int(season)
+                    and float(pd.to_numeric(
+                        pd.Series([focus_exit_row.iloc[-1].get("roster_departed_teammates")]),
+                        errors="coerce",
+                    ).iloc[0] or 0) > 0
+                    and float(pd.to_numeric(
+                        pd.Series([focus_exit_row.iloc[-1].get("roster_new_teammates")]),
+                        errors="coerce",
+                    ).iloc[0] or 0) == 0
+                )
+                try:
+                    teammate_exit_estimate = estimate_teammate_exit_att(
+                        exit_panel,
+                        focus_global_id=global_id if focus_is_exit_transition else None,
+                    )
+                    teammate_exit_estimate["transition_seasons"] = transition_seasons
+                    teammate_exit_estimate["mixed_join_exit_transitions_excluded"] = int(
+                        (
+                            exit_team_stable & exit_departed.gt(0) & exit_arrived.gt(0)
+                        ).sum()
+                    )
+                except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
+                    teammate_exit_estimate = {
+                        "available": False,
+                        "estimand": "average_treatment_effect_on_treated_focal_player_teammate_exit_exposures",
+                        "effect_bb_rating_points": None,
+                        "confidence_interval_95": None,
+                        "identification": "unavailable",
+                        "reason": "teammate_exit_estimator_failed:" + str(exc)[:180],
+                    }
                 roster_context_upgrade_estimate["transition_seasons"] = transition_seasons
                 roster_context_deterioration_estimate["transition_seasons"] = transition_seasons
 
@@ -4233,6 +4440,8 @@ class ChatScenarioEngine:
                 "team_context_decline_cohort_att": team_context_decline_estimate,
                 "player_specific_team_attribution": player_specific_team_attribution,
                 "teammate_exposure_cohort_att": teammate_exposure_estimate,
+                "teammate_pooled_exposure_cohort_att": pooled_teammate_exposure_estimate,
+                "teammate_exit_cohort_att": teammate_exit_estimate,
                 "teammate_exposure_cohort_ats": teammate_exposure_cohort_ats,
                 "roster_context_deterioration_cohort_att": roster_context_deterioration_estimate,
                 "roster_context_upgrade_cohort_att": roster_context_upgrade_estimate,
