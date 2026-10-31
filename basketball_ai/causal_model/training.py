@@ -376,7 +376,7 @@ def train_causal_attribution_candidate(
         if fold["contexts_passing_sensitivity"] > 0
     )
     teammate_validated_cohorts = len({
-        (row["league_id"], row["competition"], row["teammate_global_id"])
+        (row["league_id"], row["competition"], row["validation_cutoff_season"])
         for row in teammate_context_results
         if row["nominal_available"] and row["sensitivity_passed"]
     })
