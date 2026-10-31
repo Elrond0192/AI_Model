@@ -59,6 +59,13 @@ def test_protocol_accepts_existing_v1_1_promoted_release():
         "causal-team-switch-pre-treatment-v1"
     )
     artifact["spec"]["teammate_exposure"]["features"] = legacy_features.copy()
+    artifact["spec"]["teammate_exposure"]["estimand"] = (
+        "average_treatment_effect_on_treated_new_teammate_exposures"
+    )
+    artifact["spec"]["teammate_exposure"]["treatment"] = (
+        "new_teammate_joins_focal_team_while_focal_team_stays_constant"
+    )
+    artifact["spec"]["teammate_exposure"].pop("exposure_unit", None)
     status = validate_model_artifact(artifact)
     assert status["valid"] is True
     assert status["feature_version"] == "causal-team-switch-pre-treatment-v1"
