@@ -15,7 +15,7 @@ Model. It does not replace the canonical 1–100 BB-Rating outcome, and it does
 not turn descriptive team-context associations into causal evidence.
 
 This release versions the estimand, input contract, nuisance estimators,
-hyperparameters, statistical gates and validation policy. Version 1.2.0 keeps
+hyperparameters, statistical gates and validation policy. Version 1.3.0 keeps
 the model as a protocol rather than a global coefficient vector. Propensity and
 outcome nuisance regressions are fitted within the target cohort because
 treatment assignment and outcome relationships may vary materially by context.
@@ -58,7 +58,7 @@ contract governing that comparison.
    fails validation, the causal estimator fails closed rather than silently
    accepting it.
 
-## Promotion gates in version 1.2.0
+## Promotion gates in version 1.3.0
 
 Each cohort must pass the existing strict support and identification checks:
 minimum 60 rows, at least 20 treated and 20 controls, propensity overlap
@@ -156,3 +156,22 @@ exposure specifications, with independently reported gate status. It must not
 overwrite BB-Rating, Future Performance or BB Prediction Model artifacts.
 Rebuilding its code does not train those models; building a candidate does not
 promote it automatically.
+
+
+## Teammate and roster interpretation
+
+The pooled ATT estimates the average change in canonical BB-Rating associated
+with exposure to at least one new teammate among focal players who remain with
+their team. It is not the sum of individual teammate effects and does not
+identify which arrival caused a change. Where the source panel supplies
+multiple arrivals, the focal player is counted once; the number of arrivals is
+retained as a descriptive diagnostic only, not treated as a pre-treatment
+confounder. Role fit and lineup complementarity remain separate supporting
+analyses: the lineup interaction is observational and must not be presented as
+a causal contribution unless its own identification and validation contract is
+satisfied.
+
+Version 1.3.0 accepts existing v1.2.0 promoted artifacts for backward
+compatibility. New candidates use the pooled exposure contract and must pass
+the same temporal, overlap, balance, placebo, cluster and propensity-sensitivity
+gates before they can be created or promoted.
