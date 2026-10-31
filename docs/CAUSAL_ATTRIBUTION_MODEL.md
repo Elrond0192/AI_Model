@@ -6,8 +6,8 @@ The Causal Attribution Model is a versioned causal-estimation protocol used to
 answer a narrow question: for a player whose BB-Rating changed after a team
 switch, what is the estimated average change associated with switching teams
 relative to comparable non-switchers? Separately, for a newly observed shared-team
-relationship, what is the cohort-level change associated with exposure to that
-named teammate relative to focal players without that exposure? Both comparisons
+relationship, what is the cohort-level change associated with exposure to at least
+one new teammate relative to focal players without a new teammate? Both comparisons
 are restricted to comparable league, competition and transition-season cohorts.
 
 It is deliberately separate from BB-Rating calibration and the BB Prediction
@@ -33,11 +33,13 @@ contract governing that comparison.
    team-switch validator must retain this full eligible panel rather than
    narrowing it to the exact cutoff year, which can leave too few treated rows
    and team clusters. Cohorts remain separated by league and competition.
-   Teammate-exposure cohorts are additionally split by canonical teammate
-   identity; a focal player exposed to several new teammates is never counted
-   several times inside one named-teammate ATT. Each cohort is evaluated under
-   the pre-registered doubly robust ATT and sensitivity values C = 0.25, 0.5
-   and 1.0.
+   Teammate exposure is pooled at focal-player/transition level: treatment means
+   at least one new teammate arrives while the focal player stays with the same
+   team. All teammate-level rows for a focal player and transition are collapsed
+   before fitting, so the player contributes once regardless of the number of
+   arrivals. Named-teammate estimates remain secondary exact-identity analyses
+   and are never summed. Each pooled cohort is evaluated under the same
+   pre-registered doubly robust ATT and sensitivity values C = 0.25, 0.5 and 1.0.
    At chat time, the API also discovers all newly exposed canonical teammates for
    the focal player in the exact requested transition and returns a separate
    cohort estimate for each teammate. It never silently substitutes a different
@@ -71,13 +73,17 @@ BB-Rating points.
 Both mechanisms must independently demonstrate at least five historical
 validation cutoffs, at least eight supported context-season cohorts with
 passing propensity sensitivity, and at least three cutoffs with a passing cohort.
-Version 1.2.0 retains otherwise eligible rows when pre-treatment minutes, usage
+Version 1.3.0 retains otherwise eligible rows when pre-treatment minutes, usage
 or age are missing, using median imputation paired with explicit missingness
 indicators; baseline BB-Rating and the outcome are never imputed. A propensity
 sensitivity check is marked “not evaluable” when comparable estimates are not
 available for all configured C values; that state still blocks promotion, but
-is not misreported as measured instability. For teammate exposure, each cohort is specific to one named
-canonical teammate in addition to league, competition and transition season.
+is not misreported as measured instability. For pooled teammate exposure, each cohort is specific to league, competition
+and temporal cutoff, with one observation per focal player. The minimum 60-row
+and 20-per-arm support gates are applied after focal-player aggregation. The
+treatment is exposure to at least one newly arriving teammate while the focal
+player remains with the same team. Named-teammate estimates are secondary and
+cannot inflate the primary pooled sample.
 Supported cohorts must have effects within 3 BB-Rating points across the
 configured propensity C values. These thresholds are pre-registered in the
 versioned protocol and cannot be lowered by the trainer.
