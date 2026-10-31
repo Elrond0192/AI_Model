@@ -1313,9 +1313,22 @@ def estimate_teammate_exposure_att(
     # replaced with the team-switch estimand.
     if model_spec is None:
         try:
-            from basketball_ai.causal_model.protocol import load_active_model
+            from basketball_ai.causal_model.protocol import (
+                FEATURE_VERSION,
+                PREVIOUS_POOLED_FEATURE_VERSION,
+                load_active_model,
+            )
             active = load_active_model()
             base = active["spec"]
+            if pooled_roster_exposure and base.get("feature_version") not in {
+                FEATURE_VERSION, PREVIOUS_POOLED_FEATURE_VERSION
+            }:
+                return _unavailable(
+                    "pooled_teammate_exposure_requires_promoted_v1_3_or_newer_protocol",
+                    rows=len(frame),
+                    treated=int(pd.to_numeric(frame["treatment"], errors="coerce").eq(1).sum()),
+                    control=int(pd.to_numeric(frame["treatment"], errors="coerce").eq(0).sum()),
+                )
             spec = {**base, **base["teammate_exposure"]}
             model_version = active["model_version"]
             release_status = active["release_status"]
@@ -1339,7 +1352,11 @@ def estimate_teammate_exposure_att(
         model_spec=spec,
         focus_global_id=focus_global_id,
     )
-    result["estimand"] = "observational_teammate_exposure_ATT"
+    result["estimand"] = (
+        "average_treatment_effect_on_treated_focal_player_roster_exposures"
+        if pooled_roster_exposure
+        else str(spec.get("estimand", "average_treatment_effect_on_treated_new_teammate_exposures"))
+    )
     result["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
     result["teammate_global_id"] = (
         None if pooled_roster_exposure else str(teammate_global_id)
