@@ -853,12 +853,12 @@ def estimate_team_switch_att(
                     return _unavailable(
                         "causal_release_does_not_include_" + treatment_label
                     )
+                if active.get("release_status") != "promoted":
+                    return _unavailable(
+                        treatment_label + "_requires_promoted_causal_attribution_release"
+                    )
                 if treatment_label in {"teammate_exit_exposure", "team_context_decline"}:
-                    if (
-                        active.get("release_status") != "promoted"
-                        or base_spec.get("feature_version")
-                        != FEATURE_VERSION
-                    ):
+                    if base_spec.get("feature_version") != FEATURE_VERSION:
                         return _unavailable(
                             treatment_label + "_requires_promoted_causal_attribution_v1_4_release"
                         )
