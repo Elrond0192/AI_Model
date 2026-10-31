@@ -181,3 +181,44 @@ Version 1.3.0 accepts existing v1.2.0 promoted artifacts for backward
 compatibility. New candidates use the pooled exposure contract and must pass
 the same temporal, overlap, balance, placebo, cluster and propensity-sensitivity
 gates before they can be created or promoted.
+
+
+## Frozen five-component architecture (protocol 1.4.0)
+
+The architecture contract is now fixed at five named evidence components. Their
+semantics are versioned in `basketball_ai/causal_model/architecture.py` and
+validated as part of a new 1.4.0 protocol artifact:
+
+1. **Individual trajectory** — observed within-player BB-Rating change. It is a
+   reference outcome, not a causal residual and not an individual treatment effect.
+2. **Team context** — the team-switch ATT. Unless roster composition is held
+   constant or separately identified, this is the effect of the observed team
+   transition package, not a pure team-only effect.
+3. **Roster exposure** — pooled focal-player transition ATT. The primary unit is
+   one focal player per transition, with new arrivals pooled; named teammate
+   results are secondary. The contract also reserves exits as the complementary
+   roster-change exposure and does not allow arrival/departure estimates to be
+   summed without a separately identified design.
+4. **Lineup complementarity** — pair interaction on team lineup Net Rating per
+   100 possessions. It remains observational supporting evidence, never an
+   individual BB-Rating effect or a causal contribution under the current design.
+5. **Joint transition** — the combined team-and-roster move package when the
+   separate effects cannot be identified. It must be reported as joint rather
+   than arbitrarily allocated to team, teammates or player.
+
+The report contract always returns all five slots. Missing or unsupported
+components return a null effect with an explicit reason. The composer never
+sums effects, fills missing values with zero, or manufactures an individual
+residual. The five components are evidence layers with different treatments,
+populations and (for lineup complementarity) outcomes; they are not terms in a
+mathematical identity.
+
+**Important implementation boundary:** the v1.4.0 contract freezes component
+meaning and reporting behavior; it does not turn lineup associations into causal
+effects or make a joint team/roster ATT identifiable by declaration. The pooled
+arrival estimator and existing team-switch estimator are implemented. The
+standalone individual causal effect is intentionally not claimed. Roster exits
+and a separately identified joint-transition estimator require their own data
+support and validation before those slots can report a causal estimate. Until
+then they remain explicitly unavailable rather than guessed. A passing protocol
+metadata check is not evidence that all five empirical components passed.
