@@ -102,15 +102,43 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     assert len(focus["predicted_change_without_team_switch_interval_95"]) == 2
     assert len(focus["observed_minus_no_switch_counterfactual_interval_95"]) == 2
 
+    # Build the same explicit pre-treatment context contract used by the
+    # production walk-forward validator. The treatment is derived from the
+    # context delta, not copied from the team-switch treatment flag.
+    from basketball_ai.causal_model.training import _prepare_team_context_decline_panel
+
     context_panel = panel.copy()
     context_panel["team_post_id"] = context_panel["team_pre_id"]
-    context_panel["context_baseline_season"] = context_panel["transition_season"] - 2
+    context_panel["team_changed"] = False
+    context_treatment = rng.binomial(1, 0.45, len(context_panel))
+    context_panel["team_context_change_before_outcome"] = np.where(
+        context_treatment == 1, -0.20, 0.0
+    )
+    context_panel["context_baseline_bb_rating"] = context_panel["baseline_bb_rating"]
+    context_panel["context_outcome"] = (
+        context_panel["baseline_bb_rating"]
+        + 8.0 * context_treatment
+        + rng.normal(0.0, 1.0, len(context_panel))
+    )
+    context_panel["context_minutes_pre"] = context_panel["minutes_pre"]
+    context_panel["context_usage_pre"] = context_panel["usage_pre"]
+    context_panel["context_age_pre"] = context_panel["age_pre"]
+    context_panel["context_team_strength_pre"] = context_panel["team_strength_pre"]
+    context_panel["context_role_pre"] = context_panel["role_pre"]
+    context_panel["context_team_pre_id"] = context_panel["team_pre_id"]
+    context_panel["context_team_post_id"] = context_panel["team_pre_id"]
+    context_panel["context_pretrend_placebo_delta_bb_rating"] = 0.0
+    context_panel["context_baseline_season"] = (
+        context_panel["transition_season"] - 2
+    )
+    context_panel = _prepare_team_context_decline_panel(context_panel)
     context_result = estimate_team_switch_att(
         context_panel,
         require_pretrend_validation=True,
         focus_global_id="p0",
         treatment_label="team_context_decline",
-     model_spec=_candidate_spec())
+        model_spec=_candidate_spec(),
+    )
     assert context_result["available"] is True, context_result
     assert context_result["estimand"] == "average_treatment_effect_on_treated_team_context_decliners"
     assert context_result["treatment"] == "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10"
