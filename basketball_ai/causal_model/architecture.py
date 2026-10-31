@@ -30,7 +30,7 @@ COMPONENTS: dict[str, dict[str, Any]] = {
     "roster_exposure": {
         "role": "causal_cohort_estimand",
         "estimand": "average_treatment_effect_on_treated_focal_player_roster_exposures",
-        "treatment": "any_new_teammate_or_teammate_exit_while_focal_team_stays",
+        "treatment": "at_least_one_new_teammate_joins_while_focal_team_stays",
         "exposure_unit": "unique_focal_player_transition",
         "outcome": "next_observed_season_change_in_canonical_bb_rating",
         "causal_claim": "conditional_on_identification_gates",
