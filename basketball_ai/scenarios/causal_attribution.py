@@ -1363,10 +1363,16 @@ def estimate_teammate_exposure_att(
         model_spec=spec,
         focus_global_id=focus_global_id,
     )
+    result["primary_estimand"] = str(spec.get("estimand"))
     result["estimand"] = (
         "average_treatment_effect_on_treated_focal_player_roster_exposures"
         if pooled_roster_exposure
-        else str(spec.get("estimand", "average_treatment_effect_on_treated_new_teammate_exposures"))
+        else (
+            "average_treatment_effect_on_treated_new_teammate_exposures"
+            if spec.get("estimand")
+            == "average_treatment_effect_on_treated_new_teammate_exposures"
+            else "secondary_named_teammate_exposure_ATT"
+        )
     )
     result["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
     result["teammate_global_id"] = (
