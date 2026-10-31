@@ -576,7 +576,15 @@ class ChatScenarioEngine:
         observed_bb_rating_change = observed_change_decomposition.get(
             "bb_rating_change_points"
         )
-        focal_team_changed = bool(observed_change_decomposition.get("team_changed"))
+        raw_focal_team_changed = observed_change_decomposition.get("team_changed")
+        if isinstance(raw_focal_team_changed, bool):
+            focal_team_changed = raw_focal_team_changed
+        elif str(raw_focal_team_changed).strip().casefold() in {"true", "1", "yes"}:
+            focal_team_changed = True
+        elif str(raw_focal_team_changed).strip().casefold() in {"false", "0", "no"}:
+            focal_team_changed = False
+        else:
+            focal_team_changed = None
         raw_pair_complementarity = lineup_context_association.get(
             "pair_complementarity_model"
         )
