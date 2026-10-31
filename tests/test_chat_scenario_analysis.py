@@ -1052,6 +1052,7 @@ def test_current_season_team_switch_cohort_is_separate_and_provisional():
     # manufacture an ATT or a player-specific causal number when gates fail.
     assert payload["team_switch_cohort_att"]["available"] is False
     assert payload["team_switch_cohort_att"]["reason"] in {
+        "team_switch_requires_promoted_causal_attribution_release",
         "team_cluster_support_insufficient",
         "insufficient_treated_control_support",
     }
@@ -1358,8 +1359,12 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
         "lineup_complementarity",
         "joint_transition",
     }
-    assert causal_report["components"]["lineup_complementarity"]["result"]["available"] is True
+    # The small synthetic feed exercises the four-cell path but does not
+    # meet the production lineup/game support gates. The component must remain
+    # present and explicitly observational rather than claiming an estimate.
+    assert causal_report["components"]["lineup_complementarity"]["result"]["available"] is False
     assert causal_report["components"]["lineup_complementarity"]["result"]["causal_claim"] is False
+    assert causal_report["components"]["lineup_complementarity"]["result"]["supported_pair_count"] == 0
     assert causal_report["components"]["joint_transition"]["result"]["available"] is False
     assert causal_report["decomposition"]["status"] == "not_additive"
     assert payload["association"]["bb_rating_vs_team_context_correlation"] is not None
