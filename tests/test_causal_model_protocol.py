@@ -439,3 +439,26 @@ def test_protocol_keeps_v1_2_named_teammate_release_backward_compatible():
     status = validate_model_artifact(artifact)
     assert status["valid"] is True
     assert status["feature_version"] == previous_feature_version
+
+
+def test_protocol_keeps_v1_3_pooled_arrival_release_backward_compatible():
+    artifact = _passing_artifact()
+    pooled_feature_version = "causal-team-switch-and-pooled-roster-exposure-v3"
+    artifact["model_version"] = "1.3.0"
+    artifact["feature_version"] = pooled_feature_version
+    spec = artifact["spec"]
+    spec["feature_version"] = pooled_feature_version
+    spec.pop("architecture", None)
+    spec.pop("team_context_decline", None)
+    spec.pop("teammate_exit_exposure", None)
+    spec["validation_policy"].pop("minimum_distinct_context_roster_exit_cohorts", None)
+    spec["validation_policy"].pop("minimum_distinct_context_team_decline_cohorts", None)
+    teammate = spec["teammate_exposure"]
+    teammate["feature_version"] = pooled_feature_version
+    validation = artifact["validation"]
+    validation.pop("team_context_decline", None)
+    validation.pop("teammate_exit_exposure", None)
+
+    status = validate_model_artifact(artifact)
+    assert status["valid"] is True
+    assert status["feature_version"] == pooled_feature_version
