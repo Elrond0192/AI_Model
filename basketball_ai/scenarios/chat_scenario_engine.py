@@ -2727,7 +2727,7 @@ class ChatScenarioEngine:
 
 
     def _causal_team_effect(self, spec, players, teams, source_league, target_league):
-        """Measure BB-Rating association with team context; do not claim causality."""
+        """Build the five-component attribution report with fail-closed causal estimates."""
         del teams, target_league
         if not players:
             raise ValueError("player is required")
@@ -3022,7 +3022,24 @@ class ChatScenarioEngine:
                     },
                     "causal_identification": "unavailable",
                     "causal_attribution_model": compose_causal_attribution_report(
-                        observed_change_bb_rating=None
+                        observed_change_bb_rating=None,
+                        component_results={
+                            "individual_trajectory": {
+                                "available": False, "effect": None, "reason": reason
+                            },
+                            "team_context": {
+                                "available": False, "effect": None, "reason": reason
+                            },
+                            "roster_exposure": {
+                                "available": False, "effect": None, "reason": reason
+                            },
+                            "lineup_complementarity": {
+                                "available": False, "effect": None, "reason": reason
+                            },
+                            "joint_transition": {
+                                "available": False, "effect": None, "reason": reason
+                            },
+                        },
                     ),
                     "causal_effect": None,
                     "player_specific_team_attribution": {
