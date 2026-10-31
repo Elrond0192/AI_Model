@@ -350,6 +350,10 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
     assert validation["passed_folds"] >= 3
     assert validation["propensity_specification_sensitivity_passed"] is True
     assert validation["propensity_specification_sensitivity_status"] == "passed"
+    assert validation["team_context_decline"]["propensity_specification_sensitivity_status"] == "passed"
+    assert validation["team_context_decline"]["validated_context_decline_cohorts"] >= 8
+    assert validation["teammate_exit_exposure"]["propensity_specification_sensitivity_status"] == "passed"
+    assert validation["teammate_exit_exposure"]["validated_context_exit_cohorts"] >= 8
     assert max(team_panel_sizes) > 1
     assert max(item["transition_season"] for item in validation["transition_seasons"]) == current_year - 1
     assert (tmp_path / "candidates" / "causal-attribution" / result["candidate_id"] / "metadata.json").is_file()
