@@ -26,11 +26,27 @@ def _passing_artifact():
             "validated_context_season_cohorts": 8,
             "propensity_specification_sensitivity_passed": True,
             "gate_failures": [],
+            "team_context_decline": {
+                "temporal_folds": 5,
+                "distinct_transition_seasons": 5,
+                "passed_folds": 3,
+                "validated_context_decline_cohorts": 8,
+                "propensity_specification_sensitivity_passed": True,
+                "gate_failures": [],
+            },
             "teammate_exposure": {
                 "temporal_folds": 5,
                 "distinct_transition_seasons": 5,
                 "passed_folds": 3,
                 "validated_context_teammate_cohorts": 8,
+                "propensity_specification_sensitivity_passed": True,
+                "gate_failures": [],
+            },
+            "teammate_exit_exposure": {
+                "temporal_folds": 5,
+                "distinct_transition_seasons": 5,
+                "passed_folds": 3,
+                "validated_context_exit_cohorts": 8,
                 "propensity_specification_sensitivity_passed": True,
                 "gate_failures": [],
             },
@@ -248,10 +264,28 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
             pass
 
         def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
-            # Simulate the production builder's expanding history as of this cutoff.
-            return pd.DataFrame({
-                "transition_season": list(range(current_year - 8, transition_year + 1))
-            })
+            # Simulate the production builder's expanding pre-treatment context panel.
+            rows = []
+            for year in range(current_year - 8, transition_year + 1):
+                for focal_index in range(100):
+                    rows.append({
+                        "global_id": f"ctx-{year}-{focal_index}",
+                        "transition_season": year,
+                        "team_changed": False,
+                        "team_context_change_before_outcome": -0.15 if focal_index < 40 else 0.0,
+                        "context_baseline_bb_rating": 50.0,
+                        "context_outcome": 48.0 if focal_index < 40 else 50.0,
+                        "context_minutes_pre": 25.0,
+                        "context_usage_pre": 0.20,
+                        "context_age_pre": 27.0,
+                        "context_team_strength_pre": 0.5,
+                        "context_role_pre": "forward",
+                        "context_team_pre_id": focal_index % 20,
+                        "context_team_post_id": focal_index % 20,
+                        "context_pretrend_placebo_delta_bb_rating": 0.0,
+                        "pretrend_delta_bb_rating": 0.0,
+                    })
+            return pd.DataFrame(rows)
 
         def _build_teammate_exposure_causal_panel(self, _league, _competition, transition_year, _teammate):
             rows = []
@@ -264,6 +298,19 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
                         "treatment": 1 if focal_index < 40 else 0,
                         "league_key": "ITA1",
                         "competition": "RS",
+                    })
+            return pd.DataFrame(rows)
+
+        def _build_roster_context_causal_panel(self, _league, _competition, through_season):
+            rows = []
+            for year in range(current_year - 8, through_season + 1):
+                for focal_index in range(100):
+                    rows.append({
+                        "global_id": f"exit-{year}-{focal_index}",
+                        "transition_season": year,
+                        "roster_departed_teammates": 1 if focal_index < 40 else 0,
+                        "roster_new_teammates": 0,
+                        "focal_team_changed": False,
                     })
             return pd.DataFrame(rows)
 
@@ -288,6 +335,7 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
 
     monkeypatch.setattr(training, "estimate_team_switch_att", fake_team_switch_estimator)
     monkeypatch.setattr(training, "estimate_teammate_exposure_att", fake_estimator)
+    monkeypatch.setattr(training, "estimate_teammate_exit_att", fake_estimator)
 
     result = training.train_causal_attribution_candidate(
         {"player_stats": stats},
@@ -303,6 +351,10 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
     assert validation["passed_folds"] >= 3
     assert validation["propensity_specification_sensitivity_passed"] is True
     assert validation["propensity_specification_sensitivity_status"] == "passed"
+    assert validation["team_context_decline"]["propensity_specification_sensitivity_status"] == "passed"
+    assert validation["team_context_decline"]["validated_context_decline_cohorts"] >= 8
+    assert validation["teammate_exit_exposure"]["propensity_specification_sensitivity_status"] == "passed"
+    assert validation["teammate_exit_exposure"]["validated_context_exit_cohorts"] >= 8
     assert max(team_panel_sizes) > 1
     assert max(item["transition_season"] for item in validation["transition_seasons"]) == current_year - 1
     assert (tmp_path / "candidates" / "causal-attribution" / result["candidate_id"] / "metadata.json").is_file()
@@ -349,6 +401,9 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
                     })
             return pd.DataFrame(rows)
 
+        def _build_roster_context_causal_panel(self, _league, _competition, through_season):
+            return pd.DataFrame()
+
     def unavailable_estimator(_panel, **_kwargs):
         return {"available": False, "effect_bb_rating_points": None, "reason": "insufficient_overlap"}
 
@@ -356,6 +411,7 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
     monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
     monkeypatch.setattr(training, "estimate_team_switch_att", unavailable_estimator)
     monkeypatch.setattr(training, "estimate_teammate_exposure_att", unavailable_estimator)
+    monkeypatch.setattr(training, "estimate_teammate_exit_att", unavailable_estimator)
 
     result = training.train_causal_attribution_candidate(
         {"player_stats": stats},
@@ -388,3 +444,72 @@ def test_protocol_keeps_v1_2_named_teammate_release_backward_compatible():
     status = validate_model_artifact(artifact)
     assert status["valid"] is True
     assert status["feature_version"] == previous_feature_version
+
+
+def test_protocol_keeps_v1_3_pooled_arrival_release_backward_compatible():
+    artifact = _passing_artifact()
+    pooled_feature_version = "causal-team-switch-and-pooled-roster-exposure-v3"
+    artifact["model_version"] = "1.3.0"
+    artifact["feature_version"] = pooled_feature_version
+    spec = artifact["spec"]
+    spec["feature_version"] = pooled_feature_version
+    spec.pop("architecture", None)
+    spec.pop("team_context_decline", None)
+    spec.pop("teammate_exit_exposure", None)
+    spec["validation_policy"].pop("minimum_distinct_context_roster_exit_cohorts", None)
+    spec["validation_policy"].pop("minimum_distinct_context_team_decline_cohorts", None)
+    teammate = spec["teammate_exposure"]
+    teammate["feature_version"] = pooled_feature_version
+    validation = artifact["validation"]
+    validation.pop("team_context_decline", None)
+    validation.pop("teammate_exit_exposure", None)
+
+    status = validate_model_artifact(artifact)
+    assert status["valid"] is True
+    assert status["feature_version"] == pooled_feature_version
+
+
+def test_same_team_context_decline_excludes_context_changes_that_coincide_with_a_team_move():
+    import pandas as pd
+
+    from basketball_ai.causal_model.training import _prepare_team_context_decline_panel
+
+    panel = pd.DataFrame({
+        "global_id": ["same-decline", "team-move-decline", "same-control"],
+        "team_changed": [False, False, "False"],
+        "team_context_change_before_outcome": [-0.15, -0.20, -0.01],
+        "context_team_pre_id": [10, 20, 30],
+        "context_team_post_id": [10, 21, 30],
+        "context_baseline_bb_rating": [50.0, 50.0, 50.0],
+        "context_outcome": [45.0, 40.0, 52.0],
+        "context_minutes_pre": [25.0] * 3,
+        "context_usage_pre": [0.2] * 3,
+        "context_age_pre": [27.0] * 3,
+        "context_team_strength_pre": [0.5] * 3,
+        "context_role_pre": ["forward"] * 3,
+        "context_pretrend_placebo_delta_bb_rating": [0.0] * 3,
+        "transition_season": [2024] * 3,
+    })
+
+    cohort = _prepare_team_context_decline_panel(panel)
+
+    assert cohort["global_id"].tolist() == ["same-decline", "same-control"]
+    assert cohort.set_index("global_id")["treatment"].to_dict() == {
+        "same-decline": 1,
+        "same-control": 0,
+    }
+
+
+def test_team_switch_serving_requires_a_promoted_causal_release(monkeypatch):
+    from basketball_ai.causal_model import protocol
+
+    monkeypatch.setattr(protocol, "load_active_model", lambda: {
+        "model_version": "builtin-1.4.0",
+        "release_status": "builtin_default",
+        "spec": default_model_spec(),
+    })
+
+    result = causal_attribution.estimate_team_switch_att(None)
+
+    assert result["available"] is False
+    assert result["reason"] == "team_switch_requires_promoted_causal_attribution_release"

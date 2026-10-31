@@ -750,6 +750,7 @@ def test_empty_teammate_refresh_clears_stale_context_rows():
 
 
 def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repeats():
+    from basketball_ai.causal_model.protocol import default_model_spec
     from basketball_ai.scenarios.causal_attribution import estimate_teammate_exposure_att
 
     rows = []
@@ -777,10 +778,15 @@ def test_teammate_exposure_estimator_accepts_pooled_seasons_without_player_repea
             "role_pre": ("guard", "wing", "big")[baseline_index % 3],
         })
     result = estimate_teammate_exposure_att(
-        pd.DataFrame(rows), teammate_global_id="TEAMMATE-X"
+        pd.DataFrame(rows),
+        teammate_global_id="TEAMMATE-X",
+        model_spec=default_model_spec(),
     )
     assert result["available"] is True
-    assert result["estimand"] == "observational_teammate_exposure_ATT"
+    assert result["estimand"] == "secondary_named_teammate_exposure_ATT"
+    assert result["primary_estimand"] == (
+        "average_treatment_effect_on_treated_focal_player_roster_exposures"
+    )
     assert result["treatment"] == "new_teammate_joins_focal_team_while_focal_team_stays_constant"
     assert result["diagnostics"]["rows"] == 80
     assert result["diagnostics"]["treated"] == 40
@@ -836,6 +842,16 @@ def test_causal_team_effect_exposes_historical_rating_failure_reasons():
     )
     assert "2023:" in payload["player_specific_team_attribution"]["reason"]
     assert "2024:" in payload["player_specific_team_attribution"]["reason"]
+    causal_report = payload["causal_attribution_model"]
+    assert set(causal_report["components"]) == {
+        "individual_trajectory",
+        "team_context",
+        "roster_exposure",
+        "lineup_complementarity",
+        "joint_transition",
+    }
+    assert causal_report["decomposition"]["status"] == "not_additive"
+    assert causal_report["decomposition"]["sum_of_effects"] is None
 
 
 def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
@@ -1036,6 +1052,7 @@ def test_current_season_team_switch_cohort_is_separate_and_provisional():
     # manufacture an ATT or a player-specific causal number when gates fail.
     assert payload["team_switch_cohort_att"]["available"] is False
     assert payload["team_switch_cohort_att"]["reason"] in {
+        "team_switch_requires_promoted_causal_attribution_release",
         "team_cluster_support_insufficient",
         "insufficient_treated_control_support",
     }
@@ -1334,6 +1351,22 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
     payload = result["result"]
     assert payload["causal_identification"] == "unavailable"
     assert payload["causal_effect"] is None
+    causal_report = payload["causal_attribution_model"]
+    assert set(causal_report["components"]) == {
+        "individual_trajectory",
+        "team_context",
+        "roster_exposure",
+        "lineup_complementarity",
+        "joint_transition",
+    }
+    # The small synthetic feed exercises the four-cell path but does not
+    # meet the production lineup/game support gates. The component must remain
+    # present and explicitly observational rather than claiming an estimate.
+    assert causal_report["components"]["lineup_complementarity"]["result"]["available"] is False
+    assert causal_report["components"]["lineup_complementarity"]["result"]["causal_claim"] is False
+    assert causal_report["components"]["lineup_complementarity"]["result"]["supported_pair_count"] == 0
+    assert causal_report["components"]["joint_transition"]["result"]["available"] is False
+    assert causal_report["decomposition"]["status"] == "not_additive"
     assert payload["association"]["bb_rating_vs_team_context_correlation"] is not None
     assert payload["association"]["adjusted"]["status"] == "insufficient_history"
     assert payload["association"]["adjusted"]["controls"] == [
@@ -1387,6 +1420,9 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
     assert absent_lineup["teammate_associations"] == []
     assert absent_lineup["pair_complementarity_model"] == []
     assert result_without_lineups["result"]["causal_effect"] is None
+    assert result_without_lineups["result"]["causal_attribution_model"]["components"][
+        "lineup_complementarity"
+    ]["result"]["available"] is False
 
 
 def test_player_intelligence_composes_shooting_and_defensive_evidence_bundles():
@@ -1527,8 +1563,39 @@ def test_player_intelligence_composes_causal_team_effect_as_observational():
     )
     assert set(result["result"]["analyses"]) == {"causal_team_effect", "model_evidence"}
     analysis = result["result"]["analyses"]["causal_team_effect"]
-    assert analysis["result"]["causal_identification"] == "unavailable"
+    assert analysis["result"]["causal_identification"] in {
+        "unavailable", "component_level_evidence"
+    }
     assert analysis["result"]["causal_effect"] is None
+    causal_report = analysis["result"]["causal_attribution_model"]
+    assert causal_report["architecture_version"]
+    assert set(causal_report["components"]) == {
+        "individual_trajectory",
+        "team_context",
+        "roster_exposure",
+        "lineup_complementarity",
+        "joint_transition",
+    }
+    assert causal_report["components"]["individual_trajectory"]["contract"]["causal_claim"] is False
+    assert causal_report["components"]["lineup_complementarity"]["result"]["causal_claim"] is False
+    assert causal_report["decomposition"]["status"] == "not_additive"
+    assert causal_report["decomposition"]["individual_residual"] is None
+
+
+def test_player_intelligence_current_level_keeps_player_competition_separate_from_causal_analysis():
+    result = _engine().evaluate(
+        {
+            "scenario": "player_intelligence",
+            "season": 2024,
+            "competition": "RS",
+            "parameters": {"question_key": "current_level"},
+        },
+        [1], [], 10, None,
+    )
+    analyses = result["result"]["analyses"]
+    assert "player_competition" in analyses
+    assert analyses["player_competition"]["result"]["player"]
+    assert "causal_attribution_model" not in analyses["player_competition"]["result"]
 
 
 def test_player_intelligence_rejects_unknown_question_key():

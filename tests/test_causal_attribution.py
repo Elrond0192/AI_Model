@@ -5,10 +5,18 @@ import basketball_ai.scenarios.causal_attribution as causal_attribution
 from basketball_ai.scenarios.causal_attribution import (
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
+    estimate_teammate_exit_att,
     estimate_roster_context_upgrade_att,
     estimate_roster_context_decline_att,
     persist_causal_panel,
 )
+
+
+def _candidate_spec():
+    """Use the built-in versioned protocol explicitly for estimator unit tests."""
+    from basketball_ai.causal_model.protocol import default_model_spec
+
+    return default_model_spec()
 
 
 def _panel(n=240, seed=19):
@@ -35,14 +43,14 @@ def _panel(n=240, seed=19):
 
 
 def test_team_switch_att_requires_adequate_support():
-    result = estimate_team_switch_att(_panel(25))
+    result = estimate_team_switch_att(_panel(25), model_spec=_candidate_spec())
     assert result["available"] is False
     assert result["effect_bb_rating_points"] is None
     assert result["identification"] == "unavailable"
 
 
 def test_team_switch_att_returns_cohort_effect_only_with_support_and_balance():
-    result = estimate_team_switch_att(_panel())
+    result = estimate_team_switch_att(_panel(), model_spec=_candidate_spec())
     assert result["estimand"] == "average_treatment_effect_on_treated_team_switchers"
     assert result["identification"] in {"observational_assumptions_required", "unavailable"}
     if result["available"]:
@@ -70,7 +78,10 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     panel["team_post_id"] = np.arange(len(panel)) % 37
 
     result = estimate_team_switch_att(
-        panel, require_pretrend_validation=True, focus_global_id="p0"
+        panel,
+        require_pretrend_validation=True,
+        focus_global_id="p0",
+        model_spec=_candidate_spec(),
     )
 
     assert result["available"] is True, result
@@ -91,17 +102,48 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     assert len(focus["predicted_change_without_team_switch_interval_95"]) == 2
     assert len(focus["observed_minus_no_switch_counterfactual_interval_95"]) == 2
 
+    # Build the same explicit pre-treatment context contract used by the
+    # production walk-forward validator. The treatment is derived from the
+    # context delta, not copied from the team-switch treatment flag.
+    from basketball_ai.causal_model.training import _prepare_team_context_decline_panel
+
     context_panel = panel.copy()
     context_panel["team_post_id"] = context_panel["team_pre_id"]
-    context_panel["context_baseline_season"] = context_panel["transition_season"] - 2
+    context_panel["team_changed"] = False
+    context_treatment = rng.binomial(1, 0.45, len(context_panel))
+    # Keep the focal p0 in the treated arm so its counterfactual fields are
+    # evaluated, rather than receiving a not-applicable control response.
+    context_treatment[0] = 1
+    context_panel["team_context_change_before_outcome"] = np.where(
+        context_treatment == 1, -0.20, 0.0
+    )
+    context_panel["context_baseline_bb_rating"] = context_panel["baseline_bb_rating"]
+    context_panel["context_outcome"] = (
+        context_panel["baseline_bb_rating"]
+        + 8.0 * context_treatment
+        + rng.normal(0.0, 1.0, len(context_panel))
+    )
+    context_panel["context_minutes_pre"] = context_panel["minutes_pre"]
+    context_panel["context_usage_pre"] = context_panel["usage_pre"]
+    context_panel["context_age_pre"] = context_panel["age_pre"]
+    context_panel["context_team_strength_pre"] = context_panel["team_strength_pre"]
+    context_panel["context_role_pre"] = context_panel["role_pre"]
+    context_panel["context_team_pre_id"] = context_panel["team_pre_id"]
+    context_panel["context_team_post_id"] = context_panel["team_pre_id"]
+    context_panel["context_pretrend_placebo_delta_bb_rating"] = 0.0
+    context_panel["context_baseline_season"] = (
+        context_panel["transition_season"] - 2
+    )
+    context_panel = _prepare_team_context_decline_panel(context_panel)
     context_result = estimate_team_switch_att(
         context_panel,
         require_pretrend_validation=True,
         focus_global_id="p0",
         treatment_label="team_context_decline",
+        model_spec=_candidate_spec(),
     )
     assert context_result["available"] is True, context_result
-    assert context_result["estimand"] == "average_treatment_effect_on_treated_team_context_decliners"
+    assert context_result["estimand"] == "average_treatment_effect_on_treated_same_team_context_decliners"
     assert context_result["treatment"] == "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10"
     context_focus = context_result["focus_player_counterfactual"]
     assert context_focus["baseline_season"] == context_focus["transition_season"] - 2
@@ -125,7 +167,7 @@ def test_team_switch_att_withholds_estimate_when_pretrend_placebo_is_not_equival
     panel["team_pre_id"] = np.arange(len(panel)) % 31
     panel["team_post_id"] = np.arange(len(panel)) % 37
 
-    result = estimate_team_switch_att(panel, require_pretrend_validation=True)
+    result = estimate_team_switch_att(panel, require_pretrend_validation=True, model_spec=_candidate_spec())
 
     assert result["available"] is False
     assert result["reason"] in {
@@ -135,7 +177,7 @@ def test_team_switch_att_withholds_estimate_when_pretrend_placebo_is_not_equival
 
 
 def test_team_switch_att_rejects_missing_covariates():
-    result = estimate_team_switch_att(pd.DataFrame({"treatment": [0, 1], "outcome": [50, 60]}))
+    result = estimate_team_switch_att(pd.DataFrame({"treatment": [0, 1], "outcome": [50, 60]}), model_spec=_candidate_spec())
     assert result["available"] is False
     assert result["reason"].startswith("causal_panel_missing_columns")
 
@@ -146,8 +188,11 @@ def test_teammate_exposure_att_requires_explicit_panel_contract():
     panel["league_key"] = "EL"
     panel["competition"] = "RS"
     panel["focal_team_changed"] = False
-    result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X")
-    assert result["estimand"] == "observational_teammate_exposure_ATT"
+    result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X", model_spec=_candidate_spec())
+    assert result["estimand"] == "secondary_named_teammate_exposure_ATT"
+    assert result["primary_estimand"] == (
+        "average_treatment_effect_on_treated_focal_player_roster_exposures"
+    )
     assert result["teammate_global_id"] == "TEAMMATE-X"
     assert result["identification"] in {"observational_assumptions_required", "unavailable"}
     assert any("not the named focal player's individual causal effect" in item for item in result["limitations"])
@@ -237,7 +282,7 @@ def test_teammate_exposure_att_does_not_infer_transfer_from_different_local_team
     panel["team_post_id"] = 20
     # No canonical flag/details: unequal local IDs are ambiguous, not proof
     # that the focal player changed teams.
-    result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X")
+    result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X", model_spec=_candidate_spec())
     assert result["available"] is False
     assert result["reason"] == "focal_team_stability_unobservable_in_persisted_panel"
     assert result["diagnostics"]["focal_team_stability_unknown_rows"] == 80
@@ -251,10 +296,10 @@ def test_teammate_exposure_att_rejects_mixed_context_and_missing_teammate():
     panel["focal_team_changed"] = False
     mixed = panel.copy()
     mixed.loc[mixed.index[-1], "competition"] = "PO"
-    result = estimate_teammate_exposure_att(mixed, teammate_global_id="TEAMMATE-X")
+    result = estimate_teammate_exposure_att(mixed, teammate_global_id="TEAMMATE-X", model_spec=_candidate_spec())
     assert result["available"] is False
     assert result["reason"] == "teammate_panel_mixes_league_or_competition"
-    missing = estimate_teammate_exposure_att(panel, teammate_global_id="NO-SUCH-TEAMMATE")
+    missing = estimate_teammate_exposure_att(panel, teammate_global_id="NO-SUCH-TEAMMATE", model_spec=_candidate_spec())
     assert missing["available"] is False
     assert missing["reason"] == "named_teammate_not_in_panel"
 
@@ -385,7 +430,7 @@ def test_team_switch_overlap_failure_reports_arm_specific_propensity_diagnostics
     panel["role_pre"] = ["G"] * n_per_arm + ["C"] * n_per_arm
     panel["outcome"] = rng.normal(60, 5, n_per_arm * 2)
 
-    result = estimate_team_switch_att(panel)
+    result = estimate_team_switch_att(panel, model_spec=_candidate_spec())
 
     assert result["available"] is False
     assert result["reason"] == "propensity_overlap_failed"
@@ -441,7 +486,7 @@ def test_att_overlap_gate_uses_treated_retention_and_still_checks_balance():
         rng.choice(["G", "F", "C"], comparable_controls),
     ]
 
-    result = estimate_team_switch_att(panel)
+    result = estimate_team_switch_att(panel, model_spec=_candidate_spec())
     diagnostics = result["diagnostics"]
 
     assert diagnostics["propensity_overlap_share"] < 0.80
@@ -476,7 +521,7 @@ def test_att_overlap_gate_rejects_low_effective_control_sample_size(monkeypatch)
     panel["treatment"] = np.r_[np.ones(40, dtype=int), np.zeros(40, dtype=int)]
     monkeypatch.setattr(causal_attribution, "LogisticRegression", FakePropensityModel)
 
-    result = estimate_team_switch_att(panel)
+    result = estimate_team_switch_att(panel, model_spec=_candidate_spec())
 
     assert result["available"] is False
     assert result["reason"] == "control_effective_sample_size_below_20"
@@ -540,3 +585,145 @@ def test_pooled_teammate_exposure_deduplicates_focal_players(monkeypatch):
     assert int(captured["panel"]["treatment"].sum()) == 20
     assert result["diagnostics"]["rows_before_player_aggregation"] == 80
     assert result["diagnostics"]["unique_focal_player_rows"] == 40
+
+
+def test_teammate_exit_att_isolates_departures_and_excludes_mixed_or_team_switch_rows(monkeypatch):
+    captured = {}
+
+    def fake_team_switch_att(panel, **kwargs):
+        captured["panel"] = panel.copy()
+        captured["kwargs"] = kwargs
+        return {
+            "available": True,
+            "effect_bb_rating_points": -2.5,
+            "confidence_interval_95": [-3.5, -1.5],
+            "diagnostics": {"rows": len(panel), "treated": int(panel["treatment"].sum()),
+                            "control": int((1 - panel["treatment"]).sum())},
+        }
+
+    monkeypatch.setattr(causal_attribution, "estimate_team_switch_att", fake_team_switch_att)
+    panel = pd.DataFrame({
+        "global_id": ["p1", "p2", "p3", "p4", "p5", "p6", "p7"],
+        "roster_departed_teammates": [1, 2, 0, 0, 1, 2, 1],
+        "roster_new_teammates": [0, 0, 0, 0, 1, 1, 0],
+        "focal_team_changed": [False, False, False, False, False, False, True],
+        "outcome": [45, 48, 52, 55, 43, 46, 40],
+        "baseline_bb_rating": [50, 50, 50, 50, 50, 50, 50],
+        "minutes_pre": [25] * 7,
+        "usage_pre": [.2] * 7,
+        "age_pre": [27] * 7,
+        "team_strength_pre": [0.5] * 7,
+        "pretrend_delta_bb_rating": [0.0] * 7,
+        "pretrend_placebo_delta_bb_rating": [0.0] * 7,
+        "transition_season": [2024] * 7,
+        "role_pre": ["forward"] * 7,
+        "team_pre_id": [10, 11, 12, 13, 14, 15, 16],
+        "team_post_id": [10, 11, 12, 13, 14, 15, 17],
+    })
+
+    result = estimate_teammate_exit_att(panel, focus_global_id="p1", propensity_c=0.25)
+
+    assert result["available"] is True
+    assert result["estimand"] == "average_treatment_effect_on_treated_focal_player_teammate_exit_exposures"
+    assert captured["kwargs"]["treatment_label"] == "teammate_exit_exposure"
+    assert captured["kwargs"]["focus_global_id"] == "p1"
+    assert captured["kwargs"]["propensity_c"] == 0.25
+    assert set(captured["panel"]["global_id"]) == {"p1", "p2", "p3", "p4"}
+    assert captured["panel"].set_index("global_id")["treatment"].to_dict() == {
+        "p1": 1, "p2": 1, "p3": 0, "p4": 0,
+    }
+    assert result["excluded_mixed_transitions"] == 2
+
+
+def test_pooled_teammate_exposure_requires_v1_3_or_newer_promoted_protocol(monkeypatch):
+    from basketball_ai.causal_model import protocol
+
+    spec = protocol.default_model_spec()
+    spec["feature_version"] = protocol.PREVIOUS_FEATURE_VERSION
+    teammate = spec["teammate_exposure"]
+    teammate["feature_version"] = protocol.PREVIOUS_FEATURE_VERSION
+    teammate["estimand"] = "average_treatment_effect_on_treated_new_teammate_exposures"
+    teammate["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
+    monkeypatch.setattr(protocol, "load_active_model", lambda: {
+        "model_version": "1.2.0",
+        "release_status": "promoted",
+        "spec": spec,
+    })
+
+    panel = pd.DataFrame({
+        "global_id": ["p1", "p2"],
+        "teammate_global_id": ["t1", "t1"],
+        "league_key": ["ITA1", "ITA1"],
+        "competition": ["RS", "RS"],
+        "treatment": [1, 0],
+        "outcome": [48.0, 52.0],
+        "baseline_bb_rating": [50.0, 50.0],
+        "pretrend_delta_bb_rating": [0.0, 0.0],
+        "pretrend_placebo_delta_bb_rating": [0.0, 0.0],
+        "minutes_pre": [25.0, 25.0],
+        "usage_pre": [0.2, 0.2],
+        "age_pre": [27.0, 27.0],
+        "team_strength_pre": [0.5, 0.5],
+        "transition_season": [2024, 2024],
+        "role_pre": ["forward", "forward"],
+        "team_pre_id": [10, 20],
+        "team_post_id": [10, 20],
+        "focal_team_changed": [False, False],
+    })
+
+    result = estimate_teammate_exposure_att(panel, teammate_global_id=None)
+
+    assert result["available"] is False
+    assert result["reason"] == "pooled_teammate_exposure_requires_promoted_v1_3_or_newer_protocol"
+
+
+def test_pooled_teammate_exposure_preserves_pooled_estimand_under_v1_3_release(monkeypatch):
+    from basketball_ai.causal_model import protocol
+
+    spec = protocol.default_model_spec()
+    spec["feature_version"] = protocol.PREVIOUS_POOLED_FEATURE_VERSION
+    spec["teammate_exposure"]["feature_version"] = protocol.PREVIOUS_POOLED_FEATURE_VERSION
+    monkeypatch.setattr(protocol, "load_active_model", lambda: {
+        "model_version": "1.3.0",
+        "release_status": "promoted",
+        "spec": spec,
+    })
+    calls = {}
+
+    def fake_impl(panel, **kwargs):
+        calls.update(kwargs)
+        return {
+            "available": True,
+            "effect_bb_rating_points": -1.5,
+            "confidence_interval_95": [-2.0, -1.0],
+            "diagnostics": {"rows": len(panel), "treated": 1, "control": 1},
+        }
+
+    monkeypatch.setattr(causal_attribution, "_estimate_team_switch_att_impl", fake_impl)
+    panel = pd.DataFrame({
+        "global_id": ["p1", "p2"],
+        "teammate_global_id": ["t1", "t1"],
+        "league_key": ["ITA1", "ITA1"],
+        "competition": ["RS", "RS"],
+        "treatment": [1, 0],
+        "outcome": [48.0, 52.0],
+        "baseline_bb_rating": [50.0, 50.0],
+        "pretrend_delta_bb_rating": [0.0, 0.0],
+        "pretrend_placebo_delta_bb_rating": [0.0, 0.0],
+        "minutes_pre": [25.0, 25.0],
+        "usage_pre": [0.2, 0.2],
+        "age_pre": [27.0, 27.0],
+        "team_strength_pre": [0.5, 0.5],
+        "transition_season": [2024, 2024],
+        "role_pre": ["forward", "forward"],
+        "team_pre_id": [10, 20],
+        "team_post_id": [10, 20],
+        "focal_team_changed": [False, False],
+    })
+
+    result = estimate_teammate_exposure_att(panel, teammate_global_id=None)
+
+    assert result["available"] is True
+    assert result["estimand"] == "average_treatment_effect_on_treated_focal_player_roster_exposures"
+    assert result["causal_model"]["feature_version"] == protocol.PREVIOUS_POOLED_FEATURE_VERSION
+    assert calls["treatment_label"] == "teammate_exposure"

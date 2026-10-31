@@ -20,6 +20,7 @@ from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
 from basketball_ai.scenarios.causal_attribution import (
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
+    estimate_teammate_exit_att,
 )
 from .protocol import FEATURE_VERSION, MODEL_ARTIFACT_NAME, MODEL_VERSION, default_model_spec
 
@@ -60,6 +61,359 @@ def _overall_sensitivity_status(rows: list[dict[str, Any]]) -> str:
     if any(status != "passed" for status in statuses):
         return "not_evaluable"
     return "passed"
+
+
+def _prepare_team_context_decline_panel(panel: pd.DataFrame) -> pd.DataFrame:
+    """Build the pre-registered same-team decline ATT panel from canonical history."""
+    required = {
+        "global_id", "team_changed", "team_context_change_before_outcome",
+        "context_baseline_bb_rating", "context_outcome", "context_minutes_pre",
+        "context_usage_pre", "context_age_pre", "context_team_strength_pre",
+        "context_role_pre", "context_team_pre_id", "context_team_post_id",
+        "context_pretrend_placebo_delta_bb_rating", "transition_season",
+    }
+    if not isinstance(panel, pd.DataFrame) or panel.empty or not required.issubset(panel.columns):
+        return pd.DataFrame()
+    frame = panel.copy()
+    delta = pd.to_numeric(frame["team_context_change_before_outcome"], errors="coerce")
+    stays_with_team = frame["team_changed"].map(
+        lambda value: value is False
+        or str(value).strip().casefold() in {"false", "0", "no"}
+    )
+    stays_with_team = stays_with_team & frame["context_team_pre_id"].notna() & frame["context_team_post_id"].notna()
+    same_context_team = (
+        frame["context_team_pre_id"].astype(str).str.strip().str.casefold()
+        == frame["context_team_post_id"].astype(str).str.strip().str.casefold()
+    )
+    eligible = (
+        stays_with_team & same_context_team & delta.notna()
+        & ((delta <= -0.10) | (delta >= -0.05))
+    )
+    frame = frame.loc[eligible].copy()
+    if frame.empty:
+        return frame
+    delta = pd.to_numeric(frame["team_context_change_before_outcome"], errors="coerce")
+    frame["treatment"] = delta.le(-0.10).astype(int)
+    frame["baseline_bb_rating"] = pd.to_numeric(
+        frame["context_baseline_bb_rating"], errors="coerce"
+    )
+    frame["outcome"] = pd.to_numeric(frame["context_outcome"], errors="coerce")
+    frame["minutes_pre"] = pd.to_numeric(frame["context_minutes_pre"], errors="coerce")
+    frame["usage_pre"] = pd.to_numeric(frame["context_usage_pre"], errors="coerce")
+    frame["age_pre"] = pd.to_numeric(frame["context_age_pre"], errors="coerce")
+    frame["team_strength_pre"] = pd.to_numeric(
+        frame["context_team_strength_pre"], errors="coerce"
+    )
+    frame["role_pre"] = frame["context_role_pre"].fillna("unknown").astype(str)
+    frame["team_pre_id"] = frame["context_team_pre_id"]
+    frame["team_post_id"] = frame["context_team_post_id"]
+    frame["pretrend_placebo_delta_bb_rating"] = pd.to_numeric(
+        frame["context_pretrend_placebo_delta_bb_rating"], errors="coerce"
+    )
+    frame = frame.drop_duplicates(["global_id", "transition_season"], keep="last")
+    return frame
+
+
+def _validate_team_context_decline(
+    engine: ChatScenarioEngine,
+    contexts: list[dict[str, Any]],
+    years_by_context: dict[tuple[Any, str], list[int]],
+    model_spec: dict[str, Any],
+    c_values: list[float],
+    spread_limit: float,
+    *,
+    cancel_check: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Walk-forward validation for same-team relative-context declines."""
+    transitions_by_year: dict[int, dict[str, Any]] = {}
+    context_results: list[dict[str, Any]] = []
+    observed_transition_seasons: set[int] = set()
+    nested = model_spec["team_context_decline"]
+    context_model_spec = {**model_spec, **nested}
+
+    for context in contexts:
+        _check(cancel_check)
+        league_id = context["league_id"]
+        competition = normalize_competition(context["competition"])
+        for cutoff in years_by_context.get((league_id, competition), []):
+            _check(cancel_check)
+            source_panel = engine._build_team_switch_causal_panel(
+                league_id, competition, cutoff
+            )
+            if not isinstance(source_panel, pd.DataFrame) or source_panel.empty:
+                continue
+            source_panel = source_panel[
+                pd.to_numeric(source_panel["transition_season"], errors="coerce")
+                <= int(cutoff)
+            ].copy()
+            cohort = _prepare_team_context_decline_panel(source_panel)
+            if cohort.empty:
+                continue
+            observed_transition_seasons.update(
+                int(value) for value in pd.to_numeric(
+                    cohort["transition_season"], errors="coerce"
+                ).dropna().tolist()
+            )
+            treated = int(cohort["treatment"].eq(1).sum())
+            control = int(cohort["treatment"].eq(0).sum())
+            if (
+                len(cohort) < int(model_spec["gates"]["minimum_total_rows"])
+                or min(treated, control) < int(model_spec["gates"]["minimum_per_arm"])
+            ):
+                continue
+            variants: list[dict[str, Any]] = []
+            nominal = None
+            for c_value in c_values:
+                _check(cancel_check)
+                result = estimate_team_switch_att(
+                    cohort,
+                    require_pretrend_validation=True,
+                    propensity_c=float(c_value),
+                    treatment_label="team_context_decline",
+                    model_spec=context_model_spec,
+                )
+                variants.append({
+                    "propensity_c": float(c_value),
+                    "available": bool(result.get("available")),
+                    "effect_bb_rating_points": result.get("effect_bb_rating_points"),
+                    "reason": result.get("reason"),
+                    "rows": (result.get("diagnostics") or {}).get("rows", len(cohort)),
+                    "treated": (result.get("diagnostics") or {}).get("treated", treated),
+                    "control": (result.get("diagnostics") or {}).get("control", control),
+                })
+                if float(c_value) == float(model_spec["hyperparameters"]["propensity_c"]):
+                    nominal = result
+            if nominal is None:
+                continue
+            sensitivity_status, sensitivity_spread = _sensitivity_status(
+                nominal, variants, c_values, spread_limit
+            )
+            row = {
+                "league_id": int(league_id),
+                "league_key": str(context.get("league_key") or league_id),
+                "competition": competition,
+                "validation_cutoff_season": int(cutoff),
+                "observed_transition_seasons": sorted({
+                    int(value) for value in pd.to_numeric(
+                        cohort["transition_season"], errors="coerce"
+                    ).dropna().tolist()
+                }),
+                "panel_rows": int(len(cohort)),
+                "raw_treated": treated,
+                "raw_control": control,
+                "nominal_available": bool(nominal.get("available")),
+                "nominal_effect_bb_rating_points": nominal.get("effect_bb_rating_points"),
+                "nominal_ci_95": nominal.get("confidence_interval_95"),
+                "nominal_reason": nominal.get("reason"),
+                "sensitivity_passed": sensitivity_status == "passed",
+                "sensitivity_status": sensitivity_status,
+                "sensitivity_effect_spread_bb_rating_points": sensitivity_spread,
+                "variants": variants,
+            }
+            context_results.append(row)
+            fold = transitions_by_year.setdefault(int(cutoff), {
+                "transition_season": int(cutoff),
+                "contexts_evaluated": 0,
+                "contexts_with_supported_estimate": 0,
+                "contexts_passing_sensitivity": 0,
+            })
+            fold["contexts_evaluated"] += 1
+            if nominal.get("available"):
+                fold["contexts_with_supported_estimate"] += 1
+            if sensitivity_status == "passed":
+                fold["contexts_passing_sensitivity"] += 1
+
+    temporal_folds = len(transitions_by_year)
+    distinct_seasons = len(observed_transition_seasons)
+    passed_folds = sum(
+        1 for fold in transitions_by_year.values()
+        if fold["contexts_passing_sensitivity"] > 0
+    )
+    validated_cohorts = len({
+        (row["league_id"], row["competition"], row["validation_cutoff_season"])
+        for row in context_results
+        if row["nominal_available"] and row["sensitivity_passed"]
+    })
+    sensitivity_status = _overall_sensitivity_status(context_results)
+    return {
+        "method": "walk_forward_same_team_context_decline_temporal_validation",
+        "temporal_folds": int(temporal_folds),
+        "validation_cutoffs": int(temporal_folds),
+        "distinct_transition_seasons": int(distinct_seasons),
+        "observed_transition_seasons": sorted(observed_transition_seasons),
+        "passed_folds": int(passed_folds),
+        "validated_context_decline_cohorts": int(validated_cohorts),
+        "propensity_specification_sensitivity_passed": sensitivity_status == "passed",
+        "propensity_specification_sensitivity_status": sensitivity_status,
+        "maximum_allowed_effect_spread_bb_rating_points": float(spread_limit),
+        "sensitivity_c_values": list(c_values),
+        "transition_seasons": list(transitions_by_year.values()),
+        "context_results": context_results,
+    }
+
+
+def _validate_teammate_exit_exposure(
+    engine: ChatScenarioEngine,
+    contexts: list[dict[str, Any]],
+    years_by_context: dict[tuple[Any, str], list[int]],
+    model_spec: dict[str, Any],
+    c_values: list[float],
+    spread_limit: float,
+    *,
+    cancel_check: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Walk-forward validation of isolated teammate exits on stable-team panels."""
+    transitions_by_year: dict[int, dict[str, Any]] = {}
+    context_results: list[dict[str, Any]] = []
+    observed_transition_seasons: set[int] = set()
+
+    for context in contexts:
+        _check(cancel_check)
+        league_id = context["league_id"]
+        competition = normalize_competition(context["competition"])
+        for cutoff in years_by_context.get((league_id, competition), []):
+            _check(cancel_check)
+            panel = engine._build_roster_context_causal_panel(
+                league_id, competition, cutoff
+            )
+            if not isinstance(panel, pd.DataFrame) or panel.empty:
+                continue
+            exit_columns = {
+                "global_id", "transition_season", "roster_departed_teammates",
+                "roster_new_teammates", "focal_team_changed",
+            }
+            if not exit_columns.issubset(panel.columns):
+                continue
+            panel = panel[
+                pd.to_numeric(panel["transition_season"], errors="coerce") <= int(cutoff)
+            ].copy()
+            if panel.empty:
+                continue
+
+            departures = pd.to_numeric(
+                panel["roster_departed_teammates"], errors="coerce"
+            )
+            arrivals = pd.to_numeric(
+                panel["roster_new_teammates"], errors="coerce"
+            )
+            stable_team = panel["focal_team_changed"].map(
+                lambda value: value is False
+                or str(value).strip().casefold() in {"false", "0", "no"}
+            )
+            eligible = stable_team & departures.notna() & arrivals.notna() & (
+                ((departures > 0) & (arrivals == 0))
+                | ((departures == 0) & (arrivals == 0))
+            )
+            cohort = panel.loc[eligible].copy()
+            if cohort.empty:
+                continue
+            cohort = cohort.drop_duplicates(["global_id", "transition_season"], keep="last")
+            observed_transition_seasons.update(
+                int(value) for value in pd.to_numeric(
+                    cohort["transition_season"], errors="coerce"
+                ).dropna().tolist()
+            )
+            cohort["treatment"] = (
+                pd.to_numeric(cohort["roster_departed_teammates"], errors="coerce") > 0
+            ).astype(int)
+            raw_treated = int(cohort["treatment"].eq(1).sum())
+            raw_control = int(cohort["treatment"].eq(0).sum())
+            if (
+                len(cohort) < int(model_spec["gates"]["minimum_total_rows"])
+                or min(raw_treated, raw_control) < int(model_spec["gates"]["minimum_per_arm"])
+            ):
+                continue
+
+            variants: list[dict[str, Any]] = []
+            nominal = None
+            for c_value in c_values:
+                _check(cancel_check)
+                result = estimate_teammate_exit_att(
+                    cohort,
+                    propensity_c=float(c_value),
+                    model_spec=model_spec,
+                )
+                variants.append({
+                    "propensity_c": float(c_value),
+                    "available": bool(result.get("available")),
+                    "effect_bb_rating_points": result.get("effect_bb_rating_points"),
+                    "reason": result.get("reason"),
+                    "rows": (result.get("diagnostics") or {}).get("rows", len(cohort)),
+                    "treated": (result.get("diagnostics") or {}).get("treated", raw_treated),
+                    "control": (result.get("diagnostics") or {}).get("control", raw_control),
+                })
+                if float(c_value) == float(model_spec["hyperparameters"]["propensity_c"]):
+                    nominal = result
+            if nominal is None:
+                continue
+            sensitivity_status, sensitivity_spread = _sensitivity_status(
+                nominal, variants, c_values, spread_limit
+            )
+            row = {
+                "league_id": int(league_id),
+                "league_key": (
+                    str(context.get("league_key") or league_id)
+                ),
+                "competition": competition,
+                "validation_cutoff_season": int(cutoff),
+                "observed_transition_seasons": sorted({
+                    int(value) for value in pd.to_numeric(
+                        cohort["transition_season"], errors="coerce"
+                    ).dropna().tolist()
+                }),
+                "exposure_unit": "unique_focal_player_transition_exit_only",
+                "panel_rows": int(len(cohort)),
+                "raw_treated": raw_treated,
+                "raw_control": raw_control,
+                "nominal_available": bool(nominal.get("available")),
+                "nominal_effect_bb_rating_points": nominal.get("effect_bb_rating_points"),
+                "nominal_ci_95": nominal.get("confidence_interval_95"),
+                "nominal_reason": nominal.get("reason"),
+                "sensitivity_passed": sensitivity_status == "passed",
+                "sensitivity_status": sensitivity_status,
+                "sensitivity_effect_spread_bb_rating_points": sensitivity_spread,
+                "variants": variants,
+            }
+            context_results.append(row)
+            fold = transitions_by_year.setdefault(int(cutoff), {
+                "transition_season": int(cutoff),
+                "contexts_evaluated": 0,
+                "contexts_with_supported_estimate": 0,
+                "contexts_passing_sensitivity": 0,
+            })
+            fold["contexts_evaluated"] += 1
+            if nominal.get("available"):
+                fold["contexts_with_supported_estimate"] += 1
+            if sensitivity_status == "passed":
+                fold["contexts_passing_sensitivity"] += 1
+
+    temporal_folds = len(transitions_by_year)
+    distinct_seasons = len(observed_transition_seasons)
+    passed_folds = sum(
+        1 for fold in transitions_by_year.values()
+        if fold["contexts_passing_sensitivity"] > 0
+    )
+    validated_cohorts = len({
+        (row["league_id"], row["competition"], row["validation_cutoff_season"])
+        for row in context_results
+        if row["nominal_available"] and row["sensitivity_passed"]
+    })
+    sensitivity_status = _overall_sensitivity_status(context_results)
+    return {
+        "method": "walk_forward_pooled_teammate_exit_only_temporal_validation",
+        "temporal_folds": int(temporal_folds),
+        "validation_cutoffs": int(temporal_folds),
+        "distinct_transition_seasons": int(distinct_seasons),
+        "observed_transition_seasons": sorted(observed_transition_seasons),
+        "passed_folds": int(passed_folds),
+        "validated_context_exit_cohorts": int(validated_cohorts),
+        "propensity_specification_sensitivity_passed": sensitivity_status == "passed",
+        "propensity_specification_sensitivity_status": sensitivity_status,
+        "maximum_allowed_effect_spread_bb_rating_points": float(spread_limit),
+        "sensitivity_c_values": list(c_values),
+        "transition_seasons": list(transitions_by_year.values()),
+        "context_results": context_results,
+    }
 
 
 def train_causal_attribution_candidate(
@@ -107,6 +461,23 @@ def train_causal_attribution_candidate(
     teammate_transitions_by_year: dict[int, dict[str, Any]] = {}
     teammate_context_results: list[dict[str, Any]] = []
     observed_teammate_transition_seasons: set[int] = set()
+    years_by_context = {
+        (
+            context["league_id"],
+            normalize_competition(context["competition"]),
+        ): sorted({
+            int(season_year(value))
+            for value in stats.loc[
+                (stats["league_id"] == context["league_id"])
+                & (stats["competition"].map(normalize_competition)
+                   == normalize_competition(context["competition"])),
+                "season",
+            ].dropna()
+            if int(season_year(value)) < int(pd.Timestamp.utcnow().year)
+        })
+        for context in contexts
+    }
+
     total = max(1, len(contexts) * len(years))
     completed = 0
 
@@ -409,6 +780,56 @@ def train_causal_attribution_candidate(
     elif teammate_sensitivity_status == "not_evaluable":
         failures.append("teammate_propensity_specification_sensitivity_not_evaluable")
 
+    context_validation = _validate_team_context_decline(
+        engine,
+        contexts,
+        years_by_context,
+        model_spec,
+        c_values,
+        spread_limit,
+        cancel_check=cancel_check,
+    )
+    context_policy = model_spec["validation_policy"]
+    context_failures: list[str] = []
+    if context_validation["temporal_folds"] < int(context_policy["minimum_temporal_folds"]):
+        context_failures.append("insufficient_team_context_decline_temporal_folds")
+    if context_validation["distinct_transition_seasons"] < int(context_policy["minimum_distinct_transition_seasons"]):
+        context_failures.append("insufficient_team_context_decline_transition_seasons")
+    if context_validation["validated_context_decline_cohorts"] < int(context_policy["minimum_distinct_context_team_decline_cohorts"]):
+        context_failures.append("insufficient_validated_team_context_decline_cohorts")
+    if context_validation["passed_folds"] < int(context_policy["minimum_passed_folds"]):
+        context_failures.append("insufficient_passing_team_context_decline_transition_seasons")
+    if context_validation["propensity_specification_sensitivity_status"] == "failed":
+        context_failures.append("team_context_decline_propensity_specification_sensitivity_failed")
+    elif context_validation["propensity_specification_sensitivity_status"] == "not_evaluable":
+        context_failures.append("team_context_decline_propensity_specification_sensitivity_not_evaluable")
+    failures.extend(context_failures)
+
+    exit_validation = _validate_teammate_exit_exposure(
+        engine,
+        contexts,
+        years_by_context,
+        model_spec,
+        c_values,
+        spread_limit,
+        cancel_check=cancel_check,
+    )
+    exit_policy = model_spec["validation_policy"]
+    exit_failures: list[str] = []
+    if exit_validation["temporal_folds"] < int(exit_policy["minimum_temporal_folds"]):
+        exit_failures.append("insufficient_teammate_exit_temporal_folds")
+    if exit_validation["distinct_transition_seasons"] < int(exit_policy["minimum_distinct_transition_seasons"]):
+        exit_failures.append("insufficient_distinct_teammate_exit_transition_seasons")
+    if exit_validation["validated_context_exit_cohorts"] < int(exit_policy["minimum_distinct_context_roster_exit_cohorts"]):
+        exit_failures.append("insufficient_validated_teammate_exit_context_cohorts")
+    if exit_validation["passed_folds"] < int(exit_policy["minimum_passed_folds"]):
+        exit_failures.append("insufficient_passing_teammate_exit_transition_seasons")
+    if exit_validation["propensity_specification_sensitivity_status"] == "failed":
+        exit_failures.append("teammate_exit_propensity_specification_sensitivity_failed")
+    elif exit_validation["propensity_specification_sensitivity_status"] == "not_evaluable":
+        exit_failures.append("teammate_exit_propensity_specification_sensitivity_not_evaluable")
+    failures.extend(exit_failures)
+
     _check(cancel_check)
     now = datetime.now(timezone.utc)
     validation = {
@@ -425,6 +846,37 @@ def train_causal_attribution_candidate(
         "sensitivity_c_values": c_values,
         "transition_seasons": list(transitions_by_year.values()),
         "gate_failures": failures,
+        "team_context_decline": {
+            **context_validation,
+            "gate_failures": context_failures,
+        },
+        "individual_trajectory": {
+            "method": "observed_canonical_bb_rating_change",
+            "status": "reference_only_not_causal",
+            "causal_claim_allowed": False,
+        },
+        "joint_transition": {
+            "method": "team_switch_att_as_joint_team_roster_transition_package",
+            "shares_team_switch_validation": True,
+            "temporal_folds": int(temporal_folds),
+            "validated_context_cohorts": int(validated_cohorts),
+            "propensity_specification_sensitivity_status": sensitivity_status,
+            "causal_claim_allowed": True,
+            "additive_to_team_or_roster_effects": False,
+        },
+        "lineup_complementarity": {
+            "method": "runtime_game_lineup_pair_interaction_with_game_cluster_bootstrap",
+            "source_rows": int(len(data.get("lineup_game_stints", pd.DataFrame())))
+            if isinstance(data.get("lineup_game_stints"), pd.DataFrame) else 0,
+            "status": (
+                "source_available_runtime_support_gates_required"
+                if isinstance(data.get("lineup_game_stints"), pd.DataFrame)
+                and not data.get("lineup_game_stints").empty
+                else "source_unavailable"
+            ),
+            "causal_claim_allowed": False,
+        },
+        "teammate_exit_exposure": {**exit_validation, "gate_failures": exit_failures},
         "teammate_exposure": {
             "method": "pooled_focal_player_roster_exposure_temporal_validation",
             "temporal_folds": int(teammate_temporal_folds),
@@ -453,7 +905,7 @@ def train_causal_attribution_candidate(
         "excluded_seasons_by_lifecycle": list(data.get("causal_excluded_seasons", [])),
         "source_contract": data.get("source_contract", "canonical_unknown"),
         "spec": model_spec,
-        "training_method": "versioned_causal_protocol_temporal_validation",
+        "training_method": "versioned_five_component_causal_protocol_temporal_validation",
         "promotion_gate_passed": not failures,
         "validation": validation,
         "context_results": context_results,
@@ -462,14 +914,18 @@ def train_causal_attribution_candidate(
             "The artifact versions both team-switch and pooled new-teammate exposure estimands; it does not store universal player or team coefficients.",
             "Nuisance models are fitted within comparable league/competition/transition contexts. Teammate exposure is pooled at unique focal-player/transition level; named-teammate estimates are secondary.",
             "A passing release does not remove the observational no-unmeasured-confounding assumption.",
-            "Both estimands must pass the temporal and propensity-sensitivity release gates.",
+            "Team-switch and pooled new-arrival ATT must pass the temporal and propensity-sensitivity release gates.",
+            "Pooled teammate departures are evaluated separately using exit-only transitions with no simultaneous arrivals and must pass their own temporal, overlap, balance, placebo and propensity-sensitivity gates.",
+            "The team-switch ATT is the joint team/roster transition package; it is not added to same-team context or roster ATT estimates.",
+            "Individual trajectory is an observed reference with a modelled counterfactual where supported, not a named-player causal residual.",
+            "Lineup complementarity is a separately gated observational interaction on team Net Rating, never an individual BB-Rating causal effect.",
             "The current in-progress season is excluded from candidate validation.",
         ],
     }
     _check(cancel_check)
-    # Cohort validation is a hard prerequisite. Keep the complete validation
-    # report inspectable, but do not create a candidate directory or metadata
-    # artifact while any required team-switch / teammate gate is failing.
+    # Every independently identifiable causal ATT mechanism must pass before a
+    # candidate is created. The lineup interaction remains a separate
+    # observational evidence layer and is never promoted as an individual causal effect.
     if failures:
         if progress:
             progress(100, "Validazione coorti non superata · candidate NON creata")

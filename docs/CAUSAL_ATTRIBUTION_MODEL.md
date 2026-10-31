@@ -2,20 +2,20 @@
 
 ## Purpose and boundary
 
-The Causal Attribution Model is a versioned causal-estimation protocol used to
-answer a narrow question: for a player whose BB-Rating changed after a team
-switch, what is the estimated average change associated with switching teams
-relative to comparable non-switchers? Separately, for a newly observed shared-team
-relationship, what is the cohort-level change associated with exposure to at least
-one new teammate relative to focal players without a new teammate? Both comparisons
-are restricted to comparable league, competition and transition-season cohorts.
+The Causal Attribution Model is a versioned protocol for separating a player's
+observed BB-Rating trajectory from contextual evidence. It evaluates the overall
+team-switch package, same-team context deterioration, pooled teammate arrivals,
+clean teammate exits, and player-pair lineup complementarity. The four ATT
+estimands are validated separately within comparable league, competition and
+transition-season cohorts; the individual trajectory is descriptive and lineup
+complementarity remains observational evidence.
 
 It is deliberately separate from BB-Rating calibration and the BB Prediction
 Model. It does not replace the canonical 1–100 BB-Rating outcome, and it does
 not turn descriptive team-context associations into causal evidence.
 
 This release versions the estimand, input contract, nuisance estimators,
-hyperparameters, statistical gates and validation policy. Version 1.3.0 keeps
+hyperparameters, statistical gates and validation policy. Version 1.4.0 keeps
 the model as a protocol rather than a global coefficient vector. Propensity and
 outcome nuisance regressions are fitted within the target cohort because
 treatment assignment and outcome relationships may vary materially by context.
@@ -27,7 +27,10 @@ contract governing that comparison.
 1. In **Model Releases**, choose **Valida / crea candidate** under Causal
    Attribution Model. The job uses the selected PostgreSQL profile and canonical
    BB-Rating engine, and excludes the current in-progress season.
-2. The job validates two separate estimands. Each temporal cutoff uses an
+2. The job validates four separate cohort ATT estimands (team switch, same-team
+   context decline, pooled new-teammate arrivals and clean teammate exits), plus
+   a separately gated observational lineup-complementarity analysis. Each
+   temporal cutoff uses an
    expanding historical panel from its canonical builder: one latest eligible
    transition per focal player, with no outcome later than the cutoff. The
    team-switch validator must retain this full eligible panel rather than
@@ -54,7 +57,11 @@ contract governing that comparison.
 4. Model Releases displays candidate validation. Promotion is possible only when
    artifact validation succeeds; generic promote/rollback retains a previous
    release and restarts inference API readiness checks.
-5. The API reads the promoted protocol from
+5. The candidate validation report records each ATT mechanism separately; the
+lineup-complementarity evidence is not a promotion claim and must pass its
+request-time lineup/game support gates before any interaction estimate is shown.
+
+The API reads the promoted protocol from
    models_saved/causal_attribution/metadata.json. If there is no release, the
    built-in protocol version is used. If a promoted artifact is unreadable or
    fails validation, the causal estimator fails closed rather than silently
@@ -70,7 +77,7 @@ greater than 0.25, at least 10 team clusters, and a pre-treatment placebo with
 the required support, balance and 95% confidence interval within +/-2
 BB-Rating points.
 
-Both mechanisms must independently demonstrate at least five historical
+Each of the four cohort ATT mechanisms must independently demonstrate at least five historical
 validation cutoffs, at least eight supported context-season cohorts with
 passing propensity sensitivity, and at least three cutoffs with a passing cohort.
 Version 1.3.0 retains otherwise eligible rows when pre-treatment minutes, usage
@@ -181,3 +188,106 @@ Version 1.3.0 accepts existing v1.2.0 promoted artifacts for backward
 compatibility. New candidates use the pooled exposure contract and must pass
 the same temporal, overlap, balance, placebo, cluster and propensity-sensitivity
 gates before they can be created or promoted.
+
+
+## Frozen five-component architecture (protocol 1.4.0)
+
+The architecture contract is now fixed at five named evidence components. Their
+semantics are versioned in `basketball_ai/causal_model/architecture.py` and
+validated as part of a new 1.4.0 protocol artifact:
+
+1. **Individual trajectory** — observed within-player BB-Rating change. It is a
+   reference outcome, not a causal residual and not an individual treatment effect.
+2. **Team context** — the team-switch ATT. Unless roster composition is held
+   constant or separately identified, this is the effect of the observed team
+   transition package, not a pure team-only effect.
+3. **Roster exposure** — pooled focal-player transition ATT. The primary unit is
+   one focal player per transition, with new arrivals pooled; named teammate
+   results are secondary. The contract also reserves exits as the complementary
+   roster-change exposure and does not allow arrival/departure estimates to be
+   summed without a separately identified design.
+4. **Lineup complementarity** — pair interaction on team lineup Net Rating per
+   100 possessions. It remains observational supporting evidence, never an
+   individual BB-Rating effect or a causal contribution under the current design.
+5. **Joint transition** — the combined team-and-roster move package when the
+   separate effects cannot be identified. It must be reported as joint rather
+   than arbitrarily allocated to team, teammates or player.
+
+The report contract always returns all five slots. Missing or unsupported
+components return a null effect with an explicit reason. The composer never
+sums effects, fills missing values with zero, or manufactures an individual
+residual. The five components are evidence layers with different treatments,
+populations and (for lineup complementarity) outcomes; they are not terms in a
+mathematical identity.
+
+**Implementation boundary:** the v1.4.0 protocol freezes component meaning and
+reporting behavior. The five-component report does not claim that every component
+is an individual causal effect: the individual trajectory is descriptive, lineup
+complementarity is observational, and the joint-transition package is the
+team-switch ATT interpreted as the full transition treatment. A metadata-valid
+candidate is not promoted unless the required cohort estimands pass their own
+walk-forward, support, overlap, balance, placebo and propensity-sensitivity gates.
+
+
+## Complete implementation in protocol 1.4.0
+
+The version 1.4 contract is executed as one Player Intelligence response and one
+Causal Attribution candidate lifecycle. It includes the following estimands and
+evidence paths:
+
+- **Individual trajectory:** observed within-player canonical BB-Rating change,
+  with the existing player-specific modelled counterfactual shown only as a
+  conditional prediction. Its residual is not labelled an individual causal
+  effect and is never calculated by subtracting the other component estimates.
+- **Same-team team-context decline:** separate ATT among players who remain at
+  the same club. Treatment is a relative team-context decline of at least 0.10
+  from the pre-treatment context window; controls have a change no worse than
+  -0.05. The intermediate grey zone is excluded. Players who changed clubs
+  across either side of the exposure window are excluded, so a transfer is not
+  mislabelled as a same-team context decline. Baseline covariates are taken
+  before exposure and the BB-Rating outcome spans the subsequent season window.
+  This estimand has its own expanding walk-forward cutoffs and C = 0.25, 0.5,
+  1.0 sensitivity validation.
+- **New teammate arrivals:** pooled AIPW ATT at unique focal-player/transition
+  level. One focal player contributes once even if multiple teammates arrive.
+  Named-teammate estimates are retained only as secondary analyses.
+- **Teammate exits:** separate pooled AIPW ATT among focal players who stay with
+  their team and lose at least one pre-existing teammate, with no simultaneous
+  arrival. Controls have no teammate exit or arrival. Transitions with both an
+  arrival and an exit are excluded from the isolated exit estimand. They are not
+  reassigned to whichever treatment produces a convenient answer. This exit
+  estimand has its own temporal, support, overlap, balance, placebo and
+  propensity-sensitivity gates.
+- **Lineup complementarity:** the existing four-cell player-pair interaction
+  estimator, using game-level lineup evidence and game-cluster bootstrap only
+  when its lineup, possession and game gates pass. Its outcome remains team Net
+  Rating points per 100 possessions. It is supporting observational evidence,
+  never a causal contribution to the focal player's individual BB-Rating.
+- **Joint team/roster transition:** the team-switch ATT is interpreted as the
+  effect of the overall move package, including the destination team and roster
+  context that arrived with the move. It is not an additional coefficient to be
+  added to the same-team context, arrival or exit estimates.
+
+The candidate trainer now performs separate expanding historical validation for
+team switches, same-team context declines, pooled new arrivals and clean
+teammate exits. Every required ATT component must satisfy at least five temporal
+cutoffs, at least eight supported context-season cohorts, at least three passing
+cutoffs, and the registered overlap, effective sample size, weighted balance,
+team-cluster, placebo and propensity-C sensitivity checks. Failure of any
+required component blocks candidate creation/promotion. The lineup interaction
+remains independently gated at request time as observational evidence and is
+not falsely promoted as a causal individual effect.
+
+The API response always exposes all five fixed component slots under
+`causal_attribution_model`. A component without adequate evidence returns a
+null effect and a reason. The report composer never sums effects from different
+risk sets/outcome windows, never replaces missing estimates with zero, and never
+manufactures an individual residual. The separate existing roster-quality
+upgrade/deterioration panel remains supporting cohort analysis and is explicitly
+kept outside the temporally validated core roster ATT until it has its own
+walk-forward release gate.
+
+The protocol continues to accept promoted v1.1, v1.2 and pooled v1.3 metadata
+under their original feature contracts. Those older releases are not silently
+upgraded to v1.4: the new same-team context and teammate-exit gates apply only to
+v1.4 candidates.
