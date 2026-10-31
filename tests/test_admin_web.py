@@ -681,7 +681,7 @@ def test_full_onboarding_start_handler_is_bound_before_status_render_and_has_sta
     start = javascript.index("async function renderModelReleases(){")
     end = javascript.index("\nasync function ", start + 10)
     function_body = javascript[start:end]
-    handler_pos = function_body.index("if(onboardingStartButton)onboardingStartButton.onclick=async()=>{")
+    handler_pos = function_body.index("onboardingStartButton.onclick=async()=>{")
     first_fetch_pos = function_body.index("const data=await api('/admin-api/model-releases')")
     render_pos = function_body.index("const renderOnboardingJob=current=>{")
     first_render_pos = function_body.index("renderOnboardingJob(onboardingJob);")
