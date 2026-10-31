@@ -15,8 +15,8 @@ from typing import Any
 
 MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
-MODEL_VERSION = "1.2.0"
-FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
+MODEL_VERSION = "1.3.0"
+FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
 LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
 LEGACY_FEATURES = [
     "baseline_bb_rating",
@@ -81,10 +81,11 @@ DEFAULT_SPEC: dict[str, Any] = {
         "propensity_sensitivity_c_values": [0.25, 0.5, 1.0],
     },
     "teammate_exposure": {
-        "estimand": "average_treatment_effect_on_treated_new_teammate_exposures",
-        "treatment": "new_teammate_joins_focal_team_while_focal_team_stays_constant",
+        "estimand": "average_treatment_effect_on_treated_focal_player_roster_exposures",
+        "treatment": "at_least_one_new_teammate_joins_focal_team_while_focal_player_stays",
         "feature_version": FEATURE_VERSION,
         "estimator": "doubly_robust_AIPW_ATT",
+        "exposure_unit": "unique_focal_player_transition_any_new_teammate",
         "target": "change_in_next_observed_season_canonical_bb_rating_points",
         "target_scale": [1, 100],
         "features": [
