@@ -17,7 +17,7 @@ MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
 MODEL_VERSION = "1.3.0"
 FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
-LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
+LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"\nPREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
 LEGACY_FEATURES = [
     "baseline_bb_rating",
     "pretrend_delta_bb_rating",
@@ -192,6 +192,9 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
     if feature_version == FEATURE_VERSION:
         expected_features = DEFAULT_SPEC["features"]
         expected_teammate_features = DEFAULT_SPEC["teammate_exposure"]["features"]
+    elif feature_version == PREVIOUS_FEATURE_VERSION:
+        expected_features = DEFAULT_SPEC["features"]
+        expected_teammate_features = DEFAULT_SPEC["teammate_exposure"]["features"]
     elif feature_version == LEGACY_FEATURE_VERSION:
         expected_features = LEGACY_FEATURES
         expected_teammate_features = LEGACY_FEATURES
@@ -215,6 +218,12 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
             expected = feature_version
         elif key == "features":
             expected = expected_teammate_features
+        elif feature_version == PREVIOUS_FEATURE_VERSION and key == "estimand":
+            expected = "average_treatment_effect_on_treated_new_teammate_exposures"
+        elif feature_version == PREVIOUS_FEATURE_VERSION and key == "treatment":
+            expected = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
+        elif feature_version == PREVIOUS_FEATURE_VERSION and key == "exposure_unit":
+            continue
         if key not in teammate_spec or teammate_spec[key] != expected:
             return {"valid": False, "reason": f"Invalid teammate-exposure protocol field: {key}"}
     complementarity_spec = spec.get("lineup_complementarity")
