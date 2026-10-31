@@ -18,7 +18,7 @@ MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
 MODEL_VERSION = "1.3.0"
 FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
 LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
-PREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
+PREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"\nPREVIOUS_POOLED_FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
 LEGACY_FEATURES = [
     "baseline_bb_rating",
     "pretrend_delta_bb_rating",
@@ -96,7 +96,7 @@ DEFAULT_SPEC: dict[str, Any] = {
             "team_strength_pre_missing", "role_pre", "transition_season",
         ],
     },
-    "lineup_complementarity": {
+    "architecture": default_architecture(),\n    "lineup_complementarity": {
         "estimand": "additive_adjusted_focal_teammate_lineup_interaction",
         "feature_version": "lineup-pair-interaction-v1",
         "estimator": "possession_weighted_ridge_with_team_game_effects_and_player_membership_indicators_when_available",
@@ -227,7 +227,7 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
             continue
         if key not in teammate_spec or teammate_spec[key] != expected:
             return {"valid": False, "reason": f"Invalid teammate-exposure protocol field: {key}"}
-    complementarity_spec = spec.get("lineup_complementarity")
+    if feature_version == FEATURE_VERSION:\n        architecture_status = validate_architecture_contract(spec.get("architecture"))\n        if not architecture_status.get("valid"):\n            return {"valid": False, "reason": str(architecture_status.get("reason"))}\n    complementarity_spec = spec.get("lineup_complementarity")
     if not isinstance(complementarity_spec, dict):
         return {"valid": False, "reason": "Versioned lineup-complementarity estimator is missing"}
     for key, expected in DEFAULT_SPEC["lineup_complementarity"].items():
