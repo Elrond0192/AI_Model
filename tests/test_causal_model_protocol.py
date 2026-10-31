@@ -283,6 +283,7 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
                         "context_team_pre_id": focal_index % 20,
                         "context_team_post_id": focal_index % 20,
                         "context_pretrend_placebo_delta_bb_rating": 0.0,
+                        "pretrend_delta_bb_rating": 0.0,
                     })
             return pd.DataFrame(rows)
 
