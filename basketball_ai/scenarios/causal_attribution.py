@@ -1170,6 +1170,9 @@ def estimate_teammate_exposure_att(
         # pre-treatment covariates and outcome are invariant within that key;
         # treatment is the union of arrivals, not a sum of duplicated players.
         frame["treatment"] = pd.to_numeric(frame["treatment"], errors="coerce")
+        frame["_new_teammate_id"] = frame["teammate_global_id"].where(
+            frame["treatment"].eq(1)
+        )
         group_keys = ["global_id", "transition_season"]
         aggregations: dict[str, Any] = {}
         for column in frame.columns:
@@ -1177,12 +1180,14 @@ def estimate_teammate_exposure_att(
                 continue
             if column == "treatment":
                 aggregations[column] = "max"
-            elif column == "teammate_global_id":
+            elif column == "_new_teammate_id":
                 aggregations[column] = "nunique"
+            elif column == "teammate_global_id":
+                aggregations[column] = "first"
             else:
                 aggregations[column] = "first"
         frame = frame.groupby(group_keys, as_index=False, dropna=False).agg(aggregations)
-        frame = frame.rename(columns={"teammate_global_id": "new_teammate_count"})
+        frame = frame.rename(columns={"_new_teammate_id": "new_teammate_count"})
         frame["teammate_global_id"] = "__POOLED_ROSTER_EXPOSURE__"
         frame["new_teammate_count"] = pd.to_numeric(
             frame["new_teammate_count"], errors="coerce"
