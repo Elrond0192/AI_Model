@@ -179,7 +179,7 @@ def _estimate_team_switch_att_impl(
         result["estimand"] = (
             "average_treatment_effect_on_treated_team_context_decliners"
             if treatment_label == "team_context_decline"
-            else "average_treatment_effect_on_treated_new_teammate_exposures"
+            else "average_treatment_effect_on_treated_focal_player_roster_exposures"
             if treatment_label == "teammate_exposure"
             else "average_treatment_effect_on_treated_roster_support_upgrades"
             if treatment_label == "roster_context_upgrade"
@@ -707,7 +707,7 @@ def _estimate_team_switch_att_impl(
             "estimand": (
                 "average_treatment_effect_on_treated_team_context_decliners"
                 if treatment_label == "team_context_decline"
-                else "average_treatment_effect_on_treated_new_teammate_exposures"
+                else "average_treatment_effect_on_treated_focal_player_roster_exposures"
                 if treatment_label == "teammate_exposure"
                 else "average_treatment_effect_on_treated_roster_support_upgrades"
                 if treatment_label == "roster_context_upgrade"
