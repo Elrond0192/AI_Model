@@ -27,7 +27,10 @@ contract governing that comparison.
 1. In **Model Releases**, choose **Valida / crea candidate** under Causal
    Attribution Model. The job uses the selected PostgreSQL profile and canonical
    BB-Rating engine, and excludes the current in-progress season.
-2. The job validates two separate estimands. Each temporal cutoff uses an
+2. The job validates four separate cohort ATT estimands (team switch, same-team
+   context decline, pooled new-teammate arrivals and clean teammate exits), plus
+   a separately gated observational lineup-complementarity analysis. Each
+   temporal cutoff uses an
    expanding historical panel from its canonical builder: one latest eligible
    transition per focal player, with no outcome later than the cutoff. The
    team-switch validator must retain this full eligible panel rather than
@@ -54,7 +57,11 @@ contract governing that comparison.
 4. Model Releases displays candidate validation. Promotion is possible only when
    artifact validation succeeds; generic promote/rollback retains a previous
    release and restarts inference API readiness checks.
-5. The API reads the promoted protocol from
+5. The candidate validation report records each ATT mechanism separately; the
+lineup-complementarity evidence is not a promotion claim and must pass its
+request-time lineup/game support gates before any interaction estimate is shown.
+
+The API reads the promoted protocol from
    models_saved/causal_attribution/metadata.json. If there is no release, the
    built-in protocol version is used. If a promoted artifact is unreadable or
    fails validation, the causal estimator fails closed rather than silently
@@ -70,7 +77,7 @@ greater than 0.25, at least 10 team clusters, and a pre-treatment placebo with
 the required support, balance and 95% confidence interval within +/-2
 BB-Rating points.
 
-Both mechanisms must independently demonstrate at least five historical
+Each of the four cohort ATT mechanisms must independently demonstrate at least five historical
 validation cutoffs, at least eight supported context-season cohorts with
 passing propensity sensitivity, and at least three cutoffs with a passing cohort.
 Version 1.3.0 retains otherwise eligible rows when pre-treatment minutes, usage
