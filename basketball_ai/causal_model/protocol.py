@@ -88,7 +88,7 @@ DEFAULT_SPEC: dict[str, Any] = {
     },
     "team_context_decline": {
         "estimand": "average_treatment_effect_on_treated_same_team_context_decliners",
-        "treatment": "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10",
+        "treatment": "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10_with_focal_team_identity_unchanged_across_both_seasons",
         "feature_version": FEATURE_VERSION,
         "estimator": "doubly_robust_AIPW_ATT",
         "exposure_unit": "unique_focal_player_transition_same_team_context_decline",
@@ -123,7 +123,7 @@ DEFAULT_SPEC: dict[str, Any] = {
         "feature_version": FEATURE_VERSION,
         "estimator": "doubly_robust_AIPW_ATT",
         "exposure_unit": "unique_focal_player_transition_any_teammate_exit_without_concurrent_arrival",
-        "target": "change_in_next_observed_season_canonical_bb_rating_points",
+        "target": "change_in_canonical_bb_rating_from_pre_exit_baseline_t_minus_2_to_outcome_t",
         "target_scale": [1, 100],
         "features": [
             "baseline_bb_rating", "pretrend_delta_bb_rating",
