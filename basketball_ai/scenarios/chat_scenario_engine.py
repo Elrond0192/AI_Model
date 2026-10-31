@@ -557,6 +557,7 @@ class ChatScenarioEngine:
     # Descriptive analysis
     # ------------------------------------------------------------------
     def _player_competition(self, spec, players, teams, source_league, target_league):
+        """Return the player's observed season and competition comparison only."""
         del teams, target_league
         if not players:
             raise ValueError("player is required")
@@ -569,155 +570,20 @@ class ChatScenarioEngine:
         compare = compare_rows.iloc[-1] if not compare_rows.empty else None
         deltas: dict[str, float] = {}
         if compare is not None and competition != comparison:
-            for metric in ("rating", "minutes_per_game", "points", "assists", "ts_pct", "usg_pct", "bpm", "net_rtg"):
-                if metric in latest and metric in compare and pd.notna(latest.get(metric)) and pd.notna(compare.get(metric)):
-                    deltas[metric] = round(_finite(latest[metric]) - _finite(compare[metric]), 4)
-        games = int(pd.to_numeric(rows.get("games_played", 0), errors="coerce").fillna(0).sum())
-        observed_bb_rating_change = observed_change_decomposition.get(
-            "bb_rating_change_points"
-        )
-        raw_focal_team_changed = observed_change_decomposition.get("team_changed")
-        if isinstance(raw_focal_team_changed, bool):
-            focal_team_changed = raw_focal_team_changed
-        elif str(raw_focal_team_changed).strip().casefold() in {"true", "1", "yes"}:
-            focal_team_changed = True
-        elif str(raw_focal_team_changed).strip().casefold() in {"false", "0", "no"}:
-            focal_team_changed = False
-        else:
-            focal_team_changed = None
-        raw_pair_complementarity = lineup_context_association.get(
-            "pair_complementarity_model"
-        )
-        if isinstance(raw_pair_complementarity, list):
-            pair_rows = [
-                dict(item) for item in raw_pair_complementarity
-                if isinstance(item, dict)
-            ]
-        elif isinstance(raw_pair_complementarity, dict):
-            pair_rows = [dict(raw_pair_complementarity)]
-        else:
-            pair_rows = []
-        supported_pair_rows = [
-            item for item in pair_rows if bool(item.get("available"))
-        ]
-        pair_complementarity = {
-            "available": bool(supported_pair_rows),
-            "status": (
-                "observational_pair_interactions_available"
-                if supported_pair_rows else "insufficient_evidence"
-            ),
-            "supported_pair_count": len(supported_pair_rows),
-            "pairs": pair_rows[:12],
-            "reason": (
-                None if supported_pair_rows
-                else lineup_context_association.get(
-                    "reason", "no_pair_lineup_interaction_passed_its_request_time_gates"
-                )
-            ),
-            "is_causal": False,
-            "outcome": "team_lineup_net_rating_points_per_100_possessions",
-            "aggregate_effect": None,
-            "aggregate_effect_reason": (
-                "Pair interactions have different teammate exposures and support sets; "
-                "they are reported individually and are not averaged or summed."
-            ),
-        }
-        causal_attribution_report = compose_causal_attribution_report(
-            observed_change_bb_rating=(
-                float(observed_bb_rating_change)
-                if observed_bb_rating_change is not None else None
-            ),
-            component_results={
-                "individual_trajectory": {
-                    "available": observed_bb_rating_change is not None,
-                    "effect": None,
-                    "observed_change_bb_rating_points": observed_bb_rating_change,
-                    "modelled_counterfactual": (
-                        player_specific_team_attribution
-                        if player_specific_team_attribution.get("status") == "modelled_counterfactual"
-                        else None
-                    ),
-                    "modelled_counterfactuals_by_exposure": {
-                        "team_switch_package": cohort_switch_estimate.get(
-                            "focus_player_counterfactual"
-                        ),
-                        "same_team_context_decline": team_context_decline_estimate.get(
-                            "focus_player_counterfactual"
-                        ),
-                        "new_teammate_arrivals": pooled_teammate_exposure_estimate.get(
-                            "focus_player_counterfactual"
-                        ),
-                        "teammate_exits": teammate_exit_estimate.get(
-                            "focus_player_counterfactual"
-                        ),
-                    },
-                    "causal_claim": False,
-                    "interpretation": (
-                        "Variazione osservata del BB-Rating canonico; il confronto modellato "
-                        "non è un effetto causale individuale identificato."
-                    ),
-                },
-                "team_context": {
-                    "available": bool(team_context_decline_estimate.get("available")),
-                    "effect": team_context_decline_estimate.get("effect_bb_rating_points"),
-                    "confidence_interval_95": team_context_decline_estimate.get(
-                        "confidence_interval_95"
-                    ),
-                    "cohort_estimate": team_context_decline_estimate,
-                    "causal_claim": bool(team_context_decline_estimate.get("available")),
-                },
-                "roster_exposure": {
-                    "available": any(bool(item.get("available")) for item in (
-                        pooled_teammate_exposure_estimate,
-                        teammate_exit_estimate,
-                    )),
-                    "effect": None,
-                    "arrivals": pooled_teammate_exposure_estimate,
-                    "departures": teammate_exit_estimate,
-                    "secondary_roster_quality_analysis": {
-                        "status": "supporting_cohort_analysis_not_in_temporal_release_gates",
-                        "causal_claim_allowed": False,
-                        "upgrade": roster_context_upgrade_estimate,
-                        "deterioration": roster_context_deterioration_estimate,
-                    },
-                    "named_teammate_secondary_estimates": teammate_exposure_cohort_ats,
-                    "effects_are_additive": False,
-                },
-                "lineup_complementarity": {
-                    **pair_complementarity,
-                    "available": bool(pair_complementarity.get("available")),
-                    "effect": pair_complementarity.get(
-                        "effect_net_rating_points_per_100_possessions"
-                    ),
-                    "causal_claim": False,
-                },
-                "joint_transition": {
-                    "available": bool(
-                        focal_team_changed is True and cohort_switch_estimate.get("available")
-                    ),
-                    "status": (
-                        "available"
-                        if focal_team_changed is True and cohort_switch_estimate.get("available")
-                        else "not_applicable"
-                        if focal_team_changed is False
-                        else "insufficient_evidence"
-                    ),
-                    "effect": (
-                        cohort_switch_estimate.get("effect_bb_rating_points")
-                        if focal_team_changed is True else None
-                    ),
-                    "confidence_interval_95": (
-                        cohort_switch_estimate.get("confidence_interval_95")
-                        if focal_team_changed is True else None
-                    ),
-                    "cohort_estimate": cohort_switch_estimate,
-                    "interpretation": (
-                        "ATT del pacchetto complessivo del trasferimento, inclusi i cambiamenti "
-                        "concomitanti di roster e contesto; non è un effetto puro della sola squadra "
-                        "e non viene sommato agli effetti dei compagni."
-                    ),
-                },
-            },
+            for metric in (
+                "rating", "minutes_per_game", "points", "assists",
+                "ts_pct", "usg_pct", "bpm", "net_rtg",
+            ):
+                if (
+                    metric in latest and metric in compare
+                    and pd.notna(latest.get(metric)) and pd.notna(compare.get(metric))
+                ):
+                    deltas[metric] = round(
+                        _finite(latest[metric]) - _finite(compare[metric]), 4
+                    )
+        games = int(
+            pd.to_numeric(rows.get("games_played", 0), errors="coerce")
+            .fillna(0).sum()
         )
         return {
             "result": {
@@ -730,8 +596,14 @@ class ChatScenarioEngine:
                 "comparison": _serialise(compare, _PLAYER_METRICS) if compare is not None else None,
                 "deltas": deltas,
             },
-            "evidence": [{"type": "historical_seasons", "count": int(len(rows)), "games": games}],
-            "support": {"method": "observed_data", "samples": games, "confidence": _confidence(games)},
+            "evidence": [
+                {"type": "historical_seasons", "count": int(len(rows)), "games": games}
+            ],
+            "support": {
+                "method": "observed_data",
+                "samples": games,
+                "confidence": _confidence(games),
+            },
             "limitations": [],
         }
 
@@ -3149,8 +3021,9 @@ class ChatScenarioEngine:
                         ),
                     },
                     "causal_identification": "unavailable",
-                "causal_attribution_model": causal_attribution_report,
-                    "causal_attribution_model": compose_causal_attribution_report(observed_change_bb_rating=None),
+                    "causal_attribution_model": compose_causal_attribution_report(
+                        observed_change_bb_rating=None
+                    ),
                     "causal_effect": None,
                     "player_specific_team_attribution": {
                         "status": "unavailable",
@@ -4469,6 +4342,151 @@ class ChatScenarioEngine:
                 + "."
             )
 
+        observed_bb_rating_change = observed_change_decomposition.get(
+            "bb_rating_change_points"
+        )
+        raw_pair_complementarity = lineup_context_association.get(
+            "pair_complementarity_model"
+        )
+        if isinstance(raw_pair_complementarity, list):
+            pair_rows = [
+                dict(item) for item in raw_pair_complementarity
+                if isinstance(item, dict)
+            ]
+        elif isinstance(raw_pair_complementarity, dict):
+            pair_rows = [dict(raw_pair_complementarity)]
+        else:
+            pair_rows = []
+        supported_pair_rows = [
+            item for item in pair_rows if bool(item.get("available"))
+        ]
+        pair_complementarity = {
+            "available": bool(supported_pair_rows),
+            "status": (
+                "observational_pair_interactions_available"
+                if supported_pair_rows else "insufficient_evidence"
+            ),
+            "supported_pair_count": len(supported_pair_rows),
+            "pairs": pair_rows[:12],
+            "reason": (
+                None if supported_pair_rows
+                else lineup_context_association.get(
+                    "reason", "no_pair_lineup_interaction_passed_its_request_time_gates"
+                )
+            ),
+            "is_causal": False,
+            "outcome": "team_lineup_net_rating_points_per_100_possessions",
+            "aggregate_effect": None,
+            "aggregate_effect_reason": (
+                "Le coppie hanno esposizioni e supporti differenti: i risultati sono "
+                "riportati separatamente e non vengono mediati né sommati."
+            ),
+        }
+        causal_attribution_report = compose_causal_attribution_report(
+            observed_change_bb_rating=(
+                float(observed_bb_rating_change)
+                if observed_bb_rating_change is not None
+                else None
+            ),
+            component_results={
+                "individual_trajectory": {
+                    "available": observed_bb_rating_change is not None,
+                    "effect": None,
+                    "observed_change_bb_rating_points": observed_bb_rating_change,
+                    "modelled_counterfactual": (
+                        player_specific_team_attribution
+                        if player_specific_team_attribution.get("status")
+                        == "modelled_counterfactual"
+                        else None
+                    ),
+                    "modelled_counterfactuals_by_exposure": {
+                        "joint_team_roster_transition": cohort_switch_estimate.get(
+                            "focus_player_counterfactual"
+                        ),
+                        "same_team_context_decline": team_context_decline_estimate.get(
+                            "focus_player_counterfactual"
+                        ),
+                        "new_teammate_arrivals": pooled_teammate_exposure_estimate.get(
+                            "focus_player_counterfactual"
+                        ),
+                        "teammate_exits": teammate_exit_estimate.get(
+                            "focus_player_counterfactual"
+                        ),
+                    },
+                    "causal_claim": False,
+                    "interpretation": (
+                        "Variazione osservata del BB-Rating canonico. Il residuo non viene "
+                        "attribuito causalmente al giocatore."
+                    ),
+                },
+                "team_context": {
+                    "available": bool(team_context_decline_estimate.get("available")),
+                    "effect": (
+                        team_context_decline_estimate.get("effect_bb_rating_points")
+                        if team_context_decline_estimate.get("available") else None
+                    ),
+                    "confidence_interval_95": team_context_decline_estimate.get(
+                        "confidence_interval_95"
+                    ),
+                    "cohort_estimate": team_context_decline_estimate,
+                    "causal_claim": bool(team_context_decline_estimate.get("available")),
+                },
+                "roster_exposure": {
+                    "available": any(
+                        bool(item.get("available"))
+                        for item in (
+                            pooled_teammate_exposure_estimate,
+                            teammate_exit_estimate,
+                        )
+                    ),
+                    "effect": None,
+                    "arrivals": pooled_teammate_exposure_estimate,
+                    "departures": teammate_exit_estimate,
+                    "secondary_roster_quality_analysis": {
+                        "status": "observational_supporting_evidence_not_a_promoted_causal_estimand",
+                        "causal_claim_allowed": False,
+                        "upgrade": roster_context_upgrade_estimate,
+                        "deterioration": roster_context_deterioration_estimate,
+                    },
+                    "named_teammate_secondary_estimates": teammate_exposure_cohort_ats,
+                    "effects_are_additive": False,
+                },
+                "lineup_complementarity": {
+                    **pair_complementarity,
+                    "effect": None,
+                    "causal_claim": False,
+                },
+                "joint_transition": {
+                    "available": bool(
+                        focal_team_changed is True
+                        and cohort_switch_estimate.get("available")
+                    ),
+                    "status": (
+                        "available"
+                        if focal_team_changed is True and cohort_switch_estimate.get("available")
+                        else "not_applicable"
+                        if focal_team_changed is False
+                        else "insufficient_evidence"
+                    ),
+                    "effect": (
+                        cohort_switch_estimate.get("effect_bb_rating_points")
+                        if focal_team_changed is True
+                        and cohort_switch_estimate.get("available")
+                        else None
+                    ),
+                    "confidence_interval_95": (
+                        cohort_switch_estimate.get("confidence_interval_95")
+                        if focal_team_changed is True else None
+                    ),
+                    "cohort_estimate": cohort_switch_estimate,
+                    "interpretation": (
+                        "ATT del pacchetto complessivo del trasferimento, inclusi i cambiamenti "
+                        "concomitanti di roster e contesto. Non è un effetto puro della sola "
+                        "squadra e non viene sommato agli altri componenti."
+                    ),
+                },
+            },
+        )
         return {
             "result": {
                 "player": self._player_name(players[0]),
@@ -4496,8 +4514,9 @@ class ChatScenarioEngine:
                         else "The causal cohort uses completed-season transitions only."
                     ),
                 },
-                "causal_identification": "unavailable",
+                "causal_identification": "component_level_evidence",
                 "causal_effect": None,
+                "causal_attribution_model": causal_attribution_report,
                 "team_switch_cohort_att": cohort_switch_estimate,
                 "team_context_decline_cohort_att": team_context_decline_estimate,
                 "player_specific_team_attribution": player_specific_team_attribution,
