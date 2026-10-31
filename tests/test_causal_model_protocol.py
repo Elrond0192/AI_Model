@@ -498,3 +498,18 @@ def test_same_team_context_decline_excludes_context_changes_that_coincide_with_a
         "same-decline": 1,
         "same-control": 0,
     }
+
+
+def test_team_switch_serving_requires_a_promoted_causal_release(monkeypatch):
+    from basketball_ai.causal_model import protocol
+
+    monkeypatch.setattr(protocol, "load_active_model", lambda: {
+        "model_version": "builtin-1.4.0",
+        "release_status": "builtin_default",
+        "spec": default_model_spec(),
+    })
+
+    result = causal_attribution.estimate_team_switch_att(None)
+
+    assert result["available"] is False
+    assert result["reason"] == "team_switch_requires_promoted_causal_attribution_release"
