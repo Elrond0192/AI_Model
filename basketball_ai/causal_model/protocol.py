@@ -247,7 +247,11 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
             continue
         if key not in teammate_spec or teammate_spec[key] != expected:
             return {"valid": False, "reason": f"Invalid teammate-exposure protocol field: {key}"}
-    if feature_version == FEATURE_VERSION:\n        architecture_status = validate_architecture_contract(spec.get("architecture"))\n        if not architecture_status.get("valid"):\n            return {"valid": False, "reason": str(architecture_status.get("reason"))}\n    if feature_version == FEATURE_VERSION:
+    if feature_version == FEATURE_VERSION:
+        architecture_status = validate_architecture_contract(spec.get("architecture"))
+        if not architecture_status.get("valid"):
+            return {"valid": False, "reason": str(architecture_status.get("reason"))}
+    if feature_version == FEATURE_VERSION:
         exit_spec = spec.get("teammate_exit_exposure")
         if not isinstance(exit_spec, dict):
             return {"valid": False, "reason": "Versioned teammate-exit estimand is missing"}
