@@ -80,8 +80,15 @@ def _prepare_team_context_decline_panel(panel: pd.DataFrame) -> pd.DataFrame:
         lambda value: value is False
         or str(value).strip().casefold() in {"false", "0", "no"}
     )
-    stayers = stays_with_team
-    eligible = stayers & delta.notna() & ((delta <= -0.10) | (delta >= -0.05))
+    stays_with_team = stays_with_team & frame["context_team_pre_id"].notna() & frame["context_team_post_id"].notna()
+    same_context_team = (
+        frame["context_team_pre_id"].astype(str).str.strip().str.casefold()
+        == frame["context_team_post_id"].astype(str).str.strip().str.casefold()
+    )
+    eligible = (
+        stays_with_team & same_context_team & delta.notna()
+        & ((delta <= -0.10) | (delta >= -0.05))
+    )
     frame = frame.loc[eligible].copy()
     if frame.empty:
         return frame
