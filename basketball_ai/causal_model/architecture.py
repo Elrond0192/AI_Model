@@ -9,7 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-ARCHITECTURE_VERSION = "1.1.0"
+ARCHITECTURE_VERSION = "1.2.0"
 
 COMPONENTS: dict[str, dict[str, Any]] = {
     "individual_trajectory": {
@@ -24,7 +24,8 @@ COMPONENTS: dict[str, dict[str, Any]] = {
         "estimand": "average_treatment_effect_on_treated_same_team_context_decliners",
         "treatment": "material_relative_team_context_decline_while_focal_player_stays",
 
-        "outcome": "next_observed_season_change_in_canonical_bb_rating",
+        "outcome": "cumulative_canonical_bb_rating_change_from_t_minus_2_to_t",
+        "exposure_window": "relative_team_context_decline_from_t_minus_2_to_t_minus_1",
         "causal_claim": "conditional_on_identification_gates",
         "interpretation": "Same-team change in team context; team transfers are handled only by the joint transition package.",
 
@@ -35,7 +36,9 @@ COMPONENTS: dict[str, dict[str, Any]] = {
         "treatment": "at_least_one_new_teammate_arrives_or_at_least_one_existing_teammate_exits_while_focal_team_stays",
 
         "exposure_unit": "unique_focal_player_transition",
-        "outcome": "next_observed_season_change_in_canonical_bb_rating",
+        "outcome": "canonical_bb_rating_change_in_component_specific_post_exposure_window",
+        "arrival_window": "baseline_t_minus_1_to_outcome_t_after_new_teammate_arrives_at_start_of_t",
+        "exit_window": "baseline_t_minus_2_to_outcome_t_after_exit_exposure_in_t_minus_1",
         "causal_claim": "conditional_on_identification_gates",
         "interpretation": "Arrival and exit effects are separate pooled ATT estimates; mixed join-and-exit transitions are not used to isolate exits, and effects are never summed.",
 
