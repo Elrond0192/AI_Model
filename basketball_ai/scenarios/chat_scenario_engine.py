@@ -4514,7 +4514,15 @@ class ChatScenarioEngine:
                         else "The causal cohort uses completed-season transitions only."
                     ),
                 },
-                "causal_identification": "component_level_evidence",
+                "causal_identification": (
+                    "component_level_evidence"
+                    if any(
+                        causal_attribution_report["components"][name]["result"].get("available")
+                        and causal_attribution_report["components"][name]["contract"].get("causal_claim")
+                        for name in ("team_context", "roster_exposure", "joint_transition")
+                    )
+                    else "unavailable"
+                ),
                 "causal_effect": None,
                 "causal_attribution_model": causal_attribution_report,
                 "team_switch_cohort_att": cohort_switch_estimate,
