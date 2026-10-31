@@ -3102,7 +3102,7 @@ class ChatScenarioEngine:
                     },
                     "causal_identification": "unavailable",
                 "causal_attribution_model": causal_attribution_report,
-                "causal_attribution_model": compose_causal_attribution_report(observed_change_bb_rating=None),
+                    "causal_attribution_model": compose_causal_attribution_report(observed_change_bb_rating=None),
                     "causal_effect": None,
                     "player_specific_team_attribution": {
                         "status": "unavailable",
