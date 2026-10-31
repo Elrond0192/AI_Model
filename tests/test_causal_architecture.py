@@ -11,7 +11,7 @@ from basketball_ai.causal_model.architecture import (
 
 def test_frozen_architecture_has_exactly_five_stable_components():
     contract = default_architecture()
-    assert contract["version"] == ARCHITECTURE_VERSION == "1.0.0"
+    assert contract["version"] == ARCHITECTURE_VERSION == "1.2.0"
     assert set(contract["components"]) == {
         "individual_trajectory",
         "team_context",
