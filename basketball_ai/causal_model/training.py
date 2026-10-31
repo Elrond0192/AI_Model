@@ -268,91 +268,91 @@ def train_causal_attribution_candidate(
             )
             if "teammate_global_id" not in panel.columns:
                 continue
-            named_ids = sorted(
-                str(value).strip()
-                for value in panel["teammate_global_id"].dropna().unique()
-                if str(value).strip()
-            )
-            for teammate_index, teammate_id in enumerate(named_ids):
-                _check(cancel_check)
-                cohort = panel[
-                    panel["teammate_global_id"].astype(str).str.strip().str.casefold()
-                    == teammate_id.casefold()
-                ].copy()
-                # Cheap support gate avoids fitting three propensity models for
-                # contexts that cannot possibly pass the declared sample floor.
-                treatment = pd.to_numeric(cohort.get("treatment"), errors="coerce")
-                raw_treated = int((treatment == 1).sum())
-                raw_control = int((treatment == 0).sum())
-                if len(cohort) < int(model_spec["gates"]["minimum_total_rows"]) or min(raw_treated, raw_control) < int(model_spec["gates"]["minimum_per_arm"]):
-                    continue
-                variants: list[dict[str, Any]] = []
-                nominal = None
-                for c_value in c_values:
-                    _check(cancel_check)
-                    result = estimate_teammate_exposure_att(
-                        cohort,
-                        teammate_global_id=teammate_id,
-                        require_pretrend_validation=True,
-                        propensity_c=float(c_value),
-                        model_spec=model_spec,
-                    )
-                    variants.append({
-                        "propensity_c": float(c_value),
-                        "available": bool(result.get("available")),
-                        "effect_bb_rating_points": result.get("effect_bb_rating_points"),
-                        "reason": result.get("reason"),
-                        "rows": (result.get("diagnostics") or {}).get("rows", len(cohort)),
-                        "treated": (result.get("diagnostics") or {}).get("treated", raw_treated),
-                        "control": (result.get("diagnostics") or {}).get("control", raw_control),
-                    })
-                    if float(c_value) == float(model_spec["hyperparameters"]["propensity_c"]):
-                        nominal = result
-                if nominal is None:
-                    continue
-                sensitivity_status, sensitivity_spread = _sensitivity_status(
-                    nominal, variants, c_values, spread_limit
+            # The primary companion mechanism is pooled at focal-player
+            # transition level, not split into one underpowered cohort per
+            # teammate identity. The estimator collapses duplicate focal rows
+            # and assigns treatment when at least one new teammate arrives.
+            teammate_id = "__POOLED_ROSTER_EXPOSURE__"
+            cohort = panel.copy()
+            focal_treatment = (
+                cohort.assign(
+                    treatment=pd.to_numeric(cohort["treatment"], errors="coerce")
                 )
-                sensitivity_ok = sensitivity_status == "passed"
-                row = {
-                    "league_id": int(league_id),
-                    "league_key": (
-                        str(context_stats["league_key"].dropna().iloc[0])
-                        if "league_key" in context_stats and not context_stats["league_key"].dropna().empty
-                        else str(league_id)
-                    ),
-                    "competition": competition,
-                    "validation_cutoff_season": int(transition_year),
-                    "observed_transition_seasons": sorted({
-                        int(value) for value in pd.to_numeric(
-                            cohort["transition_season"], errors="coerce"
-                        ).dropna().tolist()
-                    }),
-                    "teammate_global_id": teammate_id,
-                    "panel_rows": int(len(cohort)),
-                    "raw_treated": raw_treated,
-                    "raw_control": raw_control,
-                    "nominal_available": bool(nominal.get("available")),
-                    "nominal_effect_bb_rating_points": nominal.get("effect_bb_rating_points"),
-                    "nominal_ci_95": nominal.get("confidence_interval_95"),
-                    "nominal_reason": nominal.get("reason"),
-                    "sensitivity_passed": bool(sensitivity_ok),
-                    "sensitivity_status": sensitivity_status,
-                    "sensitivity_effect_spread_bb_rating_points": sensitivity_spread,
-                    "variants": variants,
-                }
-                teammate_context_results.append(row)
-                fold = teammate_transitions_by_year.setdefault(int(transition_year), {
-                    "transition_season": int(transition_year),
-                    "contexts_evaluated": 0,
-                    "contexts_with_supported_estimate": 0,
-                    "contexts_passing_sensitivity": 0,
+                .groupby(["global_id", "transition_season"], dropna=False)["treatment"]
+                .max()
+            )
+            raw_treated = int((focal_treatment == 1).sum())
+            raw_control = int((focal_treatment == 0).sum())
+            if min(raw_treated, raw_control) < int(model_spec["gates"]["minimum_per_arm"]):
+                continue
+            variants: list[dict[str, Any]] = []
+            nominal = None
+            for c_value in c_values:
+                _check(cancel_check)
+                result = estimate_teammate_exposure_att(
+                    cohort,
+                    teammate_global_id=None,
+                    require_pretrend_validation=True,
+                    propensity_c=float(c_value),
+                    model_spec=model_spec,
+                )
+                variants.append({
+                    "propensity_c": float(c_value),
+                    "available": bool(result.get("available")),
+                    "effect_bb_rating_points": result.get("effect_bb_rating_points"),
+                    "reason": result.get("reason"),
+                    "rows": (result.get("diagnostics") or {}).get("rows", len(cohort)),
+                    "treated": (result.get("diagnostics") or {}).get("treated", raw_treated),
+                    "control": (result.get("diagnostics") or {}).get("control", raw_control),
                 })
-                fold["contexts_evaluated"] += 1
-                if nominal.get("available"):
-                    fold["contexts_with_supported_estimate"] += 1
-                if sensitivity_ok:
-                    fold["contexts_passing_sensitivity"] += 1
+                if float(c_value) == float(model_spec["hyperparameters"]["propensity_c"]):
+                    nominal = result
+            if nominal is None:
+                continue
+            sensitivity_status, sensitivity_spread = _sensitivity_status(
+                nominal, variants, c_values, spread_limit
+            )
+            sensitivity_ok = sensitivity_status == "passed"
+            row = {
+                "league_id": int(league_id),
+                "league_key": (
+                    str(context_stats["league_key"].dropna().iloc[0])
+                    if "league_key" in context_stats and not context_stats["league_key"].dropna().empty
+                    else str(league_id)
+                ),
+                "competition": competition,
+                "validation_cutoff_season": int(transition_year),
+                "observed_transition_seasons": sorted({
+                    int(value) for value in pd.to_numeric(
+                        cohort["transition_season"], errors="coerce"
+                    ).dropna().tolist()
+                }),
+                "teammate_global_id": teammate_id,
+                "exposure_unit": "unique_focal_player_transition_any_new_teammate",
+                "panel_rows": int(len(cohort)),
+                "raw_treated": raw_treated,
+                "raw_control": raw_control,
+                "nominal_available": bool(nominal.get("available")),
+                "nominal_effect_bb_rating_points": nominal.get("effect_bb_rating_points"),
+                "nominal_ci_95": nominal.get("confidence_interval_95"),
+                "nominal_reason": nominal.get("reason"),
+                "sensitivity_passed": bool(sensitivity_ok),
+                "sensitivity_status": sensitivity_status,
+                "sensitivity_effect_spread_bb_rating_points": sensitivity_spread,
+                "variants": variants,
+            }
+            teammate_context_results.append(row)
+            fold = teammate_transitions_by_year.setdefault(int(transition_year), {
+                "transition_season": int(transition_year),
+                "contexts_evaluated": 0,
+                "contexts_with_supported_estimate": 0,
+                "contexts_passing_sensitivity": 0,
+            })
+            fold["contexts_evaluated"] += 1
+            if nominal.get("available"):
+                fold["contexts_with_supported_estimate"] += 1
+            if sensitivity_ok:
+                fold["contexts_passing_sensitivity"] += 1
 
     temporal_folds = len(transitions_by_year)
     distinct_transition_seasons = len(observed_team_transition_seasons)
@@ -456,8 +456,8 @@ def train_causal_attribution_candidate(
         "context_results": context_results,
         "teammate_context_results": teammate_context_results,
         "notes": [
-            "The artifact versions both team-switch and teammate-exposure estimands; it does not store universal player or team coefficients.",
-            "Nuisance models are fitted within comparable league/competition/transition and, for teammate exposure, named-teammate cohorts.",
+            The artifact versions both team-switch and pooled new-teammate exposure estimands; it does not store universal player or team coefficients.",
+            "Nuisance models are fitted within comparable league/competition/transition contexts. Teammate exposure is pooled at unique focal-player/transition level; named-teammate estimates are secondary.",
             "A passing release does not remove the observational no-unmeasured-confounding assumption.",
             "Both estimands must pass the temporal and propensity-sensitivity release gates.",
             "The current in-progress season is excluded from candidate validation.",
