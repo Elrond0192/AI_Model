@@ -129,7 +129,8 @@ DEFAULT_SPEC: dict[str, Any] = {
             "baseline_bb_rating", "pretrend_delta_bb_rating",
             "minutes_pre", "minutes_pre_missing", "usage_pre", "usage_pre_missing",
             "age_pre", "age_pre_missing", "team_strength_pre",
-            "team_strength_pre_missing", "role_pre", "transition_season",
+            "team_strength_pre_missing", "role_pre", "roster_quality_pre",
+            "roster_complementarity_pre", "transition_season",
         ],
     },
     "lineup_complementarity": {
