@@ -283,7 +283,10 @@ def train_causal_attribution_candidate(
             )
             raw_treated = int((focal_treatment == 1).sum())
             raw_control = int((focal_treatment == 0).sum())
-            if min(raw_treated, raw_control) < int(model_spec["gates"]["minimum_per_arm"]):
+            if (
+                len(focal_treatment) < int(model_spec["gates"]["minimum_total_rows"])
+                or min(raw_treated, raw_control) < int(model_spec["gates"]["minimum_per_arm"])
+            ):
                 continue
             variants: list[dict[str, Any]] = []
             nominal = None
