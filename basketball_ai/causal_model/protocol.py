@@ -299,6 +299,13 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         if key not in hyper or hyper[key] != expected:
             return {"valid": False, "reason": f"Invalid or unsupported causal hyperparameter: {key}"}
     for key, expected in DEFAULT_SPEC["validation_policy"].items():
+        # These gates were added in protocol v1.4; promoted v1.1-v1.3
+        # artifacts retain their original, complete validation contracts.
+        if feature_version != FEATURE_VERSION and key in {
+            "minimum_distinct_context_roster_exit_cohorts",
+            "minimum_distinct_context_team_decline_cohorts",
+        }:
+            continue
         if key not in policy or policy[key] != expected:
             return {"valid": False, "reason": f"Invalid or unsupported validation policy: {key}"}
     validation = artifact.get("validation")
