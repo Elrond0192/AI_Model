@@ -600,8 +600,10 @@ class ChatScenarioEngine:
                     "available": observed_bb_rating_change is not None,
                     "effect": None,
                     "observed_change_bb_rating_points": observed_bb_rating_change,
-                    "modelled_counterfactual": player_specific_team_attribution.get(
-                        "focus_player_counterfactual"
+                    "modelled_counterfactual": (
+                        player_specific_team_attribution
+                        if player_specific_team_attribution.get("status") == "modelled_counterfactual"
+                        else None
                     ),
                     "causal_claim": False,
                     "interpretation": (
@@ -3100,6 +3102,7 @@ class ChatScenarioEngine:
                     },
                     "causal_identification": "unavailable",
                 "causal_attribution_model": causal_attribution_report,
+                "causal_attribution_model": compose_causal_attribution_report(observed_change_bb_rating=None),
                     "causal_effect": None,
                     "player_specific_team_attribution": {
                         "status": "unavailable",
