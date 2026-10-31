@@ -111,6 +111,9 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     context_panel["team_post_id"] = context_panel["team_pre_id"]
     context_panel["team_changed"] = False
     context_treatment = rng.binomial(1, 0.45, len(context_panel))
+    # Keep the focal p0 in the treated arm so its counterfactual fields are
+    # evaluated, rather than receiving a not-applicable control response.
+    context_treatment[0] = 1
     context_panel["team_context_change_before_outcome"] = np.where(
         context_treatment == 1, -0.20, 0.0
     )
