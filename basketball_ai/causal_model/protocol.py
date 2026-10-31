@@ -219,11 +219,11 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
             expected = feature_version
         elif key == "features":
             expected = expected_teammate_features
-        elif feature_version == PREVIOUS_FEATURE_VERSION and key == "estimand":
+        elif feature_version in {LEGACY_FEATURE_VERSION, PREVIOUS_FEATURE_VERSION} and key == "estimand":
             expected = "average_treatment_effect_on_treated_new_teammate_exposures"
-        elif feature_version == PREVIOUS_FEATURE_VERSION and key == "treatment":
+        elif feature_version in {LEGACY_FEATURE_VERSION, PREVIOUS_FEATURE_VERSION} and key == "treatment":
             expected = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
-        elif feature_version == PREVIOUS_FEATURE_VERSION and key == "exposure_unit":
+        elif feature_version in {LEGACY_FEATURE_VERSION, PREVIOUS_FEATURE_VERSION} and key == "exposure_unit":
             continue
         if key not in teammate_spec or teammate_spec[key] != expected:
             return {"valid": False, "reason": f"Invalid teammate-exposure protocol field: {key}"}
