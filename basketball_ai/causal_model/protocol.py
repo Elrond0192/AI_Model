@@ -13,12 +13,15 @@ import os
 from pathlib import Path
 from typing import Any
 
+from basketball_ai.causal_model.architecture import default_architecture, validate_architecture_contract
+
 MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
 MODEL_VERSION = "1.4.0"
 FEATURE_VERSION = "causal-five-component-attribution-v4"
 LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
-PREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"\nPREVIOUS_POOLED_FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
+PREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
+PREVIOUS_POOLED_FEATURE_VERSION = "causal-team-switch-and-pooled-roster-exposure-v3"
 LEGACY_FEATURES = [
     "baseline_bb_rating",
     "pretrend_delta_bb_rating",
@@ -77,6 +80,7 @@ DEFAULT_SPEC: dict[str, Any] = {
         "minimum_distinct_transition_seasons": 3,
         "minimum_distinct_context_season_cohorts": 8,
         "minimum_distinct_context_teammate_cohorts": 8,
+        "minimum_distinct_context_roster_exit_cohorts": 8,
         "minimum_passed_folds": 3,
         "maximum_propensity_specification_effect_spread_bb_rating_points": 3.0,
         "propensity_sensitivity_c_values": [0.25, 0.5, 1.0],
@@ -96,7 +100,23 @@ DEFAULT_SPEC: dict[str, Any] = {
             "team_strength_pre_missing", "role_pre", "transition_season",
         ],
     },
-    "architecture": default_architecture(),\n    "lineup_complementarity": {
+    "architecture": default_architecture(),
+    "teammate_exit_exposure": {
+        "estimand": "average_treatment_effect_on_treated_focal_player_teammate_exit_exposures",
+        "treatment": "at_least_one_preexisting_teammate_exits_and_no_new_teammate_arrives_while_focal_player_stays",
+        "feature_version": FEATURE_VERSION,
+        "estimator": "doubly_robust_AIPW_ATT",
+        "exposure_unit": "unique_focal_player_transition_any_teammate_exit_without_concurrent_arrival",
+        "target": "change_in_next_observed_season_canonical_bb_rating_points",
+        "target_scale": [1, 100],
+        "features": [
+            "baseline_bb_rating", "pretrend_delta_bb_rating",
+            "minutes_pre", "minutes_pre_missing", "usage_pre", "usage_pre_missing",
+            "age_pre", "age_pre_missing", "team_strength_pre",
+            "team_strength_pre_missing", "role_pre", "transition_season",
+        ],
+    },
+    "lineup_complementarity": {
         "estimand": "additive_adjusted_focal_teammate_lineup_interaction",
         "feature_version": "lineup-pair-interaction-v1",
         "estimator": "possession_weighted_ridge_with_team_game_effects_and_player_membership_indicators_when_available",
@@ -193,7 +213,7 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
     if feature_version == FEATURE_VERSION:
         expected_features = DEFAULT_SPEC["features"]
         expected_teammate_features = DEFAULT_SPEC["teammate_exposure"]["features"]
-    elif feature_version == PREVIOUS_FEATURE_VERSION:
+    elif feature_version in {PREVIOUS_FEATURE_VERSION, PREVIOUS_POOLED_FEATURE_VERSION}:
         expected_features = DEFAULT_SPEC["features"]
         expected_teammate_features = DEFAULT_SPEC["teammate_exposure"]["features"]
     elif feature_version == LEGACY_FEATURE_VERSION:
@@ -227,7 +247,14 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
             continue
         if key not in teammate_spec or teammate_spec[key] != expected:
             return {"valid": False, "reason": f"Invalid teammate-exposure protocol field: {key}"}
-    if feature_version == FEATURE_VERSION:\n        architecture_status = validate_architecture_contract(spec.get("architecture"))\n        if not architecture_status.get("valid"):\n            return {"valid": False, "reason": str(architecture_status.get("reason"))}\n    complementarity_spec = spec.get("lineup_complementarity")
+    if feature_version == FEATURE_VERSION:\n        architecture_status = validate_architecture_contract(spec.get("architecture"))\n        if not architecture_status.get("valid"):\n            return {"valid": False, "reason": str(architecture_status.get("reason"))}\n    if feature_version == FEATURE_VERSION:
+        exit_spec = spec.get("teammate_exit_exposure")
+        if not isinstance(exit_spec, dict):
+            return {"valid": False, "reason": "Versioned teammate-exit estimand is missing"}
+        for key, expected in DEFAULT_SPEC["teammate_exit_exposure"].items():
+            if key not in exit_spec or exit_spec[key] != expected:
+                return {"valid": False, "reason": f"Invalid teammate-exit protocol field: {key}"}
+    complementarity_spec = spec.get("lineup_complementarity")
     if not isinstance(complementarity_spec, dict):
         return {"valid": False, "reason": "Versioned lineup-complementarity estimator is missing"}
     for key, expected in DEFAULT_SPEC["lineup_complementarity"].items():
@@ -281,6 +308,20 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         return {"valid": False, "reason": "Insufficient teammate-exposure passing transition seasons"}
     if teammate_validation.get("propensity_specification_sensitivity_passed") is not True:
         return {"valid": False, "reason": "Teammate-exposure propensity specification sensitivity gate failed"}
+    if feature_version == FEATURE_VERSION:
+        exit_validation = validation.get("teammate_exit_exposure")
+        if not isinstance(exit_validation, dict):
+            return {"valid": False, "reason": "Teammate-exit temporal validation report is missing"}
+        if int(exit_validation.get("temporal_folds") or 0) < required["minimum_temporal_folds"]:
+            return {"valid": False, "reason": "Insufficient teammate-exit temporal folds"}
+        if int(exit_validation.get("distinct_transition_seasons") or 0) < required["minimum_distinct_transition_seasons"]:
+            return {"valid": False, "reason": "Insufficient teammate-exit transition seasons"}
+        if int(exit_validation.get("validated_context_exit_cohorts") or 0) < required["minimum_distinct_context_roster_exit_cohorts"]:
+            return {"valid": False, "reason": "Insufficient validated teammate-exit context cohorts"}
+        if int(exit_validation.get("passed_folds") or 0) < required["minimum_passed_folds"]:
+            return {"valid": False, "reason": "Insufficient teammate-exit passing temporal folds"}
+        if exit_validation.get("propensity_specification_sensitivity_passed") is not True:
+            return {"valid": False, "reason": "Teammate-exit propensity specification sensitivity gate failed"}
     return {
         "valid": True,
         "model": MODEL_SLUG,
