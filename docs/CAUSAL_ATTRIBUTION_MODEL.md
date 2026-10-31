@@ -15,7 +15,7 @@ Model. It does not replace the canonical 1–100 BB-Rating outcome, and it does
 not turn descriptive team-context associations into causal evidence.
 
 This release versions the estimand, input contract, nuisance estimators,
-hyperparameters, statistical gates and validation policy. Version 1.3.0 keeps
+hyperparameters, statistical gates and validation policy. Version 1.4.0 keeps
 the model as a protocol rather than a global coefficient vector. Propensity and
 outcome nuisance regressions are fitted within the target cohort because
 treatment assignment and outcome relationships may vary materially by context.
@@ -240,9 +240,9 @@ evidence paths:
   conditional prediction. Its residual is not labelled an individual causal
   effect and is never calculated by subtracting the other component estimates.
 - **Same-team team-context decline:** separate ATT among players who remain at
-  the same club. Treatment is a relative team-context decline of at least 0.10
+  the same club. Treatment is a relative team-context decline of at least 0.10, with the focal player on the same canonical team in both the exposure and outcome transitions
   from the pre-treatment context window; controls have a change no worse than
-  -0.05. The intermediate grey zone is excluded. Baseline covariates are taken
+  -0.05. The intermediate grey zone is excluded. Players who changed clubs across either side of the exposure window are excluded, so a transfer is not mislabelled as a same-team context decline. Baseline covariates are taken
   before exposure and the BB-Rating outcome spans the subsequent season window.
   This estimand has its own expanding walk-forward cutoffs and C = 0.25, 0.5,
   1.0 sensitivity validation.
