@@ -842,7 +842,7 @@ def estimate_team_switch_att(
             release_status = "candidate_validation"
             expected_estimand = {
                 "team_switch": "average_treatment_effect_on_treated_team_switchers",
-                "teammate_exposure": "average_treatment_effect_on_treated_new_teammate_exposures",
+                "teammate_exposure": "average_treatment_effect_on_treated_focal_player_roster_exposures",
                 "team_context_decline": "average_treatment_effect_on_treated_team_context_decliners",
             }.get(treatment_label)
             if spec.get("estimand") != expected_estimand:
