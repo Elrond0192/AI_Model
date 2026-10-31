@@ -9,7 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-ARCHITECTURE_VERSION = "1.0.0"
+ARCHITECTURE_VERSION = "1.1.0"
 
 COMPONENTS: dict[str, dict[str, Any]] = {
     "individual_trajectory": {
@@ -21,20 +21,24 @@ COMPONENTS: dict[str, dict[str, Any]] = {
     },
     "team_context": {
         "role": "causal_cohort_estimand",
-        "estimand": "average_treatment_effect_on_treated_team_switchers",
-        "treatment": "team_switch",
+        "estimand": "average_treatment_effect_on_treated_same_team_context_decliners",
+        "treatment": "material_relative_team_context_decline_while_focal_player_stays",
+
         "outcome": "next_observed_season_change_in_canonical_bb_rating",
         "causal_claim": "conditional_on_identification_gates",
-        "interpretation": "Effect of the observed team transition package unless roster composition is separately held constant or identified.",
+        "interpretation": "Same-team change in team context; team transfers are handled only by the joint transition package.",
+
     },
     "roster_exposure": {
         "role": "causal_cohort_estimand",
-        "estimand": "average_treatment_effect_on_treated_focal_player_roster_exposures",
-        "treatment": "at_least_one_new_teammate_joins_while_focal_team_stays",
+        "estimand": "separate_pooled_arrival_and_exit_att_estimands",
+        "treatment": "at_least_one_new_teammate_arrives_or_at_least_one_existing_teammate_exits_while_focal_team_stays",
+
         "exposure_unit": "unique_focal_player_transition",
         "outcome": "next_observed_season_change_in_canonical_bb_rating",
         "causal_claim": "conditional_on_identification_gates",
-        "interpretation": "Pooled roster-change effect; named teammate estimates are secondary and never summed.",
+        "interpretation": "Arrival and exit effects are separate pooled ATT estimates; mixed join-and-exit transitions are not used to isolate exits, and effects are never summed.",
+
     },
     "lineup_complementarity": {
         "role": "supporting_observational_estimand",
@@ -45,11 +49,13 @@ COMPONENTS: dict[str, dict[str, Any]] = {
     },
     "joint_transition": {
         "role": "inseparable_package_estimand",
-        "estimand": "average_treatment_effect_on_treated_joint_team_and_roster_transition",
-        "treatment": "team_switch_and_roster_change_in_same_transition",
+        "estimand": "average_treatment_effect_on_treated_team_transition_package",
+        "treatment": "team_switch_including_the_concurrent_destination_roster_and_team_context_package",
+
         "outcome": "next_observed_season_change_in_canonical_bb_rating",
         "causal_claim": "conditional_on_joint_support_and_identification_gates",
-        "interpretation": "Combined move-package effect when separate team and roster effects are not identified.",
+        "interpretation": "The overall observed team-switch package effect; this reuses the team-switch cohort ATT and is never added to same-team context or roster ATT estimates.",
+
     },
 }
 
