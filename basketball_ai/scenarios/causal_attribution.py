@@ -845,6 +845,16 @@ def estimate_team_switch_att(
                 "teammate_exposure": "average_treatment_effect_on_treated_focal_player_roster_exposures",
                 "team_context_decline": "average_treatment_effect_on_treated_team_context_decliners",
             }.get(treatment_label)
+            if (
+                treatment_label == "teammate_exposure"
+                and spec.get("feature_version") in {
+                    "causal-team-switch-pre-treatment-v1",
+                    "causal-team-switch-pre-treatment-v2",
+                }
+            ):
+                # Existing promoted v1.1/v1.2 artifacts retain the named-teammate
+                # estimand until a v1.3 pooled roster-exposure candidate is promoted.
+                expected_estimand = "average_treatment_effect_on_treated_new_teammate_exposures"
             if spec.get("estimand") != expected_estimand:
                 return _unavailable("causal_model_estimand_mismatch")
         configured_c = (spec.get("hyperparameters") or {}).get("propensity_c", 0.5)
