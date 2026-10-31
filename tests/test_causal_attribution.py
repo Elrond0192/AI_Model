@@ -589,3 +589,97 @@ def test_teammate_exit_att_isolates_departures_and_excludes_mixed_or_team_switch
         "p1": 1, "p2": 1, "p3": 0, "p4": 0,
     }
     assert result["excluded_mixed_transitions"] == 2
+
+
+def test_pooled_teammate_exposure_requires_v1_3_or_newer_promoted_protocol(monkeypatch):
+    from basketball_ai.causal_model import protocol
+
+    spec = protocol.default_model_spec()
+    spec["feature_version"] = protocol.PREVIOUS_FEATURE_VERSION
+    teammate = spec["teammate_exposure"]
+    teammate["feature_version"] = protocol.PREVIOUS_FEATURE_VERSION
+    teammate["estimand"] = "average_treatment_effect_on_treated_new_teammate_exposures"
+    teammate["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
+    monkeypatch.setattr(protocol, "load_active_model", lambda: {
+        "model_version": "1.2.0",
+        "release_status": "promoted",
+        "spec": spec,
+    })
+
+    panel = pd.DataFrame({
+        "global_id": ["p1", "p2"],
+        "teammate_global_id": ["t1", "t1"],
+        "league_key": ["ITA1", "ITA1"],
+        "competition": ["RS", "RS"],
+        "treatment": [1, 0],
+        "outcome": [48.0, 52.0],
+        "baseline_bb_rating": [50.0, 50.0],
+        "pretrend_delta_bb_rating": [0.0, 0.0],
+        "pretrend_placebo_delta_bb_rating": [0.0, 0.0],
+        "minutes_pre": [25.0, 25.0],
+        "usage_pre": [0.2, 0.2],
+        "age_pre": [27.0, 27.0],
+        "team_strength_pre": [0.5, 0.5],
+        "transition_season": [2024, 2024],
+        "role_pre": ["forward", "forward"],
+        "team_pre_id": [10, 20],
+        "team_post_id": [10, 20],
+        "focal_team_changed": [False, False],
+    })
+
+    result = estimate_teammate_exposure_att(panel, teammate_global_id=None)
+
+    assert result["available"] is False
+    assert result["reason"] == "pooled_teammate_exposure_requires_promoted_v1_3_or_newer_protocol"
+
+
+def test_pooled_teammate_exposure_preserves_pooled_estimand_under_v1_3_release(monkeypatch):
+    from basketball_ai.causal_model import protocol
+
+    spec = protocol.default_model_spec()
+    spec["feature_version"] = protocol.PREVIOUS_POOLED_FEATURE_VERSION
+    spec["teammate_exposure"]["feature_version"] = protocol.PREVIOUS_POOLED_FEATURE_VERSION
+    monkeypatch.setattr(protocol, "load_active_model", lambda: {
+        "model_version": "1.3.0",
+        "release_status": "promoted",
+        "spec": spec,
+    })
+    calls = {}
+
+    def fake_impl(panel, **kwargs):
+        calls.update(kwargs)
+        return {
+            "available": True,
+            "effect_bb_rating_points": -1.5,
+            "confidence_interval_95": [-2.0, -1.0],
+            "diagnostics": {"rows": len(panel), "treated": 1, "control": 1},
+        }
+
+    monkeypatch.setattr(causal_attribution, "_estimate_team_switch_att_impl", fake_impl)
+    panel = pd.DataFrame({
+        "global_id": ["p1", "p2"],
+        "teammate_global_id": ["t1", "t1"],
+        "league_key": ["ITA1", "ITA1"],
+        "competition": ["RS", "RS"],
+        "treatment": [1, 0],
+        "outcome": [48.0, 52.0],
+        "baseline_bb_rating": [50.0, 50.0],
+        "pretrend_delta_bb_rating": [0.0, 0.0],
+        "pretrend_placebo_delta_bb_rating": [0.0, 0.0],
+        "minutes_pre": [25.0, 25.0],
+        "usage_pre": [0.2, 0.2],
+        "age_pre": [27.0, 27.0],
+        "team_strength_pre": [0.5, 0.5],
+        "transition_season": [2024, 2024],
+        "role_pre": ["forward", "forward"],
+        "team_pre_id": [10, 20],
+        "team_post_id": [10, 20],
+        "focal_team_changed": [False, False],
+    })
+
+    result = estimate_teammate_exposure_att(panel, teammate_global_id=None)
+
+    assert result["available"] is True
+    assert result["estimand"] == "average_treatment_effect_on_treated_focal_player_roster_exposures"
+    assert result["causal_model"]["feature_version"] == protocol.PREVIOUS_POOLED_FEATURE_VERSION
+    assert calls["treatment_label"] == "teammate_exposure"
