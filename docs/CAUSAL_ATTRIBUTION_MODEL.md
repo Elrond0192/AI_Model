@@ -2,13 +2,13 @@
 
 ## Purpose and boundary
 
-The Causal Attribution Model is a versioned causal-estimation protocol used to
-answer a narrow question: for a player whose BB-Rating changed after a team
-switch, what is the estimated average change associated with switching teams
-relative to comparable non-switchers? Separately, for a newly observed shared-team
-relationship, what is the cohort-level change associated with exposure to at least
-one new teammate relative to focal players without a new teammate? Both comparisons
-are restricted to comparable league, competition and transition-season cohorts.
+The Causal Attribution Model is a versioned protocol for separating a player's
+observed BB-Rating trajectory from contextual evidence. It evaluates the overall
+team-switch package, same-team context deterioration, pooled teammate arrivals,
+clean teammate exits, and player-pair lineup complementarity. The four ATT
+estimands are validated separately within comparable league, competition and
+transition-season cohorts; the individual trajectory is descriptive and lineup
+complementarity remains observational evidence.
 
 It is deliberately separate from BB-Rating calibration and the BB Prediction
 Model. It does not replace the canonical 1–100 BB-Rating outcome, and it does
@@ -240,9 +240,11 @@ evidence paths:
   conditional prediction. Its residual is not labelled an individual causal
   effect and is never calculated by subtracting the other component estimates.
 - **Same-team team-context decline:** separate ATT among players who remain at
-  the same club. Treatment is a relative team-context decline of at least 0.10, with the focal player on the same canonical team in both the exposure and outcome transitions
+  the same club. Treatment is a relative team-context decline of at least 0.10
   from the pre-treatment context window; controls have a change no worse than
-  -0.05. The intermediate grey zone is excluded. Players who changed clubs across either side of the exposure window are excluded, so a transfer is not mislabelled as a same-team context decline. Baseline covariates are taken
+  -0.05. The intermediate grey zone is excluded. Players who changed clubs
+  across either side of the exposure window are excluded, so a transfer is not
+  mislabelled as a same-team context decline. Baseline covariates are taken
   before exposure and the BB-Rating outcome spans the subsequent season window.
   This estimand has its own expanding walk-forward cutoffs and C = 0.25, 0.5,
   1.0 sensitivity validation.
