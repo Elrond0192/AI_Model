@@ -1344,6 +1344,18 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
     payload = result["result"]
     assert payload["causal_identification"] == "unavailable"
     assert payload["causal_effect"] is None
+    causal_report = payload["causal_attribution_model"]
+    assert set(causal_report["components"]) == {
+        "individual_trajectory",
+        "team_context",
+        "roster_exposure",
+        "lineup_complementarity",
+        "joint_transition",
+    }
+    assert causal_report["components"]["lineup_complementarity"]["result"]["available"] is True
+    assert causal_report["components"]["lineup_complementarity"]["result"]["causal_claim"] is False
+    assert causal_report["components"]["joint_transition"]["result"]["available"] is False
+    assert causal_report["decomposition"]["status"] == "not_additive"
     assert payload["association"]["bb_rating_vs_team_context_correlation"] is not None
     assert payload["association"]["adjusted"]["status"] == "insufficient_history"
     assert payload["association"]["adjusted"]["controls"] == [
@@ -1397,6 +1409,9 @@ def test_causal_team_effect_uses_canonical_bb_rating_and_controls_role_minutes_u
     assert absent_lineup["teammate_associations"] == []
     assert absent_lineup["pair_complementarity_model"] == []
     assert result_without_lineups["result"]["causal_effect"] is None
+    assert result_without_lineups["result"]["causal_attribution_model"]["components"][
+        "lineup_complementarity"
+    ]["result"]["available"] is False
 
 
 def test_player_intelligence_composes_shooting_and_defensive_evidence_bundles():
