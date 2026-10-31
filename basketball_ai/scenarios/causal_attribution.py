@@ -177,7 +177,7 @@ def _estimate_team_switch_att_impl(
     if not isinstance(panel, pd.DataFrame) or panel.empty:
         result = _unavailable("causal_panel_empty")
         result["estimand"] = (
-            "average_treatment_effect_on_treated_team_context_decliners"
+            "average_treatment_effect_on_treated_same_team_context_decliners"
             if treatment_label == "team_context_decline"
             else "average_treatment_effect_on_treated_focal_player_roster_exposures"
             if treatment_label == "teammate_exposure"
@@ -709,7 +709,7 @@ def _estimate_team_switch_att_impl(
         return {
             "available": True,
             "estimand": (
-                "average_treatment_effect_on_treated_team_context_decliners"
+                "average_treatment_effect_on_treated_same_team_context_decliners"
                 if treatment_label == "team_context_decline"
                 else "average_treatment_effect_on_treated_focal_player_roster_exposures"
                 if treatment_label == "teammate_exposure"
@@ -880,7 +880,7 @@ def estimate_team_switch_att(
                 "team_switch": "average_treatment_effect_on_treated_team_switchers",
                 "teammate_exposure": "average_treatment_effect_on_treated_focal_player_roster_exposures",
                 "teammate_exit_exposure": "average_treatment_effect_on_treated_focal_player_teammate_exit_exposures",
-                "team_context_decline": "average_treatment_effect_on_treated_team_context_decliners",
+                "team_context_decline": "average_treatment_effect_on_treated_same_team_context_decliners",
             }.get(treatment_label)
             if (
                 treatment_label == "teammate_exposure"
@@ -908,6 +908,10 @@ def estimate_team_switch_att(
                 "minutes_pre_missing", "usage_pre_missing", "age_pre_missing"
             }.intersection(spec.get("features") or [])),
         )
+        # Keep the active protocol estimand on both successful and unavailable
+        # results; the low-level estimator's generic fallback label must not
+        # leak a team-switch estimand for another causal component.
+        result["estimand"] = str(spec.get("estimand") or result.get("estimand"))
         result["causal_model"] = {
             "name": "BBallstat Causal Attribution Model",
             "version": model_version,
