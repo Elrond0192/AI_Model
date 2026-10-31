@@ -285,7 +285,11 @@ def _validate_teammate_exit_exposure(
             arrivals = pd.to_numeric(
                 panel["roster_new_teammates"], errors="coerce"
             )
-            eligible = departures.notna() & arrivals.notna() & (
+            stable_team = panel["focal_team_changed"].map(
+                lambda value: value is False
+                or str(value).strip().casefold() in {"false", "0", "no"}
+            )
+            eligible = stable_team & departures.notna() & arrivals.notna() & (
                 ((departures > 0) & (arrivals == 0))
                 | ((departures == 0) & (arrivals == 0))
             )
