@@ -467,3 +467,34 @@ def test_protocol_keeps_v1_3_pooled_arrival_release_backward_compatible():
     status = validate_model_artifact(artifact)
     assert status["valid"] is True
     assert status["feature_version"] == pooled_feature_version
+
+
+def test_same_team_context_decline_excludes_context_changes_that_coincide_with_a_team_move():
+    import pandas as pd
+
+    from basketball_ai.causal_model.training import _prepare_team_context_decline_panel
+
+    panel = pd.DataFrame({
+        "global_id": ["same-decline", "team-move-decline", "same-control"],
+        "team_changed": [False, False, "False"],
+        "team_context_change_before_outcome": [-0.15, -0.20, -0.01],
+        "context_team_pre_id": [10, 20, 30],
+        "context_team_post_id": [10, 21, 30],
+        "context_baseline_bb_rating": [50.0, 50.0, 50.0],
+        "context_outcome": [45.0, 40.0, 52.0],
+        "context_minutes_pre": [25.0] * 3,
+        "context_usage_pre": [0.2] * 3,
+        "context_age_pre": [27.0] * 3,
+        "context_team_strength_pre": [0.5] * 3,
+        "context_role_pre": ["forward"] * 3,
+        "context_pretrend_placebo_delta_bb_rating": [0.0] * 3,
+        "transition_season": [2024] * 3,
+    })
+
+    cohort = _prepare_team_context_decline_panel(panel)
+
+    assert cohort["global_id"].tolist() == ["same-decline", "same-control"]
+    assert cohort.set_index("global_id")["treatment"].to_dict() == {
+        "same-decline": 1,
+        "same-control": 0,
+    }
