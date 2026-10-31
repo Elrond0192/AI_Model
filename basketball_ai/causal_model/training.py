@@ -426,7 +426,7 @@ def train_causal_attribution_candidate(
         "transition_seasons": list(transitions_by_year.values()),
         "gate_failures": failures,
         "teammate_exposure": {
-            "method": "named_teammate_historical_transition_cohort_temporal_validation",
+            "method": "pooled_focal_player_roster_exposure_temporal_validation",
             "temporal_folds": int(teammate_temporal_folds),
             "validation_cutoffs": int(teammate_temporal_folds),
             "distinct_transition_seasons": int(distinct_teammate_transition_seasons),
