@@ -22,7 +22,7 @@ COMPONENTS: dict[str, dict[str, Any]] = {
     "team_context": {
         "role": "causal_cohort_estimand",
         "estimand": "average_treatment_effect_on_treated_same_team_context_decliners",
-        "treatment": "material_relative_team_context_decline_while_focal_player_stays",
+        "treatment": "material_relative_team_context_decline_while_focal_player_stays_with_same_team_identity_in_exposure_and_outcome_windows",
 
         "outcome": "cumulative_canonical_bb_rating_change_from_t_minus_2_to_t",
         "exposure_window": "relative_team_context_decline_from_t_minus_2_to_t_minus_1",
