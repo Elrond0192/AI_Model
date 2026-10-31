@@ -171,7 +171,7 @@ def test_teammate_estimator_uses_promoted_teammate_estimand(monkeypatch):
     )
     assert result["available"] is True
     assert result["causal_model"]["version"] == "1.0.8"
-    assert result["causal_model"]["estimand"] == "average_treatment_effect_on_treated_new_teammate_exposures"
+    assert result["causal_model"]["estimand"] == "average_treatment_effect_on_treated_focal_player_roster_exposures"
     assert calls["treatment_label"] == "teammate_exposure"
     assert calls["propensity_c"] == 0.5
 
