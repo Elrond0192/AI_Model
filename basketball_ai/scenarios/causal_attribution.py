@@ -846,19 +846,20 @@ def estimate_team_switch_att(
             }:
                 nested = base_spec.get(treatment_label)
                 if not isinstance(nested, dict):
-                    # Older promoted releases predate some fixed component
-                    # estimands. Use the current built-in contract rather than
-                    # silently borrowing a different component's treatment.
-                    builtin_spec = default_model_spec()
-                    nested = builtin_spec.get(treatment_label)
-                    if not isinstance(nested, dict):
-                        return _unavailable("causal_protocol_missing_" + treatment_label)
-                    base_spec = builtin_spec
-                    model_version = "builtin-" + str(builtin_spec.get("version", "current"))
-                    release_status = "builtin_component_protocol"
-                else:
-                    model_version = active["model_version"]
-                    release_status = active["release_status"]
+                    return _unavailable(
+                        "causal_release_does_not_include_" + treatment_label
+                    )
+                if treatment_label in {"teammate_exit_exposure", "team_context_decline"}:
+                    if (
+                        active.get("release_status") != "promoted"
+                        or base_spec.get("feature_version")
+                        != "causal-five-component-attribution-v4"
+                    ):
+                        return _unavailable(
+                            treatment_label + "_requires_promoted_causal_attribution_v1_4_release"
+                        )
+                model_version = active["model_version"]
+                release_status = active["release_status"]
                 spec = {**base_spec, **nested}
             else:
                 return _unavailable("unsupported_treatment_protocol:" + treatment_label)
