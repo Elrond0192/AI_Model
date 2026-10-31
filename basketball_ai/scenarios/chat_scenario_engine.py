@@ -693,22 +693,22 @@ class ChatScenarioEngine:
                 },
                 "joint_transition": {
                     "available": bool(
-                        focal_team_changed and cohort_switch_estimate.get("available")
+                        focal_team_changed is True and cohort_switch_estimate.get("available")
                     ),
                     "status": (
                         "available"
-                        if focal_team_changed and cohort_switch_estimate.get("available")
+                        if focal_team_changed is True and cohort_switch_estimate.get("available")
                         else "not_applicable"
-                        if not focal_team_changed
+                        if focal_team_changed is False
                         else "insufficient_evidence"
                     ),
                     "effect": (
                         cohort_switch_estimate.get("effect_bb_rating_points")
-                        if focal_team_changed else None
+                        if focal_team_changed is True else None
                     ),
                     "confidence_interval_95": (
                         cohort_switch_estimate.get("confidence_interval_95")
-                        if focal_team_changed else None
+                        if focal_team_changed is True else None
                     ),
                     "cohort_estimate": cohort_switch_estimate,
                     "interpretation": (
