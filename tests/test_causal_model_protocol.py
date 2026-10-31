@@ -364,3 +364,20 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
     assert artifact["validation"]["propensity_specification_sensitivity_status"] == "not_evaluable"
     assert validate_model_artifact(artifact)["valid"] is False
     assert not (tmp_path / "candidates" / "causal-attribution").exists()
+
+
+def test_protocol_keeps_v1_2_named_teammate_release_backward_compatible():
+    artifact = _passing_artifact()
+    artifact["model_version"] = "1.2.0"
+    previous_feature_version = "causal-team-switch-pre-treatment-v2"
+    artifact["feature_version"] = previous_feature_version
+    artifact["spec"]["feature_version"] = previous_feature_version
+    teammate = artifact["spec"]["teammate_exposure"]
+    teammate["feature_version"] = previous_feature_version
+    teammate["estimand"] = "average_treatment_effect_on_treated_new_teammate_exposures"
+    teammate["treatment"] = "new_teammate_joins_focal_team_while_focal_team_stays_constant"
+    teammate.pop("exposure_unit", None)
+
+    status = validate_model_artifact(artifact)
+    assert status["valid"] is True
+    assert status["feature_version"] == previous_feature_version
