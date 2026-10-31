@@ -838,6 +838,10 @@ def estimate_team_switch_att(
             active = load_active_model()
             base_spec = active["spec"]
             if treatment_label == "team_switch":
+                if active.get("release_status") != "promoted":
+                    return _unavailable(
+                        "team_switch_requires_promoted_causal_attribution_release"
+                    )
                 spec = base_spec
                 model_version = active["model_version"]
                 release_status = active["release_status"]
@@ -1320,6 +1324,13 @@ def estimate_teammate_exposure_att(
             )
             active = load_active_model()
             base = active["spec"]
+            if active.get("release_status") != "promoted":
+                return _unavailable(
+                    "teammate_exposure_requires_promoted_causal_attribution_release",
+                    rows=len(frame),
+                    treated=int(pd.to_numeric(frame["treatment"], errors="coerce").eq(1).sum()),
+                    control=int(pd.to_numeric(frame["treatment"], errors="coerce").eq(0).sum()),
+                )
             if pooled_roster_exposure and base.get("feature_version") not in {
                 FEATURE_VERSION, PREVIOUS_POOLED_FEATURE_VERSION
             }:
