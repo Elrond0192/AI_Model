@@ -836,6 +836,16 @@ def test_causal_team_effect_exposes_historical_rating_failure_reasons():
     )
     assert "2023:" in payload["player_specific_team_attribution"]["reason"]
     assert "2024:" in payload["player_specific_team_attribution"]["reason"]
+    causal_report = payload["causal_attribution_model"]
+    assert set(causal_report["components"]) == {
+        "individual_trajectory",
+        "team_context",
+        "roster_exposure",
+        "lineup_complementarity",
+        "joint_transition",
+    }
+    assert causal_report["decomposition"]["status"] == "not_additive"
+    assert causal_report["decomposition"]["sum_of_effects"] is None
 
 
 def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
@@ -1527,8 +1537,39 @@ def test_player_intelligence_composes_causal_team_effect_as_observational():
     )
     assert set(result["result"]["analyses"]) == {"causal_team_effect", "model_evidence"}
     analysis = result["result"]["analyses"]["causal_team_effect"]
-    assert analysis["result"]["causal_identification"] == "unavailable"
+    assert analysis["result"]["causal_identification"] in {
+        "unavailable", "component_level_evidence"
+    }
     assert analysis["result"]["causal_effect"] is None
+    causal_report = analysis["result"]["causal_attribution_model"]
+    assert causal_report["architecture_version"]
+    assert set(causal_report["components"]) == {
+        "individual_trajectory",
+        "team_context",
+        "roster_exposure",
+        "lineup_complementarity",
+        "joint_transition",
+    }
+    assert causal_report["components"]["individual_trajectory"]["contract"]["causal_claim"] is False
+    assert causal_report["components"]["lineup_complementarity"]["result"]["causal_claim"] is False
+    assert causal_report["decomposition"]["status"] == "not_additive"
+    assert causal_report["decomposition"]["individual_residual"] is None
+
+
+def test_player_intelligence_current_level_keeps_player_competition_separate_from_causal_analysis():
+    result = _engine().evaluate(
+        {
+            "scenario": "player_intelligence",
+            "season": 2024,
+            "competition": "RS",
+            "parameters": {"question_key": "current_level"},
+        },
+        [1], [], 10, None,
+    )
+    analyses = result["result"]["analyses"]
+    assert "player_competition" in analyses
+    assert analyses["player_competition"]["result"]["player"]
+    assert "causal_attribution_model" not in analyses["player_competition"]["result"]
 
 
 def test_player_intelligence_rejects_unknown_question_key():
