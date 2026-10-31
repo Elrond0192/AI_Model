@@ -81,9 +81,25 @@ DEFAULT_SPEC: dict[str, Any] = {
         "minimum_distinct_context_season_cohorts": 8,
         "minimum_distinct_context_teammate_cohorts": 8,
         "minimum_distinct_context_roster_exit_cohorts": 8,
+        "minimum_distinct_context_team_decline_cohorts": 8,
         "minimum_passed_folds": 3,
         "maximum_propensity_specification_effect_spread_bb_rating_points": 3.0,
         "propensity_sensitivity_c_values": [0.25, 0.5, 1.0],
+    },
+    "team_context_decline": {
+        "estimand": "average_treatment_effect_on_treated_same_team_context_decliners",
+        "treatment": "same_team_context_score_decline_from_t_minus_2_to_t_minus_1_at_least_0.10",
+        "feature_version": FEATURE_VERSION,
+        "estimator": "doubly_robust_AIPW_ATT",
+        "exposure_unit": "unique_focal_player_transition_same_team_context_decline",
+        "target": "cumulative_canonical_bb_rating_change_from_t_minus_2_to_t",
+        "target_scale": [1, 100],
+        "features": [
+            "baseline_bb_rating", "minutes_pre", "minutes_pre_missing",
+            "usage_pre", "usage_pre_missing", "age_pre", "age_pre_missing",
+            "team_strength_pre", "team_strength_pre_missing",
+            "role_pre", "transition_season",
+        ],
     },
     "teammate_exposure": {
         "estimand": "average_treatment_effect_on_treated_focal_player_roster_exposures",
@@ -231,6 +247,13 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         return {"valid": False, "reason": "Causal outcome definition is incompatible"}
     if spec.get("features") != expected_features:
         return {"valid": False, "reason": "Causal pre-treatment feature contract is incompatible"}
+    if feature_version == FEATURE_VERSION:
+        context_spec = spec.get("team_context_decline")
+        if not isinstance(context_spec, dict):
+            return {"valid": False, "reason": "Versioned same-team context-decline estimand is missing"}
+        for key, expected in DEFAULT_SPEC["team_context_decline"].items():
+            if key not in context_spec or context_spec[key] != expected:
+                return {"valid": False, "reason": f"Invalid team-context decline protocol field: {key}"}
     teammate_spec = spec.get("teammate_exposure")
     if not isinstance(teammate_spec, dict):
         return {"valid": False, "reason": "Versioned teammate-exposure estimand is missing"}
@@ -299,6 +322,20 @@ def validate_model_artifact(artifact: Any) -> dict[str, Any]:
         return {"valid": False, "reason": "Insufficient passing temporal folds"}
     if validation.get("propensity_specification_sensitivity_passed") is not True:
         return {"valid": False, "reason": "Team-switch propensity specification sensitivity gate failed"}
+    if feature_version == FEATURE_VERSION:
+        context_validation = validation.get("team_context_decline")
+        if not isinstance(context_validation, dict):
+            return {"valid": False, "reason": "Team-context decline temporal validation report is missing"}
+        if int(context_validation.get("temporal_folds") or 0) < required["minimum_temporal_folds"]:
+            return {"valid": False, "reason": "Insufficient team-context decline temporal folds"}
+        if int(context_validation.get("distinct_transition_seasons") or 0) < required["minimum_distinct_transition_seasons"]:
+            return {"valid": False, "reason": "Insufficient team-context decline transition seasons"}
+        if int(context_validation.get("validated_context_decline_cohorts") or 0) < required["minimum_distinct_context_team_decline_cohorts"]:
+            return {"valid": False, "reason": "Insufficient validated team-context decline cohorts"}
+        if int(context_validation.get("passed_folds") or 0) < required["minimum_passed_folds"]:
+            return {"valid": False, "reason": "Insufficient team-context decline passing temporal folds"}
+        if context_validation.get("propensity_specification_sensitivity_passed") is not True:
+            return {"valid": False, "reason": "Team-context decline propensity specification sensitivity gate failed"}
     teammate_validation = validation.get("teammate_exposure")
     if not isinstance(teammate_validation, dict):
         return {"valid": False, "reason": "Teammate-exposure temporal validation report is missing"}
