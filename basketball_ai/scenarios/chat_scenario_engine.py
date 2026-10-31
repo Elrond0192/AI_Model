@@ -3543,9 +3543,20 @@ class ChatScenarioEngine:
                         context_delta_values = pd.to_numeric(
                             context_panel["team_context_change_before_outcome"], errors="coerce"
                         )
-                        stayers = ~context_panel["team_changed"].fillna(True).astype(bool)
+                        stayers = context_panel["team_changed"].map(
+                            lambda value: value is False
+                            or str(value).strip().casefold() in {"false", "0", "no"}
+                        )
+                        same_context_team = (
+                            context_panel["context_team_pre_id"].notna()
+                            & context_panel["context_team_post_id"].notna()
+                            & (
+                                context_panel["context_team_pre_id"].astype(str).str.strip().str.casefold()
+                                == context_panel["context_team_post_id"].astype(str).str.strip().str.casefold()
+                            )
+                        )
                         context_eligible = (
-                            stayers & context_delta_values.notna()
+                            stayers & same_context_team & context_delta_values.notna()
                             & ((context_delta_values <= -0.10) | (context_delta_values >= -0.05))
                         )
                         context_panel = context_panel.loc[context_eligible].copy()
