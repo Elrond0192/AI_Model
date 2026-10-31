@@ -78,8 +78,11 @@ def test_team_switch_att_uses_change_score_and_requires_pretrend_placebo_in_stri
     panel["team_post_id"] = np.arange(len(panel)) % 37
 
     result = estimate_team_switch_att(
-        panel, require_pretrend_validation=True, focus_global_id="p0"
-    , model_spec=_candidate_spec())
+        panel,
+        require_pretrend_validation=True,
+        focus_global_id="p0",
+        model_spec=_candidate_spec(),
+    )
 
     assert result["available"] is True, result
     assert result["estimator"] == "doubly_robust_ATT_on_BB_Rating_change"
@@ -155,7 +158,10 @@ def test_teammate_exposure_att_requires_explicit_panel_contract():
     panel["competition"] = "RS"
     panel["focal_team_changed"] = False
     result = estimate_teammate_exposure_att(panel, teammate_global_id="TEAMMATE-X", model_spec=_candidate_spec())
-    assert result["estimand"] == "observational_teammate_exposure_ATT"
+    assert result["estimand"] == "secondary_named_teammate_exposure_ATT"
+    assert result["primary_estimand"] == (
+        "average_treatment_effect_on_treated_focal_player_roster_exposures"
+    )
     assert result["teammate_global_id"] == "TEAMMATE-X"
     assert result["identification"] in {"observational_assumptions_required", "unavailable"}
     assert any("not the named focal player's individual causal effect" in item for item in result["limitations"])
