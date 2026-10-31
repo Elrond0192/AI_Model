@@ -34,6 +34,14 @@ def _passing_artifact():
                 "propensity_specification_sensitivity_passed": True,
                 "gate_failures": [],
             },
+            "teammate_exit_exposure": {
+                "temporal_folds": 5,
+                "distinct_transition_seasons": 5,
+                "passed_folds": 3,
+                "validated_context_exit_cohorts": 8,
+                "propensity_specification_sensitivity_passed": True,
+                "gate_failures": [],
+            },
         },
     }
 
@@ -267,6 +275,32 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
                     })
             return pd.DataFrame(rows)
 
+        def _build_roster_context_causal_panel(self, _league, _competition, through_season):
+            rows = []
+            for year in range(current_year - 8, through_season + 1):
+                for focal_index in range(100):
+                    rows.append({
+                        "global_id": f"exit-{year}-{focal_index}",
+                        "transition_season": year,
+                        "roster_departed_teammates": 1 if focal_index < 40 else 0,
+                        "roster_new_teammates": 0,
+                        "focal_team_changed": False,
+                    })
+            return pd.DataFrame(rows)
+
+        def _build_roster_context_causal_panel(self, _league, _competition, through_season):
+            rows = []
+            for year in range(current_year - 8, through_season + 1):
+                for focal_index in range(100):
+                    rows.append({
+                        "global_id": f"exit-{year}-{focal_index}",
+                        "transition_season": year,
+                        "roster_departed_teammates": 1 if focal_index < 40 else 0,
+                        "roster_new_teammates": 0,
+                        "focal_team_changed": False,
+                    })
+            return pd.DataFrame(rows)
+
     team_panel_sizes = []
 
     def fake_estimator(_panel, **kwargs):
@@ -288,6 +322,7 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
 
     monkeypatch.setattr(training, "estimate_team_switch_att", fake_team_switch_estimator)
     monkeypatch.setattr(training, "estimate_teammate_exposure_att", fake_estimator)
+    monkeypatch.setattr(training, "estimate_teammate_exit_att", fake_estimator)
 
     result = training.train_causal_attribution_candidate(
         {"player_stats": stats},
@@ -356,6 +391,7 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
     monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
     monkeypatch.setattr(training, "estimate_team_switch_att", unavailable_estimator)
     monkeypatch.setattr(training, "estimate_teammate_exposure_att", unavailable_estimator)
+    monkeypatch.setattr(training, "estimate_teammate_exit_att", unavailable_estimator)
 
     result = training.train_causal_attribution_candidate(
         {"player_stats": stats},
