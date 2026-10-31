@@ -89,22 +89,23 @@ def _validate_teammate_exit_exposure(
             )
             if not isinstance(panel, pd.DataFrame) or panel.empty:
                 continue
+            exit_columns = {
+                "global_id", "transition_season", "roster_departed_teammates",
+                "roster_new_teammates", "focal_team_changed",
+            }
+            if not exit_columns.issubset(panel.columns):
+                continue
             panel = panel[
                 pd.to_numeric(panel["transition_season"], errors="coerce") <= int(cutoff)
             ].copy()
             if panel.empty:
                 continue
 
-            observed_transition_seasons.update(
-                int(value) for value in pd.to_numeric(
-                    panel["transition_season"], errors="coerce"
-                ).dropna().tolist()
-            )
             departures = pd.to_numeric(
-                panel.get("roster_departed_teammates"), errors="coerce"
+                panel["roster_departed_teammates"], errors="coerce"
             )
             arrivals = pd.to_numeric(
-                panel.get("roster_new_teammates"), errors="coerce"
+                panel["roster_new_teammates"], errors="coerce"
             )
             eligible = departures.notna() & arrivals.notna() & (
                 ((departures > 0) & (arrivals == 0))
@@ -113,10 +114,15 @@ def _validate_teammate_exit_exposure(
             cohort = panel.loc[eligible].copy()
             if cohort.empty:
                 continue
+            cohort = cohort.drop_duplicates(["global_id", "transition_season"], keep="last")
+            observed_transition_seasons.update(
+                int(value) for value in pd.to_numeric(
+                    cohort["transition_season"], errors="coerce"
+                ).dropna().tolist()
+            )
             cohort["treatment"] = (
                 pd.to_numeric(cohort["roster_departed_teammates"], errors="coerce") > 0
             ).astype(int)
-            cohort = cohort.drop_duplicates(["global_id", "transition_season"], keep="last")
             raw_treated = int(cohort["treatment"].eq(1).sum())
             raw_control = int(cohort["treatment"].eq(0).sum())
             if (
