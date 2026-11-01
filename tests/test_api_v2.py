@@ -174,3 +174,48 @@ def test_parse_allowed_origins_modes(monkeypatch):
     assert main_mod._parse_allowed_origins() == [
         "https://one.example", "https://two.example"
     ]
+
+def test_additional_api_key_authenticates_service_but_cannot_restart(monkeypatch):
+    monkeypatch.setenv("API_ENV", "development")
+    monkeypatch.setenv("API_KEY", "production-primary-key-123456789")
+    monkeypatch.setenv(
+        "API_ADDITIONAL_KEYS",
+        json.dumps(["staging-service-key-123456789"]),
+    )
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    from basketball_ai.api.main import create_app
+
+    client = TestClient(create_app())
+    payload = {
+        "player_global_id": "p1",
+        "source_season": 2025,
+        "source_league": "ITA1",
+        "source_competition": "RS",
+        "target_league": "ITA1",
+        "target_competition": "RS",
+    }
+    accepted = client.post(
+        "/api/v2/bb-rating-prediction/player",
+        json=payload,
+        headers={"X-API-Key": "staging-service-key-123456789"},
+    )
+    assert accepted.status_code in {200, 503}
+
+    restart = client.post(
+        "/internal/restart",
+        headers={"X-API-Key": "staging-service-key-123456789"},
+    )
+    assert restart.status_code == 401
+
+
+def test_production_security_accepts_additional_key(monkeypatch):
+    import basketball_ai.api.main as main_mod
+
+    monkeypatch.setenv("API_ENV", "production")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://wordpress.example")
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.setenv("API_ADDITIONAL_KEYS", '["staging-service-key-123456789"]')
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    monkeypatch.setattr(main_mod, "SLOWAPI_AVAILABLE", True)
+    main_mod._validate_production_security()
+
