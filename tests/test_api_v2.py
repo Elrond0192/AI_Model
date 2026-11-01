@@ -25,6 +25,7 @@ def test_production_requires_service_auth(monkeypatch):
     monkeypatch.setenv("ALLOWED_ORIGINS", "https://wordpress.example")
     monkeypatch.delenv("JWT_SECRET", raising=False)
     monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("API_ADDITIONAL_KEYS", raising=False)
     monkeypatch.setattr(main_mod, "SLOWAPI_AVAILABLE", True)
 
     try:
