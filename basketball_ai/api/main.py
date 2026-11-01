@@ -519,7 +519,7 @@ def create_app() -> FastAPI:
             return await call_next(request)
 
         jwt_secret = os.environ.get("JWT_SECRET", "").strip()
-        api_keys = _configured_service_api_keys()
+        api_keys = [] if jwt_secret else _configured_service_api_keys()
 
         if jwt_secret:
             if request.headers.get("X-API-Key"):
