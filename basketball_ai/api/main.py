@@ -63,6 +63,32 @@ def _parse_allowed_origins() -> List[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
+def _configured_service_api_keys() -> list[str]:
+    """Return the primary service key plus explicitly configured additional keys.
+
+    API_ADDITIONAL_KEYS is a JSON array. Additional keys authenticate normal
+    service endpoints only; privileged internal operations continue to require
+    the primary API_KEY.
+    """
+    keys: list[str] = []
+    primary = os.environ.get("API_KEY", "").strip()
+    if primary:
+        keys.append(primary)
+
+    raw = os.environ.get("API_ADDITIONAL_KEYS", "").strip()
+    if raw:
+        try:
+            entries = _json.loads(raw)
+        except Exception as exc:
+            raise RuntimeError("API_ADDITIONAL_KEYS must be a JSON array") from exc
+        if not isinstance(entries, list) or any(not isinstance(item, str) for item in entries):
+            raise RuntimeError("API_ADDITIONAL_KEYS must be a JSON array of strings")
+        keys.extend(item.strip() for item in entries if item.strip())
+
+    # Preserve order while avoiding redundant comparisons.
+    return list(dict.fromkeys(keys))
+
+
 def _empty_data() -> Dict[str, Any]:
     import pandas as pd
 
@@ -340,8 +366,8 @@ def _validate_production_security() -> None:
         raise RuntimeError("ALLOWED_ORIGINS is required when API_ENV=production")
     if not SLOWAPI_AVAILABLE:
         raise RuntimeError("slowapi is required when API_ENV=production")
-    if not os.environ.get("JWT_SECRET", "").strip() and not os.environ.get("API_KEY", "").strip():
-        raise RuntimeError("JWT_SECRET or API_KEY is required when API_ENV=production")
+    if not os.environ.get("JWT_SECRET", "").strip() and not _configured_service_api_keys():
+        raise RuntimeError("JWT_SECRET, API_KEY or API_ADDITIONAL_KEYS is required when API_ENV=production")
 
 
 @asynccontextmanager
@@ -493,7 +519,7 @@ def create_app() -> FastAPI:
             return await call_next(request)
 
         jwt_secret = os.environ.get("JWT_SECRET", "").strip()
-        api_key = os.environ.get("API_KEY", "").strip()
+        api_keys = _configured_service_api_keys()
 
         if jwt_secret:
             if request.headers.get("X-API-Key"):
@@ -508,9 +534,9 @@ def create_app() -> FastAPI:
             request.state.tenant_id = payload.get("tenant_id", "default")
             request.state.current_user = payload.get("sub", "")
             request.state.current_role = payload.get("role", "")
-        elif api_key:
+        elif api_keys:
             supplied = request.headers.get("X-API-Key", "")
-            if not supplied or not hmac.compare_digest(supplied, api_key):
+            if not supplied or not any(hmac.compare_digest(supplied, candidate) for candidate in api_keys):
                 return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Invalid or missing X-API-Key header"})
             request.state.tenant_id = "default"
             request.state.current_user = "service"
