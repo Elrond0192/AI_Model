@@ -31,7 +31,7 @@ def test_production_requires_service_auth(monkeypatch):
     try:
         main_mod._validate_production_security()
     except RuntimeError as exc:
-        assert "JWT_SECRET or API_KEY" in str(exc)
+        assert "JWT_SECRET" in str(exc) and "API_ADDITIONAL_KEYS" in str(exc)
     else:
         raise AssertionError("production API accepted an unauthenticated configuration")
 
