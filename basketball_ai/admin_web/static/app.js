@@ -10,6 +10,12 @@ if(new URLSearchParams(window.location.search).get('login')==='failed'){
 }
 
 function esc(v){return String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));}
+function runtimeStatusMeta(value,diagnosticsAvailable){
+  if(diagnosticsAvailable!==true)return {label:'Unavailable',markup:'<span class="dot yellow"></span>diagnostics unavailable'};
+  if(value===true)return {label:'Loaded',markup:'<span class="dot green"></span>Loaded'};
+  if(value===false)return {label:'Not loaded',markup:'<span class="dot red"></span>Not loaded'};
+  return {label:'Unknown',markup:'<span class="dot yellow"></span>status unknown'};
+}
 function cookie(name){const p=document.cookie.split('; ').find(x=>x.startsWith(name+'='));return p?decodeURIComponent(p.split('=').slice(1).join('=')):'';}
 function fmt(v,d=3){if(v===null||v===undefined||v===''||Number.isNaN(Number(v)))return '—';return Number(v).toFixed(d);}
 function fmtInt(v){if(v===null||v===undefined)return '—';return new Intl.NumberFormat('it-IT',{notation:Number(v)>=1000000?'compact':'standard',maximumFractionDigits:1}).format(Number(v));}
@@ -309,13 +315,15 @@ async function renderBBRating(){
   const data=await api('/admin-api/bb-rating');
   const health=await api('/admin-api/api-health');
   const u=data.uncertainty||{},ds=data.dataset||{},v=data.validation||{},f=data.files||{},j=data.job||{},apiBB=health.bb_rating||{};
+  const apiEngineStatus=runtimeStatusMeta(apiBB.loaded,apiBB.diagnostics_available);
+  const apiUncertaintyStatus=runtimeStatusMeta(apiBB.uncertainty_loaded,apiBB.diagnostics_available);
   $('#top-bb-rating').textContent=data.bb_rating_version?'v'+esc(data.bb_rating_version):'—';
 
   $('#bb-rating-kpis').innerHTML=[
     kpi('◆','BB-Rating',data.bb_rating_version?'v'+data.bb_rating_version:'—',data.ready?'<span class="dot green"></span>Ready':'<span class="dot yellow"></span>Artifact da verificare','violet'),
     kpi('◎','Calibration',data.calibration_version?'v'+data.calibration_version:'—',data.ready?'<span class="dot green"></span>Report disponibile':'<span class="dot yellow"></span>Non disponibile','orange'),
     kpi('▥','Dataset',fmtInt(ds.rows),ds.players!=null?'<span>'+fmtInt(ds.players)+' giocatori</span>':'<span>righe calibration</span>','green'),
-    kpi('◌','Uncertainty',u.status||'—',apiBB.uncertainty_loaded?'<span class="dot green"></span>Loaded by API':'<span class="dot red"></span>Not loaded','orange')
+    kpi('◌','Uncertainty',u.status||'—',apiUncertaintyStatus.markup,'orange')
   ].join('');
 
   const readyClass=data.ready?'ok':'warning';
@@ -329,8 +337,8 @@ async function renderBBRating(){
   $('#bb-rating-runtime').innerHTML=summaryRows([
     ['BB-Rating version',data.bb_rating_version||'—'],
     ['Calibration version',data.calibration_version||'—'],
-    ['API engine',apiBB.loaded?'Loaded':'Not loaded'],
-    ['API uncertainty',apiBB.uncertainty_loaded?'Loaded':'Not loaded'],
+    ['API engine',apiEngineStatus.label],
+    ['API uncertainty',apiUncertaintyStatus.label],
     ['Runtime BB-Rating',runtimeBb],
     ['Runtime calibration',runtimeCal],
     ['Source contract',ds.source_contract||'—'],
@@ -371,8 +379,14 @@ async function renderBBRating(){
 
   const warnings=[];
   if(data.status!=='ready')warnings.push(['Artifact','Verifica report e serving artifact']);
-  if(apiBB.loaded===false)warnings.push(['API engine','BB-Rating engine non caricato nel servizio inference']);
-  if(apiBB.uncertainty_loaded===false)warnings.push(['API uncertainty','Artifact uncertainty non caricato nel servizio inference']);
+  if(apiBB.diagnostics_available!==true){
+    warnings.push(['API diagnostics','Diagnostica interna non disponibile: verifica API_KEY nel container Admin e nel servizio inference.']);
+  }else{
+    if(apiBB.loaded===false)warnings.push(['API engine','BB-Rating engine non caricato nel servizio inference']);
+    else if(apiBB.loaded!==true)warnings.push(['API engine','La risposta diagnostica non contiene lo stato atteso del motore BB-Rating.']);
+    if(apiBB.uncertainty_loaded===false)warnings.push(['API uncertainty','Artifact uncertainty non caricato nel servizio inference']);
+    else if(apiBB.uncertainty_loaded!==true)warnings.push(['API uncertainty','La risposta diagnostica non contiene lo stato atteso dell’artifact uncertainty.']);
+  }
   if(data.calibration_version&&apiBB.runtime_calibration_version&&data.calibration_version!==apiBB.runtime_calibration_version)
     warnings.push(['Serving version','Artifact calibration '+data.calibration_version+' presente; API runtime '+apiBB.runtime_calibration_version+'. verifica il riavvio automatico e la readiness dell’API.']);
   $('#bb-rating-warnings').innerHTML=warnings.length?warnings.map(x=>'<div class="health-item"><div class="health-copy"><strong>'+esc(x[0])+'</strong><span>'+esc(x[1])+'</span></div><span class="status warning">△ Verifica</span></div>').join(''):'<div class="empty-state compact"><strong>Nessuna anomalia</strong><p>Artifact e serving risultano disponibili.</p></div>';
@@ -458,11 +472,11 @@ async function renderModelReleases(){
   const servingRows=[
     ['Inference API live',health.live?.ok?'Online':'Offline'],
     ['Inference API ready',health.ready?.ok?'Ready':'Not ready'],
-    ['BB-Rating loaded',health.bb_rating?.loaded?'Yes':'No'],
-    ['BB-Rating uncertainty loaded',health.bb_rating?.uncertainty_loaded?'Yes':'No'],
-    ['BB Prediction Model loaded',health.bb_rating_prediction?.loaded?'Yes':'No'],
+    ['BB-Rating loaded',runtimeStatusMeta(health.bb_rating?.loaded,health.diagnostics_available).label],
+    ['BB-Rating uncertainty loaded',runtimeStatusMeta(health.bb_rating?.uncertainty_loaded,health.diagnostics_available).label],
+    ['BB Prediction Model loaded',runtimeStatusMeta(health.bb_rating_prediction?.loaded,health.diagnostics_available).label],
     ['BB Prediction Model version',health.bb_rating_prediction?.version||'—'],
-    ['Future Performance loaded',health.future_performance?.loaded?'Yes':'No'],
+    ['Future Performance loaded',runtimeStatusMeta(health.future_performance?.loaded,health.diagnostics_available).label],
     ['Automatic API restart',data.automatic_api_restart_configured?'Configured (restart + readiness check)':'Not configured (API_KEY missing)'],
   ];
   $('#model-release-serving').innerHTML=summaryRows(servingRows);
@@ -854,7 +868,27 @@ async function renderDiagnostics(){
   });
 }
 
-async function renderHealth(){async function refresh(){const d=await api('/admin-api/api-health');const live=!!d.live?.ok,ready=!!d.ready?.ok,bb=d.bb_rating||{};$('#top-api').textContent=live?'● V2':'● OFFLINE';$('#top-api').className=live?'meta-ok':'';$('#health-kpis').innerHTML=[kpi('⌘','API process',live?'Online':'Offline',`<span class="dot ${live?'green':'red'}"></span>/health/live`,'green'),kpi('✓','Inference ready',ready?'Ready':'Not ready',`<span class="dot ${ready?'green':'yellow'}"></span>/health/ready`),kpi('◆','BB-Rating',bb.loaded?'Loaded':'Not loaded',bb.uncertainty_loaded?'<span class="dot green"></span>uncertainty loaded':'<span class="dot red"></span>uncertainty missing','violet'),kpi('↗','Internal base',d.base_url||'—','<span>Docker network</span>','violet'),kpi('⬡','API contract','V2','<span>server-to-server</span>','orange')].join('');$('#health-checks').innerHTML=[['Live endpoint',d.live],['Readiness endpoint',d.ready]].map(([name,x])=>`<div class="health-item"><div class="health-copy"><strong>${esc(name)}</strong><span>${esc(x?.error||JSON.stringify(x?.body||{}).slice(0,160))}</span></div><span class="status ${x?.ok?'ok':'danger'}">${x?.ok?'✓ OK':'× KO'}</span></div>`).join('');$('#health-endpoints').innerHTML=(d.endpoints||[]).map(e=>`<div class="endpoint-item"><code>${esc(e)}</code><span class="registry-badge">V2</span></div>`).join('');}$('#refresh-health').addEventListener('click',()=>refresh().catch(e=>toast(e.message,'error')));await refresh();}
+async function renderHealth(){
+  async function refresh(){
+    const d=await api('/admin-api/api-health');
+    const live=!!d.live?.ok,ready=!!d.ready?.ok,bb=d.bb_rating||{};
+    const bbStatus=runtimeStatusMeta(bb.loaded,d.diagnostics_available);
+    const uncertaintyStatus=runtimeStatusMeta(bb.uncertainty_loaded,d.diagnostics_available);
+    $('#top-api').textContent=live?'● V2':'● OFFLINE';
+    $('#top-api').className=live?'meta-ok':'';
+    $('#health-kpis').innerHTML=[
+      kpi('⌘','API process',live?'Online':'Offline',`<span class="dot ${live?'green':'red'}"></span>/health/live`,'green'),
+      kpi('✓','Inference ready',ready?'Ready':'Not ready',`<span class="dot ${ready?'green':'yellow'}"></span>/health/ready`),
+      kpi('◆','BB-Rating',bbStatus.label,uncertaintyStatus.markup,'violet'),
+      kpi('↗','Internal base',d.base_url||'—','<span>Docker network</span>','violet'),
+      kpi('⬡','API contract','V2','<span>server-to-server</span>','orange')
+    ].join('');
+    $('#health-checks').innerHTML=[['Live endpoint',d.live],['Readiness endpoint',d.ready]].map(([name,x])=>`<div class="health-item"><div class="health-copy"><strong>${esc(name)}</strong><span>${esc(x?.error||JSON.stringify(x?.body||{}).slice(0,160))}</span></div><span class="status ${x?.ok?'ok':'danger'}">${x?.ok?'✓ OK':'× KO'}</span></div>`).join('');
+    $('#health-endpoints').innerHTML=(d.endpoints||[]).map(e=>`<div class="endpoint-item"><code>${esc(e)}</code><span class="registry-badge">V2</span></div>`).join('');
+  }
+  $('#refresh-health').addEventListener('click',()=>refresh().catch(e=>toast(e.message,'error')));
+  await refresh();
+}
 
 async function renderAudit(){async function refresh(){const d=await api('/admin-api/audit?limit=200');const rows=d.entries||[];$('#audit-body').innerHTML=rows.length?rows.map(r=>`<tr><td>${esc(r.ts||'—')}</td><td><strong>${esc(r.action||'—')}</strong></td><td>${esc(r.actor||'—')}</td><td>${esc(r.target||'—')}</td><td>${esc(r.details||'')}</td></tr>`).join(''):'<tr><td colspan="5" class="muted-inline">Nessun evento audit disponibile.</td></tr>';}$('#refresh-audit').addEventListener('click',()=>refresh().catch(e=>toast(e.message,'error')));await refresh();}
 
