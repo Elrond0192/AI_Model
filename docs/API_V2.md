@@ -207,9 +207,10 @@ percentile calculation or peer selection.
 
 ## Health and controlled restart
 
-- `GET /health/live`: process liveness.
-- `GET /health/ready`: readiness of required model/data dependencies; can return 503 when not ready.
-- `GET /health`: combined health/diagnostic payload.
+- `GET /health/live`: minimal process-liveness response.
+- `GET /health/ready`: minimal readiness response for required data/model dependencies; can return 503 when not ready.
+- `GET /health`: deliberately minimal public health response (`{"status":"ok"}`). It does not expose loaded-model flags, artifact versions or runtime diagnostics.
+- `GET /internal/health/details`: internal Model Center diagnostics. This route is omitted from the public OpenAPI schema and requires the primary `X-API-Key`; it returns loaded-model flags and serving versions for the Admin container. Keep it on the private Docker service network and never proxy it through the public host.
 - `POST /internal/restart`: internal API-key-authenticated controlled restart used by the Model Center. It returns an accepted/scheduled response; the admin workflow then polls readiness. Do not expose this endpoint as a user-facing operation.
 
 The API requires server-to-server authentication using `X-API-Key` or the configured Bearer-token mechanism. Keep credentials out of browser code and keep PostgreSQL private.

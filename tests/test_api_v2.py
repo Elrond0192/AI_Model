@@ -116,12 +116,58 @@ def test_health_endpoints_and_readiness(monkeypatch):
     assert live.headers.get("x-content-type-options") == "nosniff"
     health = client.get("/health")
     assert health.status_code == 200
-    assert health.json()["data_loaded"] is True
+    assert health.json() == {"status": "ok"}
+    assert "bb_rating_loaded" not in health.json()
     ready = client.get("/health/ready")
     assert ready.status_code == 503
     app.state.bb_rating_engine = object()
     ready = client.get("/health/ready")
     assert ready.status_code == 200
+
+
+def test_internal_health_details_requires_api_key_and_is_not_public(monkeypatch):
+    monkeypatch.setenv("API_ENV", "development")
+    monkeypatch.setenv("API_KEY", "internal-health-key-123456789")
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    from basketball_ai.api.main import create_app
+
+    app = create_app()
+    app.state.data = {"player_dict": {1: {"id": 1}}}
+    app.state.bb_rating_engine = type("Engine", (), {"VERSION": "1.9"})()
+    app.state.bb_rating_uncertainty = type(
+        "Uncertainty", (), {"calibration_version": "1.17", "bb_rating_version": "1.9"}
+    )()
+    app.state.bb_rating_future_prediction_model = type(
+        "Prediction", (), {"metadata": {"model_version": "1.0"}}
+    )()
+    app.state.future_performance_model = type(
+        "FuturePerformance", (),
+        {"metadata": {"future_performance_version": "1.0", "feature_version": "future-v1"}},
+    )()
+    client = TestClient(app)
+
+    denied = client.get("/internal/health/details")
+    assert denied.status_code == 401
+    denied_wrong_key = client.get(
+        "/internal/health/details",
+        headers={"X-API-Key": "wrong-key"},
+    )
+    assert denied_wrong_key.status_code == 401
+
+    public_health = client.get("/health")
+    assert public_health.json() == {"status": "ok"}
+
+    details = client.get(
+        "/internal/health/details",
+        headers={"X-API-Key": "internal-health-key-123456789"},
+    )
+    assert details.status_code == 200
+    assert details.json()["data_loaded"] is True
+    assert details.json()["bb_rating_loaded"] is True
+    assert details.json()["bb_rating_uncertainty_loaded"] is True
+    assert details.json()["bb_rating_calibration_version"] == "1.17"
+    assert details.json()["bb_rating_future_prediction_loaded"] is True
+    assert "/internal/health/details" not in app.openapi()["paths"]
 
 
 def test_api_key_protects_v2_and_allows_service_call(monkeypatch):

@@ -1349,9 +1349,10 @@ def _run_diagnostic(payload: DiagnosticPayload, actor: str) -> dict[str, Any]:
     return {"model": payload.model, "endpoint": path, "request": request_payload, "result": result, "checks": checks, "overall_ok": overall}
 
 
-def _probe(path: str) -> dict[str, Any]:
+def _probe(path: str, headers: dict[str, str] | None = None) -> dict[str, Any]:
     try:
-        req = URLRequest(f"{API_BASE_URL}{path}", headers={"Accept": "application/json"})
+        request_headers = {"Accept": "application/json", **(headers or {})}
+        req = URLRequest(f"{API_BASE_URL}{path}", headers=request_headers)
         with urlopen(req, timeout=2.0) as response:
             body = response.read().decode("utf-8", errors="replace")
             try:
@@ -1361,6 +1362,22 @@ def _probe(path: str) -> dict[str, Any]:
             return {"ok": 200 <= response.status < 300, "status": response.status, "body": parsed}
     except Exception as exc:
         return {"ok": False, "status": None, "body": None, "error": str(exc)[:300]}
+
+
+def _probe_internal_health() -> dict[str, Any]:
+    """Fetch detailed runtime state using the Admin-to-API service credential."""
+    api_key = os.environ.get("API_KEY", "").strip()
+    if not api_key:
+        return {
+            "ok": False,
+            "status": None,
+            "body": None,
+            "error": "API_KEY is not configured in the Admin container",
+        }
+    return _probe(
+        "/internal/health/details",
+        headers={"X-API-Key": api_key},
+    )
 
 
 def _restart_inference_api(timeout_seconds: float = 90.0) -> dict[str, Any]:
@@ -1934,8 +1951,8 @@ def logout(request: Request, user: dict[str, str] = Depends(_user_from_request))
 
 
 def _api_bb_prediction_ready() -> bool:
-    """Check only the direct BB Prediction release, never the retired 0-10 model."""
-    response = _probe("/health")
+    """Check only the direct BB Prediction release through private runtime diagnostics."""
+    response = _probe_internal_health()
     body = response.get("body") if isinstance(response.get("body"), dict) else {}
     return bool(response.get("ok") and body.get("bb_rating_future_prediction_loaded"))
 
@@ -4590,19 +4607,22 @@ async def api_health(user: dict[str, str] = Depends(_operator)) -> dict[str, Any
     live, ready, bb = await asyncio.gather(
         asyncio.to_thread(_probe, "/health/live"),
         asyncio.to_thread(_probe, "/health/ready"),
-        asyncio.to_thread(_probe, "/health"),
+        asyncio.to_thread(_probe_internal_health),
     )
     bb_body = bb.get("body") if isinstance(bb.get("body"), dict) else {}
+    diagnostics_available = bool(bb.get("ok"))
     status = _bb_rating_status() or {}
     future_status = _future_performance_status() or {}
     return {
         "base_url": API_BASE_URL,
         "live": live,
         "ready": ready,
+        "diagnostics_available": diagnostics_available,
         "bb_rating": {
             "api": bb,
-            "loaded": bool(bb_body.get("bb_rating_loaded")),
-            "uncertainty_loaded": bool(bb_body.get("bb_rating_uncertainty_loaded")),
+            "diagnostics_available": diagnostics_available,
+            "loaded": bb_body.get("bb_rating_loaded"),
+            "uncertainty_loaded": bb_body.get("bb_rating_uncertainty_loaded"),
             "calibration_version": status.get("calibration_version"),
             "bb_rating_version": status.get("bb_rating_version"),
             "runtime_calibration_version": bb_body.get("bb_rating_calibration_version"),
@@ -4610,13 +4630,15 @@ async def api_health(user: dict[str, str] = Depends(_operator)) -> dict[str, Any
         },
         "future_performance": {
             "api": bb,
-            "loaded": bool(bb_body.get("future_performance_loaded")),
+            "diagnostics_available": diagnostics_available,
+            "loaded": bb_body.get("future_performance_loaded"),
             "version": bb_body.get("future_performance_version"),
             "feature_version": bb_body.get("future_performance_feature_version"),
             "artifact_version": future_status.get("future_performance_version"),
         },
         "bb_rating_prediction": {
-            "loaded": bool(bb_body.get("bb_rating_future_prediction_loaded")),
+            "diagnostics_available": diagnostics_available,
+            "loaded": bb_body.get("bb_rating_future_prediction_loaded"),
             "version": bb_body.get("bb_rating_future_prediction_version"),
             "target_scale": "1-100",
         },
