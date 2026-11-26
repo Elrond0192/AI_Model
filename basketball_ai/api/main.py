@@ -513,7 +513,7 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
-        open_paths = {"/health", "/health/live", "/health/ready", "/docs", "/redoc", "/openapi.json", "/internal/restart"}
+        open_paths = {"/health", "/health/live", "/health/ready", "/docs", "/redoc", "/openapi.json", "/internal/restart", "/internal/health/details"}
         if request.url.path in open_paths:
             return await call_next(request)
 
@@ -643,12 +643,30 @@ def create_app() -> FastAPI:
         return {"ok": True, "events": len(events)}
 
     @app.get("/health")
-    def health(request: Request):
+    def health():
+        # Keep the externally reachable health contract deliberately minimal.
+        # Runtime model/artifact diagnostics are served only by the API-key
+        # protected internal endpoint below.
+        return {"status": "ok"}
+
+    @app.get("/internal/health/details", include_in_schema=False)
+    def internal_health_details(request: Request):
+        """Return runtime model diagnostics to the trusted Admin container only."""
+        expected = os.environ.get("API_KEY", "").strip()
+        supplied = request.headers.get("X-API-Key", "")
+        if not expected or not supplied or not hmac.compare_digest(supplied, expected):
+            return JSONResponse(status_code=401, content={"detail": "Invalid or missing X-API-Key header"})
+
         data = getattr(request.app.state, "data", {})
+        data = data if isinstance(data, dict) else {}
         bb_rating = getattr(request.app.state, "bb_rating_engine", None)
         uncertainty = getattr(request.app.state, "bb_rating_uncertainty", None)
         future_model = getattr(request.app.state, "future_performance_model", None)
         bb_rating_future_model = getattr(request.app.state, "bb_rating_future_prediction_model", None)
+        bb_prediction_metadata = getattr(bb_rating_future_model, "metadata", {})
+        bb_prediction_metadata = bb_prediction_metadata if isinstance(bb_prediction_metadata, dict) else {}
+        future_metadata = getattr(future_model, "metadata", {})
+        future_metadata = future_metadata if isinstance(future_metadata, dict) else {}
         return {
             "status": "ok",
             "data_loaded": bool(data.get("player_dict")),
@@ -659,9 +677,9 @@ def create_app() -> FastAPI:
             "bb_rating_uncertainty_version": getattr(uncertainty, "bb_rating_version", None),
             "future_performance_loaded": future_model is not None,
             "bb_rating_future_prediction_loaded": bb_rating_future_model is not None,
-            "bb_rating_future_prediction_version": getattr(bb_rating_future_model, "metadata", {}).get("model_version"),
-            "future_performance_version": getattr(future_model, "metadata", {}).get("future_performance_version"),
-            "future_performance_feature_version": getattr(future_model, "metadata", {}).get("feature_version"),
+            "bb_rating_future_prediction_version": bb_prediction_metadata.get("model_version"),
+            "future_performance_version": future_metadata.get("future_performance_version"),
+            "future_performance_feature_version": future_metadata.get("feature_version"),
         }
 
     @app.post("/internal/restart")
