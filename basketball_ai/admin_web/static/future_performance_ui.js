@@ -114,6 +114,15 @@
       const ds = status.dataset || {};
       const job = status.job || {};
       const runtime = health.future_performance || {};
+      const diagnosticsAvailable = health.diagnostics_available === true;
+      const servingLabel = !diagnosticsAvailable ? 'Unavailable' : runtime.loaded === true ? 'Loaded' : runtime.loaded === false ? 'Not loaded' : 'Unknown';
+      const servingMarkup = !diagnosticsAvailable
+        ? '<span class="dot yellow"></span>diagnostica interna non disponibile'
+        : runtime.loaded === true
+          ? '<span class="dot green"></span>artifact caricato'
+          : runtime.loaded === false
+            ? '<span class="dot yellow"></span>riavvio API necessario'
+            : '<span class="dot yellow"></span>stato non disponibile';
       const ready = !!status.ready;
       const targets = status.targets || {};
       const folds = status.backtest?.folds || [];
@@ -122,7 +131,7 @@
         kpi('Versione', status.future_performance_version || '—', '<span>Future Performance</span>'),
         kpi('Feature contract', status.feature_version || '—', '<span>separate</span>'),
         kpi('Training pairs', fmtInt(ds.n_pairs), '<span>' + fmtInt(ds.n_players) + ' giocatori</span>'),
-        kpi('Serving API', runtime.loaded ? 'Loaded' : 'Not loaded', runtime.loaded ? '<span class="dot green"></span>artifact caricato' : '<span class="dot yellow"></span>riavvio API necessario')
+        kpi('Serving API', servingLabel, servingMarkup)
       ].join(''));
 
       setHtml('#future-performance-status',
