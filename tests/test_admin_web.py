@@ -1865,7 +1865,8 @@ async def test_overview(monkeypatch):
             "history": [],
         },
     )
-    monkeypatch.setattr(admin, "_probe", lambda path: {"ok": True, "status": 200, "body": {
+    monkeypatch.setattr(admin, "_probe", lambda path: {"ok": True, "status": 200, "body": {"status": "alive"}})
+    monkeypatch.setattr(admin, "_probe_internal_health", lambda: {"ok": True, "status": 200, "body": {
         "status": "ok",
         "bb_rating_future_prediction_loaded": True,
         "bb_rating_future_prediction_version": "1.0",
@@ -2192,16 +2193,83 @@ def test_automatic_api_restart_fails_closed_without_api_key(monkeypatch):
     assert "API_KEY" in result["error"]
 
 
+def test_internal_health_probe_uses_api_key(monkeypatch):
+    monkeypatch.setenv("API_KEY", "internal-health-key")
+    monkeypatch.setattr(admin, "API_BASE_URL", "http://api:8000")
+
+    class Response:
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self):
+            return b'{"status":"ok","bb_rating_loaded":true}'
+
+    captured = {}
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["key"] = request.get_header("X-api-key")
+        captured["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setattr(admin, "urlopen", fake_urlopen)
+    result = admin._probe_internal_health()
+    assert result["ok"] is True
+    assert result["body"]["bb_rating_loaded"] is True
+    assert captured["url"] == "http://api:8000/internal/health/details"
+    assert captured["key"] == "internal-health-key"
+
+
+def test_internal_health_probe_fails_closed_without_api_key(monkeypatch):
+    monkeypatch.delenv("API_KEY", raising=False)
+    result = admin._probe_internal_health()
+    assert result["ok"] is False
+    assert "API_KEY" in result["error"]
+
+
 @pytest.mark.asyncio
 async def test_api_health(monkeypatch):
     monkeypatch.setattr(admin, "_probe", lambda path: {"ok": path.endswith("live"), "status": 200 if path.endswith("live") else 503})
+    monkeypatch.setattr(admin, "_probe_internal_health", lambda: {
+        "ok": True,
+        "status": 200,
+        "body": {
+            "status": "ok",
+            "bb_rating_loaded": True,
+            "bb_rating_uncertainty_loaded": True,
+            "bb_rating_calibration_version": "1.17",
+            "bb_rating_future_prediction_loaded": True,
+            "bb_rating_future_prediction_version": "1.0",
+            "future_performance_loaded": True,
+        },
+    })
     result = await admin.api_health({"username": "admin", "role": "admin", "token": "x"})
     assert result["live"]["ok"] is True
     assert result["ready"]["ok"] is False
-    assert "bb_rating_prediction" in result
+    assert result["diagnostics_available"] is True
+    assert result["bb_rating"]["loaded"] is True
+    assert result["bb_rating"]["uncertainty_loaded"] is True
+    assert result["bb_rating_prediction"]["loaded"] is True
     assert result["bb_rating_prediction"]["target_scale"] == "1-100"
     assert "prediction_model" not in result
     assert "/api/v2/scenarios/evaluate" in result["endpoints"][-1]
+
+
+@pytest.mark.asyncio
+async def test_api_health_distinguishes_unavailable_diagnostics_from_missing_models(monkeypatch):
+    monkeypatch.setattr(admin, "_probe", lambda path: {"ok": True, "status": 200})
+    monkeypatch.setattr(admin, "_probe_internal_health", lambda: {
+        "ok": False,
+        "status": 401,
+        "body": None,
+        "error": "HTTP Error 401: Unauthorized",
+    })
+    result = await admin.api_health({"username": "admin", "role": "admin", "token": "x"})
+    assert result["diagnostics_available"] is False
+    assert result["bb_rating"]["loaded"] is None
+    assert result["bb_rating"]["uncertainty_loaded"] is None
+    assert result["bb_rating_prediction"]["loaded"] is None
 
 
 def test_audit_settings_and_password(monkeypatch, tmp_path):
