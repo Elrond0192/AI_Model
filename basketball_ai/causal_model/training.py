@@ -967,7 +967,6 @@ def train_causal_attribution_candidate(
             "diagnostic_reason_counts": _diagnostic_reason_counts(
                 context_validation.get("context_results", [])
             ),
-            **context_validation,
             "gate_failures": context_failures,
         },
         "individual_trajectory": {
