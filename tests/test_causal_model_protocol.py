@@ -301,16 +301,30 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
                     })
             return pd.DataFrame(rows)
 
-        def _build_roster_context_causal_panel(self, _league, _competition, through_season):
+        def _build_teammate_exit_causal_panel(self, _league, _competition, through_season):
             rows = []
             for year in range(current_year - 8, through_season + 1):
                 for focal_index in range(100):
                     rows.append({
                         "global_id": f"exit-{year}-{focal_index}",
                         "transition_season": year,
+                        "treatment": 1 if focal_index < 40 else 0,
                         "roster_departed_teammates": 1 if focal_index < 40 else 0,
                         "roster_new_teammates": 0,
                         "focal_team_changed": False,
+                        "baseline_bb_rating": 60.0,
+                        "outcome": 61.0,
+                        "pretrend_delta_bb_rating": 0.0,
+                        "pretrend_placebo_delta_bb_rating": 0.0,
+                        "team_pre_id": f"TEAM-{focal_index % 12}",
+                        "team_post_id": f"TEAM-{focal_index % 12}",
+                        "minutes_pre": 25.0,
+                        "usage_pre": 0.20,
+                        "age_pre": 27.0,
+                        "team_strength_pre": 1.0,
+                        "role_pre": "forward",
+                        "roster_quality_pre": 60.0,
+                        "roster_complementarity_pre": 0.7,
                     })
             return pd.DataFrame(rows)
 
@@ -401,7 +415,7 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
                     })
             return pd.DataFrame(rows)
 
-        def _build_roster_context_causal_panel(self, _league, _competition, through_season):
+        def _build_teammate_exit_causal_panel(self, _league, _competition, through_season):
             return pd.DataFrame()
 
     def unavailable_estimator(_panel, **_kwargs):
