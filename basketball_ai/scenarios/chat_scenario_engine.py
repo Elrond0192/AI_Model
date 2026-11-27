@@ -4176,35 +4176,25 @@ class ChatScenarioEngine:
                     decline_panel, focus_global_id=focus_decline
                 )
 
-                # Isolate teammate departures from arrivals. Controls have no
-                # roster turnover; simultaneous arrivals and departures are
-                # excluded instead of being attributed to only one direction.
-                exit_departed = pd.to_numeric(
-                    roster_context_panel.get(
-                        "roster_departed_teammates",
-                        pd.Series(index=roster_context_panel.index, dtype=float),
-                    ),
-                    errors="coerce",
+                # Teammate exits use their own four-season panel and estimand.
+                # Do not reuse the experimental roster-quality panel: it requires
+                # five stable focal-team seasons and has a different outcome clock.
+                exit_panel = self._build_teammate_exit_causal_panel(
+                    source_league, competition, season
                 )
-                exit_arrived = pd.to_numeric(
-                    roster_context_panel.get(
-                        "roster_new_teammates",
-                        pd.Series(index=roster_context_panel.index, dtype=float),
-                    ),
-                    errors="coerce",
+                exit_diagnostics = dict(
+                    getattr(exit_panel, "attrs", {}).get("diagnostics", {})
                 )
-                exit_team_stable = roster_context_panel.get(
-                    "focal_team_changed",
-                    pd.Series(False, index=roster_context_panel.index),
-                ).map(
-                    lambda value: value is False
-                    or str(value).strip().casefold() in {"false", "0", "no"}
-                )
-                exit_eligible = exit_team_stable & exit_departed.notna() & exit_arrived.notna() & (
-                    ((exit_departed > 0) & (exit_arrived == 0))
-                    | ((exit_departed == 0) & (exit_arrived == 0))
-                )
-                exit_panel = roster_context_panel.loc[exit_eligible].copy()
+                exit_transition_seasons = sorted({
+                    int(value)
+                    for value in pd.to_numeric(
+                        exit_panel.get(
+                            "transition_season",
+                            pd.Series(dtype=float),
+                        ),
+                        errors="coerce",
+                    ).dropna().tolist()
+                }) if not exit_panel.empty else []
                 focus_exit_row = (
                     exit_panel[
                         exit_panel["global_id"].astype(str).str.strip().str.casefold()
@@ -4214,26 +4204,21 @@ class ChatScenarioEngine:
                 )
                 focus_is_exit_transition = (
                     not focus_exit_row.empty
-                    and int(focus_exit_row.iloc[-1].get("roster_outcome_season", 0) or 0) == int(season)
-                    and float(pd.to_numeric(
-                        pd.Series([focus_exit_row.iloc[-1].get("roster_departed_teammates")]),
+                    and int(focus_exit_row.iloc[-1].get("transition_season", 0) or 0) == int(season)
+                    and int(pd.to_numeric(
+                        pd.Series([focus_exit_row.iloc[-1].get("treatment")]),
                         errors="coerce",
-                    ).iloc[0] or 0) > 0
-                    and float(pd.to_numeric(
-                        pd.Series([focus_exit_row.iloc[-1].get("roster_new_teammates")]),
-                        errors="coerce",
-                    ).iloc[0] or 0) == 0
+                    ).fillna(0).iloc[0]) == 1
                 )
                 try:
                     teammate_exit_estimate = estimate_teammate_exit_att(
                         exit_panel,
                         focus_global_id=global_id if focus_is_exit_transition else None,
                     )
-                    teammate_exit_estimate["transition_seasons"] = transition_seasons
+                    teammate_exit_estimate["transition_seasons"] = exit_transition_seasons
+                    teammate_exit_estimate["panel_diagnostics"] = exit_diagnostics
                     teammate_exit_estimate["mixed_join_exit_transitions_excluded"] = int(
-                        (
-                            exit_team_stable & exit_departed.gt(0) & exit_arrived.gt(0)
-                        ).sum()
+                        exit_diagnostics.get("mixed_join_exit_rows", 0)
                     )
                 except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
                     teammate_exit_estimate = {
@@ -4243,6 +4228,7 @@ class ChatScenarioEngine:
                         "confidence_interval_95": None,
                         "identification": "unavailable",
                         "reason": "teammate_exit_estimator_failed:" + str(exc)[:180],
+                        "panel_diagnostics": exit_diagnostics,
                     }
                 roster_context_upgrade_estimate["transition_seasons"] = transition_seasons
                 roster_context_deterioration_estimate["transition_seasons"] = transition_seasons
