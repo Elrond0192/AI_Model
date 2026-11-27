@@ -799,6 +799,7 @@ def train_causal_attribution_candidate(
                     "rows": (result.get("diagnostics") or {}).get("rows", len(cohort)),
                     "treated": (result.get("diagnostics") or {}).get("treated", raw_treated),
                     "control": (result.get("diagnostics") or {}).get("control", raw_control),
+                    "diagnostics": result.get("diagnostics") or {},
                 })
                 if float(c_value) == float(model_spec["hyperparameters"]["propensity_c"]):
                     nominal = result
