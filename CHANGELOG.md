@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ---
 
 ## [Unreleased]
+### Fixed
+- Align pooled teammate-exit validation and runtime serving with a dedicated stable-focal-team cohort: measure roster exits from t-1 to t, BB-Rating from baseline t-2 to outcome t, and retain separate pre-trend/placebo windows. Exclude arrival-only and mixed join/exit transitions from the isolated-exit estimand; keep all existing support, overlap, balance, placebo, temporal and sensitivity promotion thresholds unchanged.
+- Preserve per-propensity estimator diagnostics and raw-support exclusions across team-switch, pooled new-teammate, same-team context-decline and teammate-exit validation. Expose the corresponding cohort counts and diagnostic reason summaries in Model Releases so unevaluable support can be distinguished from measured sensitivity failure.
+
 ### Changed
 - Complete the five-component Causal Attribution runtime contract in protocol 1.4.0: add a distinct same-team context-decline ATT, pooled teammate-exit ATT restricted to clean exit-only transitions, the full Player Intelligence component report and a joint transition-package interpretation that reuses the team-switch ATT without double-counting.
 - Add one sequenced Model Releases workflow for onboarding new leagues/seasons: optionally rebuild canonical SQL contracts, refresh each selected season, reload canonical data, refresh both causal cohorts, and train BB-Rating calibration, BB Prediction Model, Future Performance and Causal Attribution candidates; the workflow records per-step status, supports cooperative cancellation and never promotes releases automatically.

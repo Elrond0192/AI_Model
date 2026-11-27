@@ -108,6 +108,121 @@ def _engine() -> ChatScenarioEngine:
 
 
 
+def test_teammate_exit_panel_uses_isolated_t_minus_1_to_t_roster_changes(monkeypatch):
+    teams = {
+        101: ["FA"] + [f"A{i}" for i in range(6)] + ["EXIT"],
+        202: ["FB"] + [f"B{i}" for i in range(6)],
+        303: ["FC"] + [f"C{i}" for i in range(6)],
+        404: ["FD"] + [f"D{i}" for i in range(6)] + ["DEPART"],
+        505: ["ARRIVAL", "NEW"],
+    }
+    player_to_local = {
+        player: index + 1
+        for index, player in enumerate(sorted({
+            player for roster in teams.values() for player in roster
+        }))
+    }
+    player_meta = [
+        {
+            "id": local_id,
+            "global_id": player,
+            "name": player,
+            "position": ["PG", "SG", "SF", "PF", "C", "G", "F"][local_id % 7],
+            "age": 27,
+        }
+        for player, local_id in player_to_local.items()
+    ]
+    team_meta = [
+        {"id": team_id, "global_id": f"TEAM-{team_id}", "name": f"Team {team_id}"}
+        for team_id in teams
+    ]
+    seasons = [2019, 2020, 2021, 2022]
+    player_rows = []
+    team_rows = []
+
+    for year in seasons:
+        rosters = {team_id: list(players) for team_id, players in teams.items()}
+        if year == 2022:
+            rosters[101].remove("EXIT")
+            rosters[303].append("ARRIVAL")
+            rosters[404].remove("DEPART")
+            rosters[404].append("NEW")
+            rosters[505].remove("ARRIVAL")
+            rosters[505].remove("NEW")
+            rosters[505].append("EXIT")
+            rosters[505].append("DEPART")
+        for team_id, members in rosters.items():
+            for player in members:
+                player_rows.append({
+                    "player_id": player_to_local[player],
+                    "global_id": player,
+                    "season": year,
+                    "league_id": 10,
+                    "league_key": "EL",
+                    "competition": "RS",
+                    "team_id": team_id,
+                    "minutes_per_game": 24.0 + (player_to_local[player] % 5),
+                    "usg_pct": 20.0,
+                    "age": 27,
+                    "role": player_meta[player_to_local[player] - 1]["position"],
+                    "games_played": 30,
+                })
+            team_rows.append({
+                "team_id": team_id,
+                "global_id": f"TEAM-{team_id}",
+                "season": year,
+                "league_id": 10,
+                "league_key": "EL",
+                "competition": "RS",
+                "net_rtg": 1.0,
+                "offensive_rating": 110.0,
+                "defensive_rating": 109.0,
+                "assists_per_game": 18.0,
+                "three_point_attempt_rate": 0.38,
+                "pace": 72.0,
+            })
+
+    data = {
+        "player_stats": pd.DataFrame(player_rows),
+        "players": pd.DataFrame(player_meta),
+        "teams": pd.DataFrame(team_meta),
+        "team_season_stats": pd.DataFrame(team_rows),
+    }
+    engine = ChatScenarioEngine(SimpleNamespace(), data, bb_rating_engine=object())
+    monkeypatch.setattr(engine, "_league_key", lambda _league: "EL")
+    monkeypatch.setattr(
+        engine,
+        "_bb_rating_for_season",
+        lambda global_id, _league, year, _competition: (
+            60 + (int(year) - 2019) + (player_to_local[str(global_id)] % 3)
+        ),
+    )
+
+    panel = engine._build_teammate_exit_causal_panel(10, "RS", 2022)
+
+    treated = panel[panel["global_id"] == "FA"]
+    controls = panel[panel["global_id"] == "FB"]
+    assert len(treated) == 1
+    assert treated.iloc[0]["treatment"] == 1
+    assert treated.iloc[0]["roster_departed_teammates"] == 1
+    assert treated.iloc[0]["roster_new_teammates"] == 0
+    assert treated.iloc[0]["roster_baseline_season"] == 2020
+    assert treated.iloc[0]["transition_season"] == 2022
+    assert treated.iloc[0]["baseline_bb_rating"] == pytest.approx(
+        60 + (2020 - 2019) + (player_to_local["FA"] % 3)
+    )
+    assert len(controls) == 1
+    assert controls.iloc[0]["treatment"] == 0
+    assert controls.iloc[0]["roster_departed_teammates"] == 0
+    assert controls.iloc[0]["roster_new_teammates"] == 0
+    # Arrival-only and simultaneous join/exit transitions are never forced
+    # into the isolated-exit treatment or its stable-roster control group.
+    assert "FC" not in set(panel["global_id"])
+    assert "FD" not in set(panel["global_id"])
+    assert panel.attrs["diagnostics"]["mixed_join_exit_rows"] >= 1
+    assert panel.attrs["diagnostics"]["arrival_only_rows"] >= 1
+
+
 def test_roster_context_panel_uses_prior_season_teammate_ratings_and_role_coverage(monkeypatch):
     seasons = [2019, 2020, 2021, 2022, 2023]
     teams = {

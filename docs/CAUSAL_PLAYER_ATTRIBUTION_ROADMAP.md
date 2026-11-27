@@ -365,6 +365,39 @@ minimums (60 eligible rows, 20 treated and 20 controls), propensity bounds,
 retention, effective-sample-size and balance gates are unchanged. No new
 imputation, cross-season borrowing or causal claim is introduced.
 
+## Dedicated teammate-exit ATT: isolated departure exposure
+
+The protocol 1.4 teammate-exit mechanism uses a dedicated four-season causal
+panel and is separate from the experimental five-season roster-context
+upgrade/deterioration panels below. It must not reuse the roster-context panel:
+that panel measures a different exposure window and a later outcome season.
+
+For a focal player who remains with the same canonical team, the exit panel
+compares roster membership from t-1 to t:
+- Treatment: at least one teammate from the t-1 roster is absent in t and no
+  new teammate arrives in t.
+- Control: no teammate leaves and no new teammate arrives.
+- Arrival-only and simultaneous join/exit transitions are excluded from this
+  isolated-departure estimand; they are not reassigned to either arm.
+- The focal outcome is canonical BB-Rating in t, compared with the
+  pre-exposure baseline at t-2. The adjustment pre-trend is t-3 to t-2 and the
+  placebo window is t-2 to t-1.
+- Pre-treatment roster quality and role-coverage complementarity are valued
+  from the t-2 roster, excluding the focal player, and are included as
+  covariates alongside baseline BB-Rating, minutes, usage, age, team strength,
+  role and transition season.
+
+The same dedicated panel definition is used by walk-forward candidate
+validation and runtime serving. Its builder reports focal-team stability,
+roster-membership, mixed-transition and baseline-roster-coverage exclusions.
+Each propensity specification retains its own estimator diagnostics.
+
+These changes do not relax minimum cohort size, common-support, effective
+sample-size, covariate-balance, cluster, pre-trend, placebo, temporal-coverage
+or propensity-sensitivity thresholds. A cohort remains unavailable when its
+support or identification checks fail; implementation of the panel does not
+promote the causal capability by itself.
+
 ## Experimental roster-context ATT: deterioration and upgrade
 
 Two distinct, unpromoted `roster_context` estimands measure stable focal players'

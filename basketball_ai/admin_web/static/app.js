@@ -573,6 +573,12 @@ async function renderModelReleases(){
   const causalModelJobNode=$('#causal-model-job');
   const causalModelTrainButton=$('#causal-model-train');
   const causalModelCancelButton=$('#causal-model-cancel');
+  const diagnosticReasons=(label,counts)=>{
+    const entries=Object.entries(counts||{});
+    if(!entries.length)return '';
+    return '<div class="job-message"><strong>Diagnostica '+esc(label)+':</strong> '+
+      esc(entries.map(([reason,count])=>reason+' ('+count+')').join(' · '))+'</div>';
+  };
   const renderCausalModelJob=jobValue=>{
     const current=jobValue||{};
     const active=['running','queued'].includes(current.status);
@@ -580,6 +586,8 @@ async function renderModelReleases(){
     const output=current.output||{};
     const validation=output.validation||{};
     const teammate=validation.teammate_exposure||{};
+    const contextDecline=validation.team_context_decline||{};
+    const teammateExit=validation.teammate_exit_exposure||{};
     const panelRefresh=output.panel_refresh||{};
     const panelStatus=kind=>{const item=panelRefresh[kind]||{};return item.contexts_refreshed===undefined?'—':(item.contexts_refreshed+' aggiornati · '+(item.contexts_without_cohort||0)+' senza coorte · '+(item.contexts_failed||0)+' errori · '+(item.rows_written||0)+' righe');};
     const gateStatus=(value,status)=>value===true?'SUPERATA':status==='not_evaluable'?'NON VALUTABILE':value===false?'NON SUPERATA':'—';
@@ -598,13 +606,25 @@ async function renderModelReleases(){
       ['COMPAGNI · coorti nuovo-compagno validate',teammate.validated_context_teammate_cohorts??'—'],
       ['COMPAGNI · stagioni con gate superati',teammate.passed_folds??'—'],
       ['COMPAGNI · sensibilità modello',gateStatus(teammate.propensity_specification_sensitivity_passed,teammate.propensity_specification_sensitivity_status)],
-      ['Promozione consentita (entrambi i meccanismi)',output.promotion_gate_passed===true?'SÌ':output.promotion_gate_passed===false?'NO':'—']
+      ['CONTESTO SQUADRA · fold valutati',contextDecline.temporal_folds??'—'],
+      ['CONTESTO SQUADRA · coorti validate',contextDecline.validated_context_decline_cohorts??'—'],
+      ['CONTESTO SQUADRA · fold superati',contextDecline.passed_folds??'—'],
+      ['CONTESTO SQUADRA · sensibilità',gateStatus(contextDecline.propensity_specification_sensitivity_passed,contextDecline.propensity_specification_sensitivity_status)],
+      ['USCITA COMPAGNI · fold valutati',teammateExit.temporal_folds??'—'],
+      ['USCITA COMPAGNI · coorti validate',teammateExit.validated_context_exit_cohorts??'—'],
+      ['USCITA COMPAGNI · fold superati',teammateExit.passed_folds??'—'],
+      ['USCITA COMPAGNI · sensibilità',gateStatus(teammateExit.propensity_specification_sensitivity_passed,teammateExit.propensity_specification_sensitivity_status)],
+      ['Promozione consentita (meccanismi principali)',output.promotion_gate_passed===true?'SÌ':output.promotion_gate_passed===false?'NO':'—']
     ];
     if(causalModelJobNode){
       causalModelJobNode.innerHTML='<div class="job-head"><div><div class="job-status">'+esc(current.stage||'Nessun training eseguito')+'</div><div class="job-message">'+esc(current.error||current.message||'Avvia la validazione temporale per generare un candidate.')+'</div></div><span class="registry-badge '+(active?'candidate':'')+'">'+esc(current.status||'idle')+'</span></div>'+
         (current.progress!==undefined?progressMarkup(current):'')+
         (current.output?'<div class="summary-list">'+rows.map(([label,value])=>'<div class="summary-row"><span>'+esc(label)+'</span><strong>'+esc(value??'—')+'</strong></div>').join('')+'</div>':'')+
-        ((validation.gate_failures||[]).length?'<div class="job-message"><strong>Gate bloccanti:</strong> '+esc(validation.gate_failures.join(' · '))+'</div>':'');
+        ((validation.gate_failures||[]).length?'<div class="job-message"><strong>Gate bloccanti:</strong> '+esc(validation.gate_failures.join(' · '))+'</div>':'')+
+        diagnosticReasons('Team switch',validation.diagnostic_reason_counts)+
+        diagnosticReasons('Nuovi compagni',teammate.diagnostic_reason_counts)+
+        diagnosticReasons('Contesto squadra',contextDecline.diagnostic_reason_counts)+
+        diagnosticReasons('Uscita compagni',teammateExit.diagnostic_reason_counts);
     }
     if(causalModelTrainButton){
       causalModelTrainButton.disabled=active||onboardingActive;

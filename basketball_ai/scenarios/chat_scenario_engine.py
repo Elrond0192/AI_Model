@@ -2173,6 +2173,339 @@ class ChatScenarioEngine:
         )
 
 
+
+
+    def _build_teammate_exit_causal_panel(
+        self, source_league, competition, through_season
+    ) -> pd.DataFrame:
+        """Build isolated teammate-exit cohorts on the four-season causal panel.
+
+        Exit exposure is the roster difference from t-1 to t for a focal player
+        who stays with the same canonical team. The focal outcome is BB-Rating
+        in t versus the pre-treatment baseline at t-2. This deliberately does
+        not reuse the experimental roster-context builder, which requires five
+        stable focal-team seasons and measures a different t-1 -> t -> t+1 design.
+        """
+        empty = pd.DataFrame()
+        base_panel = self._build_team_switch_causal_panel(
+            source_league, competition, through_season
+        )
+        if not isinstance(base_panel, pd.DataFrame) or base_panel.empty:
+            return empty
+
+        frame = self.data.get("player_stats", pd.DataFrame()).copy()
+        players_frame = self.data.get("players", pd.DataFrame()).copy()
+        if frame.empty or players_frame.empty:
+            return empty
+        required_stats = {"player_id", "season", "league_id", "competition", "team_id"}
+        if not required_stats.issubset(frame.columns) or not {"id", "global_id"}.issubset(players_frame.columns):
+            return empty
+
+        league_id = _nullable_int(source_league)
+        competition_key = normalize_competition(competition)
+        cutoff = min(int(through_season), int(pd.Timestamp.utcnow().year) - 1)
+        frame["_year"] = frame["season"].map(_nullable_year)
+        frame["_league_int"] = frame["league_id"].map(_nullable_int)
+        frame["_competition"] = frame["competition"].map(normalize_competition)
+        frame = frame[
+            frame["_year"].notna()
+            & (frame["_league_int"] == league_id)
+            & (frame["_competition"] == competition_key)
+            & (frame["_year"] <= cutoff)
+        ].copy()
+        if frame.empty:
+            return empty
+
+        canonical = players_frame[["id", "global_id"] + [
+            column for column in ("birth_date", "age", "position")
+            if column in players_frame.columns
+        ]].copy()
+        canonical["id"] = canonical["id"].map(_nullable_int)
+        canonical["global_id"] = canonical["global_id"].fillna("").astype(str).str.strip()
+        canonical = canonical[
+            canonical["id"].notna() & canonical["global_id"].ne("")
+        ].drop_duplicates("id", keep="last")
+        id_to_global = canonical.set_index("id")["global_id"]
+        meta_by_global = {
+            str(row["global_id"]).strip().casefold(): row
+            for row in canonical.to_dict("records")
+        }
+        frame["_player_local_id"] = frame["player_id"].map(_nullable_int)
+        frame["_global_id"] = frame["_player_local_id"].map(id_to_global)
+        if "global_id" in frame.columns:
+            frame["_global_id"] = frame["_global_id"].fillna(
+                frame["global_id"].fillna("").astype(str).str.strip()
+            )
+        frame["_global_id"] = frame["_global_id"].fillna("").astype(str).str.strip()
+        frame["_team_int"] = frame["team_id"].map(_nullable_int)
+        frame = frame[frame["_global_id"].ne("") & frame["_team_int"].notna()].copy()
+        if frame.empty:
+            return empty
+
+        def normalize_team_global(value):
+            if value is None or pd.isna(value):
+                return ""
+            normalized = str(value).strip().casefold()
+            return "" if normalized in {"", "nan", "none", "null", "<na>"} else normalized
+
+        teams_frame = self.data.get("teams", pd.DataFrame()).copy()
+        team_global_by_local: dict[int, str] = {}
+        if not teams_frame.empty and {"id", "global_id"}.issubset(teams_frame.columns):
+            for row in teams_frame[["id", "global_id"]].to_dict("records"):
+                local_id = _nullable_int(row.get("id"))
+                global_id_value = normalize_team_global(row.get("global_id"))
+                if local_id is not None and global_id_value:
+                    team_global_by_local[local_id] = global_id_value
+
+        direct_team_global = (
+            frame["team_global_id"].map(normalize_team_global)
+            if "team_global_id" in frame.columns
+            else pd.Series("", index=frame.index, dtype=object)
+        )
+        frame["_team_global_id"] = direct_team_global.where(
+            direct_team_global.ne(""),
+            frame["_team_int"].map(team_global_by_local).fillna(""),
+        )
+        frame["_team_key"] = "local:" + frame["_team_int"].astype("Int64").astype(str)
+        has_global = frame["_team_global_id"].ne("")
+        frame.loc[has_global, "_team_key"] = (
+            "global:" + frame.loc[has_global, "_team_global_id"].astype(str)
+        )
+
+        if "minutes_per_game" in frame.columns:
+            frame["_minutes_sort"] = pd.to_numeric(
+                frame["minutes_per_game"], errors="coerce"
+            ).fillna(-1.0)
+            frame = frame.sort_values(
+                ["_global_id", "_year", "_minutes_sort"], kind="stable"
+            )
+        else:
+            frame = frame.sort_values(["_global_id", "_year"], kind="stable")
+        frame = frame.drop_duplicates(["_global_id", "_year"], keep="last").copy()
+        if frame.empty:
+            return empty
+
+        player_rows_by_global_year = {
+            (str(row["_global_id"]), int(row["_year"])): row
+            for row in frame.to_dict("records")
+        }
+        roster_by_team_year: dict[tuple[str, int], set[str]] = {}
+        for row in frame[["_global_id", "_year", "_team_key"]].to_dict("records"):
+            key = (str(row["_team_key"]), int(row["_year"]))
+            roster_by_team_year.setdefault(key, set()).add(str(row["_global_id"]))
+
+        rating_cache: dict[tuple[str, int], int | None] = {}
+
+        def role_bucket(value):
+            if value is None or pd.isna(value):
+                return None
+            raw = str(value).strip().upper()
+            if not raw or raw in {"NAN", "NONE", "UNKNOWN", "N/A"}:
+                return None
+            compact = raw.replace(" ", "").replace("_", "")
+            tokens = {
+                token for token in compact.replace("-", "/").split("/")
+                if token
+            }
+            if (
+                compact in {"C", "5", "CENTER", "CENTRE", "PIVOT"}
+                or "CENTER" in compact or "CENTRE" in compact or "PIVOT" in compact
+                or tokens.intersection({"C", "5"})
+            ):
+                return "C"
+            if (
+                compact in {"PG", "SG", "G", "1", "2", "GUARD", "PLAYMAKER"}
+                or "GUARD" in compact or "PLAYMAKER" in compact
+                or tokens.intersection({"PG", "SG", "G", "1", "2"})
+            ):
+                return "G"
+            if (
+                compact in {"F", "SF", "PF", "3", "4", "FORWARD", "ALA"}
+                or "FORWARD" in compact or "ALA" in compact
+                or tokens.intersection({"F", "SF", "PF", "3", "4"})
+            ):
+                return "F"
+            return None
+
+        def baseline_roster_metrics(team_key: str, baseline_year: int, focal_id: str):
+            member_ids = sorted(
+                roster_by_team_year.get((str(team_key), int(baseline_year)), set())
+                - {str(focal_id)}
+            )
+            if not member_ids:
+                return None
+            scored = []
+            for member_id in member_ids:
+                cache_key = (str(member_id), int(baseline_year))
+                if cache_key not in rating_cache:
+                    try:
+                        rating_cache[cache_key] = self._bb_rating_for_season(
+                            str(member_id), source_league, int(baseline_year), competition_key
+                        )
+                    except (ValueError, KeyError, TypeError, RuntimeError):
+                        rating_cache[cache_key] = None
+                rating = rating_cache[cache_key]
+                if rating is None:
+                    continue
+                prior_row = player_rows_by_global_year.get(
+                    (str(member_id), int(baseline_year)), {}
+                )
+                meta = meta_by_global.get(str(member_id).casefold(), {})
+                role_value = next((
+                    value for value in (
+                        prior_row.get("ruolo_combinato"),
+                        prior_row.get("role"),
+                        prior_row.get("position"),
+                        meta.get("position"),
+                    )
+                    if value is not None and not pd.isna(value) and str(value).strip()
+                ), None)
+                minutes = _finite(prior_row.get("minutes_per_game"), 0.0)
+                scored.append({
+                    "rating": float(rating),
+                    "minutes": max(float(minutes), 0.0) if math.isfinite(float(minutes)) else 0.0,
+                    "role": role_bucket(role_value),
+                })
+            rotation_size = min(len(member_ids), 8)
+            minimum_rated = max(5, int(math.ceil(rotation_size * 0.70)))
+            if len(scored) < minimum_rated:
+                return None
+            scored.sort(key=lambda item: (item["minutes"], item["rating"]), reverse=True)
+            rotation = scored[:8]
+            if len(rotation) < 5:
+                return None
+            role_counts = {
+                bucket: sum(item["role"] == bucket for item in rotation)
+                for bucket in ("G", "F", "C")
+            }
+            known_roles = sum(role_counts.values())
+            if known_roles < max(5, int(math.ceil(len(rotation) * 0.70))):
+                return None
+            probabilities = [
+                count / known_roles for count in role_counts.values() if count > 0
+            ]
+            entropy = -sum(value * math.log(value) for value in probabilities)
+            return {
+                "quality": float(np.mean([item["rating"] for item in rotation])),
+                "role_coverage": float(np.clip(entropy / math.log(3.0), 0.0, 1.0)),
+            }
+
+        diagnostics = {
+            "base_panel_rows": int(len(base_panel)),
+            "focal_team_changed_rows": 0,
+            "team_stability_unknown_rows": 0,
+            "missing_roster_membership_rows": 0,
+            "mixed_join_exit_rows": 0,
+            "arrival_only_rows": 0,
+            "missing_baseline_roster_metrics_rows": 0,
+            "eligible_treated_rows": 0,
+            "eligible_control_rows": 0,
+        }
+        records = []
+        for source_row in base_panel.to_dict("records"):
+            focal_id = str(source_row.get("global_id") or "").strip()
+            transition_year = _nullable_int(source_row.get("transition_season"))
+            changed = source_row.get("team_changed")
+            if changed is None or pd.isna(changed):
+                diagnostics["team_stability_unknown_rows"] += 1
+                continue
+            if bool(changed):
+                diagnostics["focal_team_changed_rows"] += 1
+                continue
+            team_before = str(source_row.get("team_pre_id") or "").strip()
+            team_after = str(source_row.get("team_post_id") or "").strip()
+            if not focal_id or transition_year is None or not team_before or team_before != team_after:
+                diagnostics["team_stability_unknown_rows"] += 1
+                continue
+
+            baseline_year = int(transition_year) - 2
+            exposure_year = int(transition_year) - 1
+            baseline_team = str(
+                source_row.get("context_team_pre_id") or team_before
+            ).strip()
+            if not baseline_team:
+                diagnostics["team_stability_unknown_rows"] += 1
+                continue
+            members_before = roster_by_team_year.get((team_before, exposure_year))
+            members_after = roster_by_team_year.get((team_after, int(transition_year)))
+            if members_before is None or members_after is None:
+                diagnostics["missing_roster_membership_rows"] += 1
+                continue
+            before_members = set(members_before) - {focal_id}
+            after_members = set(members_after) - {focal_id}
+            departed = before_members - after_members
+            arrived = after_members - before_members
+            if departed and arrived:
+                diagnostics["mixed_join_exit_rows"] += 1
+                continue
+            if not departed and arrived:
+                diagnostics["arrival_only_rows"] += 1
+                continue
+            if not departed and not arrived:
+                treatment = 0
+            else:
+                treatment = 1
+
+            baseline_metrics = baseline_roster_metrics(
+                baseline_team, baseline_year, focal_id
+            )
+            if baseline_metrics is None:
+                diagnostics["missing_baseline_roster_metrics_rows"] += 1
+                continue
+
+            baseline_rating = _finite(
+                source_row.get("context_baseline_bb_rating"), np.nan
+            )
+            outcome = _finite(source_row.get("outcome"), np.nan)
+            if not math.isfinite(baseline_rating) or not math.isfinite(outcome):
+                diagnostics["missing_baseline_roster_metrics_rows"] += 1
+                continue
+
+            row = {
+                "global_id": focal_id,
+                "league_key": str(source_row.get("league_key") or self._league_key(source_league) or "").strip().upper(),
+                "competition": competition_key,
+                "transition_season": int(transition_year),
+                "treatment": int(treatment),
+                "outcome": float(outcome),
+                "baseline_bb_rating": float(baseline_rating),
+                "pretrend_delta_bb_rating": _finite(
+                    source_row.get("pretrend_delta_bb_rating"), np.nan
+                ),
+                "pretrend_placebo_delta_bb_rating": _finite(
+                    source_row.get("pretrend_placebo_delta_bb_rating"), np.nan
+                ),
+                "team_pre_id": source_row.get("team_pre_id"),
+                "team_post_id": source_row.get("team_post_id"),
+                "focal_team_changed": False,
+                "minutes_pre": _finite(source_row.get("context_minutes_pre"), np.nan),
+                "usage_pre": _finite(source_row.get("context_usage_pre"), np.nan),
+                "age_pre": _finite(source_row.get("context_age_pre"), np.nan),
+                "team_strength_pre": _finite(source_row.get("context_team_strength_pre"), np.nan),
+                "role_pre": str(source_row.get("context_role_pre") or source_row.get("role_pre") or "unknown"),
+                "roster_quality_pre": float(baseline_metrics["quality"]),
+                "roster_complementarity_pre": float(baseline_metrics["role_coverage"]),
+                "roster_departed_teammates": int(len(departed)),
+                "roster_new_teammates": int(len(arrived)),
+                "roster_baseline_season": int(baseline_year),
+                "roster_exposure_season": int(exposure_year),
+                "roster_outcome_season": int(transition_year),
+            }
+            records.append(row)
+            if treatment == 1:
+                diagnostics["eligible_treated_rows"] += 1
+            else:
+                diagnostics["eligible_control_rows"] += 1
+
+        if not records:
+            result = empty
+        else:
+            result = pd.DataFrame(records).sort_values(
+                ["global_id", "transition_season"], kind="stable"
+            ).drop_duplicates("global_id", keep="last").reset_index(drop=True)
+        result.attrs["diagnostics"] = diagnostics
+        return result
+
     def _build_roster_context_causal_panel(
         self, source_league, competition, through_season
     ) -> pd.DataFrame:
@@ -3843,35 +4176,25 @@ class ChatScenarioEngine:
                     decline_panel, focus_global_id=focus_decline
                 )
 
-                # Isolate teammate departures from arrivals. Controls have no
-                # roster turnover; simultaneous arrivals and departures are
-                # excluded instead of being attributed to only one direction.
-                exit_departed = pd.to_numeric(
-                    roster_context_panel.get(
-                        "roster_departed_teammates",
-                        pd.Series(index=roster_context_panel.index, dtype=float),
-                    ),
-                    errors="coerce",
+                # Teammate exits use their own four-season panel and estimand.
+                # Do not reuse the experimental roster-quality panel: it requires
+                # five stable focal-team seasons and has a different outcome clock.
+                exit_panel = self._build_teammate_exit_causal_panel(
+                    source_league, competition, season
                 )
-                exit_arrived = pd.to_numeric(
-                    roster_context_panel.get(
-                        "roster_new_teammates",
-                        pd.Series(index=roster_context_panel.index, dtype=float),
-                    ),
-                    errors="coerce",
+                exit_diagnostics = dict(
+                    getattr(exit_panel, "attrs", {}).get("diagnostics", {})
                 )
-                exit_team_stable = roster_context_panel.get(
-                    "focal_team_changed",
-                    pd.Series(False, index=roster_context_panel.index),
-                ).map(
-                    lambda value: value is False
-                    or str(value).strip().casefold() in {"false", "0", "no"}
-                )
-                exit_eligible = exit_team_stable & exit_departed.notna() & exit_arrived.notna() & (
-                    ((exit_departed > 0) & (exit_arrived == 0))
-                    | ((exit_departed == 0) & (exit_arrived == 0))
-                )
-                exit_panel = roster_context_panel.loc[exit_eligible].copy()
+                exit_transition_seasons = sorted({
+                    int(value)
+                    for value in pd.to_numeric(
+                        exit_panel.get(
+                            "transition_season",
+                            pd.Series(dtype=float),
+                        ),
+                        errors="coerce",
+                    ).dropna().tolist()
+                }) if not exit_panel.empty else []
                 focus_exit_row = (
                     exit_panel[
                         exit_panel["global_id"].astype(str).str.strip().str.casefold()
@@ -3881,26 +4204,21 @@ class ChatScenarioEngine:
                 )
                 focus_is_exit_transition = (
                     not focus_exit_row.empty
-                    and int(focus_exit_row.iloc[-1].get("roster_outcome_season", 0) or 0) == int(season)
-                    and float(pd.to_numeric(
-                        pd.Series([focus_exit_row.iloc[-1].get("roster_departed_teammates")]),
+                    and int(focus_exit_row.iloc[-1].get("transition_season", 0) or 0) == int(season)
+                    and int(pd.to_numeric(
+                        pd.Series([focus_exit_row.iloc[-1].get("treatment")]),
                         errors="coerce",
-                    ).iloc[0] or 0) > 0
-                    and float(pd.to_numeric(
-                        pd.Series([focus_exit_row.iloc[-1].get("roster_new_teammates")]),
-                        errors="coerce",
-                    ).iloc[0] or 0) == 0
+                    ).fillna(0).iloc[0]) == 1
                 )
                 try:
                     teammate_exit_estimate = estimate_teammate_exit_att(
                         exit_panel,
                         focus_global_id=global_id if focus_is_exit_transition else None,
                     )
-                    teammate_exit_estimate["transition_seasons"] = transition_seasons
+                    teammate_exit_estimate["transition_seasons"] = exit_transition_seasons
+                    teammate_exit_estimate["panel_diagnostics"] = exit_diagnostics
                     teammate_exit_estimate["mixed_join_exit_transitions_excluded"] = int(
-                        (
-                            exit_team_stable & exit_departed.gt(0) & exit_arrived.gt(0)
-                        ).sum()
+                        exit_diagnostics.get("mixed_join_exit_rows", 0)
                     )
                 except (ValueError, KeyError, TypeError, IndexError, np.linalg.LinAlgError) as exc:
                     teammate_exit_estimate = {
@@ -3910,6 +4228,7 @@ class ChatScenarioEngine:
                         "confidence_interval_95": None,
                         "identification": "unavailable",
                         "reason": "teammate_exit_estimator_failed:" + str(exc)[:180],
+                        "panel_diagnostics": exit_diagnostics,
                     }
                 roster_context_upgrade_estimate["transition_seasons"] = transition_seasons
                 roster_context_deterioration_estimate["transition_seasons"] = transition_seasons
