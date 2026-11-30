@@ -2273,3 +2273,98 @@ def test_teammate_exposure_uses_canonical_team_global_id_when_local_ids_differ()
         lambda item: item["match_method"]
     ).eq("global_id").all()
 
+
+def test_teammate_exit_away_context_uses_full_regular_season_roster(monkeypatch):
+    """AWAY absences must not be interpreted as roster exits."""
+    seasons = [2019, 2020, 2021, 2022]
+    members = ["FOCAL", "T0", "T1", "T2", "T3", "T4", "T5"]
+    positions = ["PG", "SG", "SF", "PF", "C", "G", "F"]
+    player_to_local = {player: index + 1 for index, player in enumerate(members)}
+
+    players = pd.DataFrame([
+        {
+            "id": player_to_local[player],
+            "global_id": player,
+            "name": player,
+            "position": positions[index],
+            "age": 27,
+        }
+        for index, player in enumerate(members)
+    ])
+    teams = pd.DataFrame([{"id": 101, "global_id": "TEAM-101", "name": "Team 101"}])
+
+    player_rows = []
+    for year in seasons:
+        # The actual RS roster is unchanged across every season.
+        for player in members:
+            player_rows.append({
+                "player_id": player_to_local[player],
+                "season": year,
+                "league_id": 10,
+                "competition": "RS",
+                "team_id": 101,
+                "minutes_per_game": 24.0,
+                "games_played": 30,
+                "role": positions[player_to_local[player] - 1],
+            })
+
+        # AWAY is only a descriptive split: T5 has no away appearance in 2022,
+        # but remains an RS teammate and must not be marked as a roster exit.
+        away_members = members if year < 2022 else members[:-1]
+        for player in away_members:
+            player_rows.append({
+                "player_id": player_to_local[player],
+                "season": year,
+                "league_id": 10,
+                "competition": "AWAY",
+                "team_id": 101,
+                "minutes_per_game": 24.0,
+                "games_played": 15,
+                "role": positions[player_to_local[player] - 1],
+            })
+
+    team_rows = [
+        {
+            "team_id": 101,
+            "season": year,
+            "league_id": 10,
+            "competition": "AWAY",
+            "net_rtg": 1.0,
+            "offensive_rating": 110.0,
+            "defensive_rating": 109.0,
+            "assists_per_game": 18.0,
+            "three_point_attempt_rate": 0.38,
+            "pace": 72.0,
+        }
+        for year in seasons
+    ]
+    data = {
+        "player_stats": pd.DataFrame(player_rows),
+        "players": players,
+        "teams": teams,
+        "team_season_stats": pd.DataFrame(team_rows),
+    }
+    engine = ChatScenarioEngine(SimpleNamespace(), data, bb_rating_engine=object())
+    monkeypatch.setattr(engine, "_league_key", lambda _league: "EL")
+
+    rating_calls = []
+
+    def mock_rating(global_id, _league, year, competition):
+        rating_calls.append((str(global_id), int(year), str(competition)))
+        return 60 + (int(year) - 2019) + (player_to_local[str(global_id)] % 3)
+
+    monkeypatch.setattr(engine, "_bb_rating_for_season", mock_rating)
+
+    panel = engine._build_teammate_exit_causal_panel(10, "AWAY", 2022)
+    focal = panel[panel["global_id"] == "FOCAL"]
+
+    assert len(focal) == 1
+    assert focal.iloc[0]["treatment"] == 0
+    assert focal.iloc[0]["roster_departed_teammates"] == 0
+    assert focal.iloc[0]["roster_new_teammates"] == 0
+    assert all(
+        (player, 2020, "RS") in rating_calls
+        for player in members
+        if player != "FOCAL"
+    )
+
