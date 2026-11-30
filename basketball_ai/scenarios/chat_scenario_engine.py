@@ -2203,6 +2203,13 @@ class ChatScenarioEngine:
 
         league_id = _nullable_int(source_league)
         competition_key = normalize_competition(competition)
+        # HOME/AWAY are descriptive splits of Regular Season performance, not
+        # independent roster competitions. Keep the focal outcome in the
+        # requested split (built above), but reconstruct team membership and
+        # baseline teammate quality from the full RS player-season records.
+        roster_competition = (
+            "RS" if competition_key in {"HOME", "AWAY"} else competition_key
+        )
         cutoff = min(int(through_season), int(pd.Timestamp.utcnow().year) - 1)
         frame["_year"] = frame["season"].map(_nullable_year)
         frame["_league_int"] = frame["league_id"].map(_nullable_int)
@@ -2210,7 +2217,7 @@ class ChatScenarioEngine:
         frame = frame[
             frame["_year"].notna()
             & (frame["_league_int"] == league_id)
-            & (frame["_competition"] == competition_key)
+            & (frame["_competition"] == roster_competition)
             & (frame["_year"] <= cutoff)
         ].copy()
         if frame.empty:
@@ -2340,7 +2347,7 @@ class ChatScenarioEngine:
                 if cache_key not in rating_cache:
                     try:
                         rating_cache[cache_key] = self._bb_rating_for_season(
-                            str(member_id), source_league, int(baseline_year), competition_key
+                            str(member_id), source_league, int(baseline_year), roster_competition
                         )
                     except (ValueError, KeyError, TypeError, RuntimeError):
                         rating_cache[cache_key] = None
