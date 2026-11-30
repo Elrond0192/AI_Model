@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 ### Fixed
+- Rebuild teammate-exit roster membership and baseline teammate quality from full Regular Season (RS) records when the focal-player outcome context is HOME/AWAY. HOME/AWAY remain the requested performance split; missing appearances in those descriptive splits are no longer treated as roster exits or arrivals. Add regression coverage and keep causal support/promotion gates unchanged.
 - Align pooled teammate-exit validation and runtime serving with a dedicated stable-focal-team cohort: measure roster exits from t-1 to t, BB-Rating from baseline t-2 to outcome t, and retain separate pre-trend/placebo windows. Exclude arrival-only and mixed join/exit transitions from the isolated-exit estimand; keep all existing support, overlap, balance, placebo, temporal and sensitivity promotion thresholds unchanged.
 - Preserve per-propensity estimator diagnostics and raw-support exclusions across team-switch, pooled new-teammate, same-team context-decline and teammate-exit validation. Expose the corresponding cohort counts and diagnostic reason summaries in Model Releases so unevaluable support can be distinguished from measured sensitivity failure.
 
