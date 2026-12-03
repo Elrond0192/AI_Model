@@ -1559,7 +1559,7 @@ class ChatScenarioEngine:
         def rated(global_id_value, year_value):
             key = (str(global_id_value), int(year_value))
             if key not in rating_cache:
-                rating_cache[key] = self._bb_rating_for_season(
+                rating_cache[key] = self._bb_rating_outcome_for_season(
                     str(global_id_value), source_league, int(year_value), competition
                 )
             return rating_cache[key]
@@ -2053,12 +2053,12 @@ class ChatScenarioEngine:
                 candidate_key = str(candidate_after.get("_team_key", "")).strip()
                 if candidate_team is None or not candidate_key:
                     continue
-                candidate_baseline = self._bb_rating_for_season(
+                candidate_baseline = self._bb_rating_outcome_for_season(
                     focal_global_id, source_league, int(candidate_before["_year"]), competition
                 )
                 if candidate_baseline is None:
                     continue
-                candidate_outcome = self._bb_rating_for_season(
+                candidate_outcome = self._bb_rating_outcome_for_season(
                     focal_global_id, source_league, int(candidate_after["_year"]), competition
                 )
                 if candidate_outcome is None:
@@ -2091,10 +2091,10 @@ class ChatScenarioEngine:
                 before_year,
                 before.get("_team_global_id"),
             )
-            prior_bb_rating = self._bb_rating_for_season(
+            prior_bb_rating = self._bb_rating_outcome_for_season(
                 focal_global_id, source_league, before_year - 1, competition
             ) if before_year - 1 >= 1900 else None
-            older_bb_rating = self._bb_rating_for_season(
+            older_bb_rating = self._bb_rating_outcome_for_season(
                 focal_global_id, source_league, before_year - 2, competition
             ) if before_year - 2 >= 1900 else None
             # Keep the adjustment trend and placebo falsification window distinct:
@@ -2411,7 +2411,7 @@ class ChatScenarioEngine:
                 cache_key = (str(member_id), int(baseline_year))
                 if cache_key not in rating_cache:
                     try:
-                        rating_cache[cache_key] = self._bb_rating_for_season(
+                        rating_cache[cache_key] = self._bb_rating_outcome_for_season(
                             str(member_id), source_league, int(baseline_year), roster_competition
                         )
                     except (ValueError, KeyError, TypeError, RuntimeError):
@@ -2828,7 +2828,7 @@ class ChatScenarioEngine:
                 cache_key = (str(member_id), int(rating_year))
                 if cache_key not in rating_cache:
                     try:
-                        rating_cache[cache_key] = self._bb_rating_for_season(
+                        rating_cache[cache_key] = self._bb_rating_outcome_for_season(
                             str(member_id), source_league, int(rating_year), competition_key
                         )
                     except (ValueError, KeyError, TypeError, RuntimeError):
@@ -2921,16 +2921,16 @@ class ChatScenarioEngine:
             older, prior, baseline, exposure, after, years, stable_team_key, cluster_id = valid_transitions[-1]
             older_year, prior_year, baseline_year, exposure_year, outcome_year = years
             focal_id = str(focal_global_id).strip()
-            baseline_rating = self._bb_rating_for_season(
+            baseline_rating = self._bb_rating_outcome_for_season(
                 focal_id, source_league, baseline_year, competition_key
             )
-            prior_rating = self._bb_rating_for_season(
+            prior_rating = self._bb_rating_outcome_for_season(
                 focal_id, source_league, prior_year, competition_key
             )
-            older_rating = self._bb_rating_for_season(
+            older_rating = self._bb_rating_outcome_for_season(
                 focal_id, source_league, older_year, competition_key
             )
-            outcome_rating = self._bb_rating_for_season(
+            outcome_rating = self._bb_rating_outcome_for_season(
                 focal_id, source_league, outcome_year, competition_key
             )
             if any(value is None for value in (
@@ -6128,8 +6128,17 @@ class ChatScenarioEngine:
                     "status": "invalid_rating_result",
                     "reason": "canonical_bb_rating_result_missing_or_non_finite",
                 }
+            unrounded = payload.get("bb_rating_unrounded")
+            try:
+                unrounded = float(unrounded) if unrounded is not None else None
+            except (TypeError, ValueError):
+                unrounded = None
+            if unrounded is not None and not math.isfinite(unrounded):
+                unrounded = None
             result = {
                 "score": int(round(float(score))),
+                "score_unrounded": unrounded,
+                "metric_coverage": payload.get("metric_coverage"),
                 "rating_composition": payload.get("rating_composition"),
                 "dimensions": payload.get("dimensions", {}),
                 "peer_group": payload.get("peer_group", {}),
@@ -6163,6 +6172,27 @@ class ChatScenarioEngine:
     ) -> int | None:
         detail = self._bb_rating_detail_for_season(global_id, league_id, season, competition)
         return int(detail["score"]) if isinstance(detail, dict) else None
+
+    def _bb_rating_outcome_for_season(
+        self, global_id: str, league_id: int | None, season: int, competition: str
+    ) -> float | None:
+        """Canonical BB-Rating for statistical (causal) use.
+
+        Returns the unrounded 1-100 score when the engine provides it (the
+        integer otherwise) and None when the rating is of ``insufficient``
+        quality (metric coverage below 40% or fewer than 10 peers): such a
+        score would be computed from too little evidence to serve as an
+        outcome, baseline or covariate in a causal cohort.
+        """
+        detail = self._bb_rating_detail_for_season(global_id, league_id, season, competition)
+        if not isinstance(detail, dict):
+            return None
+        if str(detail.get("quality") or "").strip().casefold() == "insufficient":
+            return None
+        unrounded = detail.get("score_unrounded")
+        if unrounded is not None:
+            return float(unrounded)
+        return float(detail["score"])
 
     def _model_evidence(self, spec, players, teams, source_league, target_league):
         """Compose model evidence and make the prediction context explicit.

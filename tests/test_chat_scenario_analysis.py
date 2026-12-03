@@ -192,7 +192,7 @@ def test_teammate_exit_panel_uses_isolated_t_minus_1_to_t_roster_changes(monkeyp
     monkeypatch.setattr(engine, "_league_key", lambda _league: "EL")
     monkeypatch.setattr(
         engine,
-        "_bb_rating_for_season",
+        "_bb_rating_outcome_for_season",
         lambda global_id, _league, year, _competition: (
             60 + (int(year) - 2019) + (player_to_local[str(global_id)] % 3)
         ),
@@ -333,7 +333,7 @@ def test_roster_context_panel_uses_prior_season_teammate_ratings_and_role_covera
             return 68
         return 65
 
-    monkeypatch.setattr(engine, "_bb_rating_for_season", canonical_rating)
+    monkeypatch.setattr(engine, "_bb_rating_outcome_for_season", canonical_rating)
     monkeypatch.setattr(engine, "_league_key", lambda _league: "EL")
 
     panel = engine._build_roster_context_causal_panel(
@@ -1047,14 +1047,14 @@ def test_team_switch_panel_falls_back_to_previous_rated_transition():
     target = str(full.iloc[0]["global_id"])
     assert int(full.iloc[0]["transition_season"]) == 2024
 
-    original = engine._bb_rating_for_season
+    original = engine._bb_rating_outcome_for_season
 
     def missing_latest(global_id, league_id, season, competition):
         if str(global_id) == target and int(season) == 2024:
             return None
         return original(global_id, league_id, season, competition)
 
-    engine._bb_rating_for_season = missing_latest
+    engine._bb_rating_outcome_for_season = missing_latest
     panel = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
     row = panel[panel["global_id"] == target]
     assert len(row) == 1
@@ -1105,6 +1105,22 @@ def test_team_switch_panel_expanded_support_keeps_all_transitions_and_two_stable
     assert set(expanded["transition_season"]) == {2023, 2024}
     assert not expanded.duplicated(["global_id", "transition_season"]).any()
     assert len(expanded) == 2 * len(strict)
+
+
+def test_causal_bb_rating_outcome_is_unrounded_and_rejects_insufficient_quality():
+    engine = _engine()
+    detail = {"score": 61, "score_unrounded": 60.62, "quality": "high"}
+    engine._bb_rating_detail_for_season = lambda *args: dict(detail)
+    assert engine._bb_rating_outcome_for_season("PLAYER-1", 10, 2024, "RS") == 60.62
+
+    detail.pop("score_unrounded")
+    assert engine._bb_rating_outcome_for_season("PLAYER-1", 10, 2024, "RS") == 61.0
+
+    detail.update(score_unrounded=60.62, quality="insufficient")
+    assert engine._bb_rating_outcome_for_season("PLAYER-1", 10, 2024, "RS") is None
+
+    engine._bb_rating_detail_for_season = lambda *args: None
+    assert engine._bb_rating_outcome_for_season("PLAYER-1", 10, 2024, "RS") is None
 
 
 def test_teammate_exit_panel_reports_why_it_is_empty():
@@ -2453,7 +2469,7 @@ def test_teammate_exit_away_context_uses_full_regular_season_roster(monkeypatch)
         rating_calls.append((str(global_id), int(year), str(competition)))
         return 60 + (int(year) - 2019) + (player_to_local[str(global_id)] % 3)
 
-    monkeypatch.setattr(engine, "_bb_rating_for_season", mock_rating)
+    monkeypatch.setattr(engine, "_bb_rating_outcome_for_season", mock_rating)
 
     panel = engine._build_teammate_exit_causal_panel(10, "AWAY", 2022, expanded_support=False)
     focal = panel[panel["global_id"] == "FOCAL"]

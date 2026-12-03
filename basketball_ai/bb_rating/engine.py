@@ -273,6 +273,10 @@ class BBRatingResult:
     competition_tier: Optional[int] = None
     competition_tier_label: Optional[str] = None
     version: str = BB_RATING_VERSION
+    # Unrounded 1-100 score (same formula as ``score``). Downstream statistical
+    # models should use it: integer rounding adds up to +/-0.5 points of noise
+    # that is large next to typical season-to-season changes.
+    score_unrounded: Optional[float] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -282,6 +286,9 @@ class BBRatingResult:
             "season": self.season,
             "phase": self.phase,
             "bb_rating": self.score,
+            "bb_rating_unrounded": (
+                None if self.score_unrounded is None else round(float(self.score_unrounded), 4)
+            ),
             "score_band": self.score_band,
             "dimensions": dict(self.dimensions),
             "metrics": {key: value.to_dict() for key, value in self.metrics.items()},
@@ -777,6 +784,7 @@ class BBRatingEngine:
             rating_composition=rating_composition,
             competition_tier=tier,
             competition_tier_label=tier_label,
+            score_unrounded=float(np.clip(unrounded_score, 1.0, 100.0)),
         )
 
 
