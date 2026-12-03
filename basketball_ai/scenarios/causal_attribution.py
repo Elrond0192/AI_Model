@@ -24,6 +24,50 @@ _REQUIRED = {
 }
 
 
+def roster_change_thresholds(spec: dict[str, Any] | None, key: str) -> dict[str, int]:
+    """Return the pre-registered roster-churn thresholds for an exposure estimand.
+
+    Legacy specs (without the keys) keep the original definitions: arrivals are
+    "at least one new teammate vs none", exits are "at least one departure and no
+    arrival vs no departure and no arrival".
+    """
+    spec = spec if isinstance(spec, dict) else {}
+    nested = spec.get(key) if isinstance(spec.get(key), dict) else {}
+
+    def read(name: str, default: int) -> int:
+        value = spec.get(name, nested.get(name, default))
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return default
+
+    if key == "teammate_exposure":
+        treated_min = max(1, read("treated_min_new_teammates", 1))
+        return {
+            "treated_min": treated_min,
+            "control_max": min(read("control_max_new_teammates", 0), treated_min - 1),
+        }
+    treated_min = max(1, read("treated_min_departures", 1))
+    return {
+        "treated_min": treated_min,
+        "control_max": min(read("control_max_departures", 0), treated_min - 1),
+        "max_concurrent_arrivals": read("maximum_concurrent_arrivals", 0),
+    }
+
+
+def classify_exit_transitions(
+    departed: pd.Series, arrived: pd.Series, stable_team: pd.Series, thresholds: dict[str, int]
+) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Return (eligible mask, treatment series, excluded-mixed mask) for exits."""
+    low_arrivals = arrived <= thresholds["max_concurrent_arrivals"]
+    treated = departed >= thresholds["treated_min"]
+    control = departed <= thresholds["control_max"]
+    base = stable_team & departed.notna() & arrived.notna()
+    eligible = base & low_arrivals & (treated | control)
+    mixed = base & ~low_arrivals & treated
+    return eligible, treated.astype(int), mixed
+
+
 def _unavailable(reason: str, *, rows: int = 0, treated: int = 0, control: int = 0) -> dict[str, Any]:
     return {
         "available": False,
@@ -958,17 +1002,25 @@ def estimate_teammate_exit_att(
     stable_team = frame["focal_team_changed"].map(
         lambda value: value is False or str(value).strip().casefold() in {"false", "0", "no"}
     )
-    # Restrict to clean exits or stable-roster controls. Mixed transitions are
-    # intentionally not used to estimate the isolated departure exposure.
-    eligible = stable_team & departed.notna() & arrived.notna() & (
-        ((departed > 0) & (arrived == 0)) | ((departed == 0) & (arrived == 0))
+    exit_spec = model_spec
+    if exit_spec is None:
+        try:
+            from basketball_ai.causal_model.protocol import load_active_model
+
+            exit_spec = load_active_model().get("spec")
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+            exit_spec = None
+    thresholds = roster_change_thresholds(exit_spec, "teammate_exit_exposure")
+    # Restrict to clean exits or low-churn controls. Transitions with more than
+    # the allowed concurrent arrivals are intentionally not used to estimate the
+    # isolated departure exposure.
+    eligible, treatment_flags, mixed_mask = classify_exit_transitions(
+        departed, arrived, stable_team, thresholds
     )
     frame = frame.loc[eligible].copy()
     if frame.empty:
         return _unavailable("no_clean_teammate_exit_or_stable_roster_transitions", rows=len(panel))
-    frame["treatment"] = (
-        pd.to_numeric(frame["roster_departed_teammates"], errors="coerce") > 0
-    ).astype(int)
+    frame["treatment"] = treatment_flags.loc[frame.index].astype(int)
     result = estimate_team_switch_att(
         frame,
         require_pretrend_validation=True,
@@ -982,9 +1034,8 @@ def estimate_teammate_exit_att(
         "at_least_one_preexisting_teammate_exits_and_no_new_teammate_arrives_while_focal_player_stays"
     )
     result["exposure_unit"] = "unique_focal_player_transition"
-    result["excluded_mixed_transitions"] = int(
-        (stable_team & departed.notna() & arrived.notna() & (departed > 0) & (arrived > 0)).sum()
-    )
+    result["excluded_mixed_transitions"] = int(mixed_mask.sum())
+    result["roster_change_thresholds"] = thresholds
     result.setdefault("limitations", []).append(
         "The exit estimand isolates departures only when no new teammate arrives in the same transition; mixed transitions are reported separately as roster changes and are not allocated to the exit effect."
     )
@@ -1359,6 +1410,24 @@ def estimate_teammate_exposure_att(
         release_status = "candidate_validation"
     resolved_c = float((spec.get("hyperparameters") or {}).get("propensity_c", 0.5)
                        if propensity_c is None else propensity_c)
+    arrival_thresholds = roster_change_thresholds(spec, "teammate_exposure")
+    excluded_intermediate_arrivals = 0
+    if pooled_roster_exposure:
+        # Roster turnover is nearly universal, so "any arrival vs none" leaves
+        # almost no controls. The protocol compares material arrivals
+        # (>= treated_min) with low-churn stayers (<= control_max); the
+        # intermediate dose is excluded rather than assigned to an arm.
+        arrivals = pd.to_numeric(frame["new_teammate_count"], errors="coerce").fillna(0)
+        keep = (arrivals >= arrival_thresholds["treated_min"]) | (
+            arrivals <= arrival_thresholds["control_max"]
+        )
+        excluded_intermediate_arrivals = int((~keep).sum())
+        frame = frame.loc[keep].copy()
+        frame["treatment"] = (
+            arrivals.loc[frame.index] >= arrival_thresholds["treated_min"]
+        ).astype(int)
+        if frame.empty:
+            return _unavailable("pooled_roster_exposure_has_no_rows_after_churn_thresholds")
     result = estimate_team_switch_att(
         frame,
         require_pretrend_validation=require_pretrend_validation,
@@ -1392,7 +1461,13 @@ def estimate_teammate_exposure_att(
             "exposure_unit": "unique_focal_player_transition",
             "rows_before_player_aggregation": focal_rows_before_aggregation,
             "unique_focal_player_rows": int(len(frame)),
-            "treatment_definition": "at_least_one_new_teammate_arrives_while_focal_player_stays",
+            "treatment_definition": (
+                "at_least_one_new_teammate_arrives_while_focal_player_stays"
+                if arrival_thresholds["treated_min"] == 1 and arrival_thresholds["control_max"] == 0
+                else "material_new_teammate_arrivals_vs_low_churn_while_focal_player_stays"
+            ),
+            "roster_change_thresholds": arrival_thresholds,
+            "excluded_intermediate_arrival_rows": excluded_intermediate_arrivals,
         })
     result["causal_model"] = {
         "name": "BBallstat Causal Attribution Model",

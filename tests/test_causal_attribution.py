@@ -571,11 +571,14 @@ def test_pooled_teammate_exposure_deduplicates_focal_players(monkeypatch):
                 "pretrend_placebo_delta_bb_rating": 0.0,
             })
 
+    legacy_spec = default_model_spec()
+    legacy_spec["teammate_exposure"]["treated_min_new_teammates"] = 1
+    legacy_spec["teammate_exposure"]["control_max_new_teammates"] = 0
     result = causal_attribution.estimate_teammate_exposure_att(
         pd.DataFrame(rows),
         teammate_global_id=None,
         require_pretrend_validation=True,
-        model_spec=default_model_spec(),
+        model_spec=legacy_spec,
     )
 
     assert result["available"] is True
@@ -621,7 +624,13 @@ def test_teammate_exit_att_isolates_departures_and_excludes_mixed_or_team_switch
         "team_post_id": [10, 11, 12, 13, 14, 15, 17],
     })
 
-    result = estimate_teammate_exit_att(panel, focus_global_id="p1", propensity_c=0.25)
+    legacy_spec = {"teammate_exit_exposure": {
+        "treated_min_departures": 1, "control_max_departures": 0,
+        "maximum_concurrent_arrivals": 0,
+    }}
+    result = estimate_teammate_exit_att(
+        panel, focus_global_id="p1", propensity_c=0.25, model_spec=legacy_spec
+    )
 
     assert result["available"] is True
     assert result["estimand"] == "average_treatment_effect_on_treated_focal_player_teammate_exit_exposures"
@@ -727,3 +736,78 @@ def test_pooled_teammate_exposure_preserves_pooled_estimand_under_v1_3_release(m
     assert result["estimand"] == "average_treatment_effect_on_treated_focal_player_roster_exposures"
     assert result["causal_model"]["feature_version"] == protocol.PREVIOUS_POOLED_FEATURE_VERSION
     assert calls["treatment_label"] == "teammate_exposure"
+
+
+def test_pooled_teammate_exposure_compares_material_arrivals_with_low_churn(monkeypatch):
+    from basketball_ai.causal_model.protocol import default_model_spec
+
+    captured = {}
+
+    def fake_impl(panel, **kwargs):
+        captured["panel"] = panel.copy()
+        return {
+            "available": True,
+            "effect_bb_rating_points": 0.5,
+            "confidence_interval_95": [0.0, 1.0],
+            "diagnostics": {"rows": len(panel)},
+        }
+
+    monkeypatch.setattr(causal_attribution, "_estimate_team_switch_att_impl", fake_impl)
+    arrivals_by_focal = [0] * 5 + [1] * 5 + [2] * 5 + [4] * 5
+    rows = []
+    for focal_index, arrivals in enumerate(arrivals_by_focal):
+        for teammate_index in range(max(arrivals, 1)):
+            rows.append({
+                "global_id": f"focal-{focal_index}",
+                "teammate_global_id": f"teammate-{focal_index}-{teammate_index}",
+                "league_key": "ITA1", "competition": "RS",
+                "treatment": int(teammate_index < arrivals),
+                "outcome": 50.0, "baseline_bb_rating": 50.0,
+                "minutes_pre": 25.0, "usage_pre": 0.2, "age_pre": 27.0,
+                "team_strength_pre": 0.5, "transition_season": 2024,
+                "role_pre": "forward", "team_pre_id": focal_index,
+                "team_post_id": focal_index, "focal_team_changed": False,
+                "pretrend_delta_bb_rating": 0.0,
+                "pretrend_placebo_delta_bb_rating": 0.0,
+            })
+
+    result = causal_attribution.estimate_teammate_exposure_att(
+        pd.DataFrame(rows), teammate_global_id=None, model_spec=default_model_spec(),
+    )
+
+    panel = captured["panel"].set_index("global_id")
+    # Default thresholds: >=2 new teammates is treated, <=1 is control.
+    assert int(panel["treatment"].sum()) == 10
+    assert int((panel["treatment"] == 0).sum()) == 10
+    assert panel.loc["focal-7", "treatment"] == 0   # one arrival is low churn
+    assert panel.loc["focal-12", "treatment"] == 1  # two arrivals are material
+    assert result["diagnostics"]["roster_change_thresholds"] == {"treated_min": 2, "control_max": 1}
+
+
+def test_teammate_exit_low_churn_thresholds_keep_swaps_as_controls_and_drop_heavy_churn(monkeypatch):
+    from basketball_ai.causal_model.protocol import default_model_spec
+
+    captured = {}
+
+    def fake_team_switch_att(panel, **kwargs):
+        captured["panel"] = panel.copy()
+        return {"available": True, "effect_bb_rating_points": -1.0,
+                "confidence_interval_95": [-2.0, 0.0], "diagnostics": {"rows": len(panel)}}
+
+    monkeypatch.setattr(causal_attribution, "estimate_team_switch_att", fake_team_switch_att)
+    ids = ["none", "one_out", "one_swap", "two_out", "three_out_one_in", "two_out_two_in", "moved"]
+    panel = pd.DataFrame({
+        "global_id": ids,
+        "roster_departed_teammates": [0, 1, 1, 2, 3, 2, 3],
+        "roster_new_teammates": [0, 0, 1, 0, 1, 2, 0],
+        "focal_team_changed": [False] * 6 + [True],
+        "outcome": [50] * 7, "baseline_bb_rating": [50] * 7,
+    })
+
+    result = estimate_teammate_exit_att(panel, model_spec=default_model_spec())
+
+    treatment = captured["panel"].set_index("global_id")["treatment"].to_dict()
+    assert treatment == {
+        "none": 0, "one_out": 0, "one_swap": 0, "two_out": 1, "three_out_one_in": 1,
+    }
+    assert result["excluded_mixed_transitions"] == 1  # two out, two in

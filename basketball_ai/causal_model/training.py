@@ -18,9 +18,11 @@ from basketball_ai.models.competition_training import normalize_competition
 from basketball_ai.models.production_training import season_year
 from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
 from basketball_ai.scenarios.causal_attribution import (
+    classify_exit_transitions,
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
     estimate_teammate_exit_att,
+    roster_change_thresholds,
 )
 from .protocol import FEATURE_VERSION, MODEL_ARTIFACT_NAME, MODEL_VERSION, default_model_spec
 
@@ -57,6 +59,45 @@ def _diagnostic_reason_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
         if reason:
             counts[reason] = counts.get(reason, 0) + 1
     return dict(sorted(counts.items()))
+
+
+# HOME/AWAY are descriptive splits of Regular Season performance: they contain
+# the same players, teams and transitions as RS. Counting them as independent
+# validation cohorts would inflate the evidence required by the promotion gates.
+DESCRIPTIVE_SPLIT_COMPETITIONS = frozenset({"HOME", "AWAY"})
+
+
+def _panel_support_diagnostics(panel: pd.DataFrame) -> dict[str, Any]:
+    """Raw support of a cohort panel, so unsupported cohorts are explainable."""
+    if not isinstance(panel, pd.DataFrame) or panel.empty:
+        return {"rows": 0, "treated": 0, "control": 0}
+    treatment = pd.to_numeric(panel.get("treatment"), errors="coerce") if "treatment" in panel else None
+    diagnostics: dict[str, Any] = {
+        "rows": int(len(panel)),
+        "treated": int(treatment.eq(1).sum()) if treatment is not None else None,
+        "control": int(treatment.eq(0).sum()) if treatment is not None else None,
+        "unique_players": int(panel["global_id"].nunique()) if "global_id" in panel else None,
+    }
+    for column, label in (("team_pre_id", "team_pre_clusters"), ("team_post_id", "team_post_clusters")):
+        if column in panel:
+            diagnostics[label] = int(panel[column].dropna().nunique())
+    return diagnostics
+
+
+def _builder_diagnostic_totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sum numeric builder diagnostics and count early-exit stages across cohorts."""
+    totals: dict[str, Any] = {}
+    stages: dict[str, int] = {}
+    for row in rows:
+        diagnostics = row.get("builder_diagnostics") or {}
+        for key, value in diagnostics.items():
+            if key == "early_exit_stage":
+                stages[str(value)] = stages.get(str(value), 0) + 1
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                totals[key] = totals.get(key, 0) + value
+    if stages:
+        totals["early_exit_stages"] = dict(sorted(stages.items()))
+    return totals
 
 
 def _overall_sensitivity_status(rows: list[dict[str, Any]]) -> str:
@@ -147,7 +188,7 @@ def _validate_team_context_decline(
         for cutoff in years_by_context.get((league_id, competition), []):
             _check(cancel_check)
             source_panel = engine._build_team_switch_causal_panel(
-                league_id, competition, cutoff
+                league_id, competition, cutoff, expanded_support=True
             )
             if not isinstance(source_panel, pd.DataFrame) or source_panel.empty:
                 continue
@@ -211,6 +252,7 @@ def _validate_team_context_decline(
                 "panel_rows": int(len(cohort)),
                 "raw_treated": treated,
                 "raw_control": control,
+                "builder_diagnostics": _panel_support_diagnostics(cohort),
                 "nominal_available": bool(nominal.get("available")),
                 "nominal_effect_bb_rating_points": nominal.get("effect_bb_rating_points"),
                 "nominal_ci_95": nominal.get("confidence_interval_95"),
@@ -316,7 +358,7 @@ def _validate_teammate_exit_exposure(
             if not callable(builder):
                 add_diagnostic_row(context, cutoff, "dedicated_teammate_exit_panel_builder_unavailable")
                 continue
-            panel = builder(league_id, competition, cutoff)
+            panel = builder(league_id, competition, cutoff, expanded_support=True)
             builder_diagnostics = (
                 dict(getattr(panel, "attrs", {}).get("diagnostics", {}))
                 if isinstance(panel, pd.DataFrame) else {}
@@ -359,10 +401,16 @@ def _validate_teammate_exit_exposure(
                 lambda value: value is False
                 or str(value).strip().casefold() in {"false", "0", "no"}
             )
-            eligible = stable_team & departures.notna() & arrivals.notna() & (
-                ((departures > 0) & (arrivals == 0))
-                | ((departures == 0) & (arrivals == 0))
+            eligible, exit_treatment, _mixed = classify_exit_transitions(
+                departures, arrivals, stable_team,
+                roster_change_thresholds(model_spec, "teammate_exit_exposure"),
             )
+            builder_diagnostics = {
+                **builder_diagnostics,
+                "panel_rows_after_cutoff": int(len(panel)),
+                "stable_team_rows": int(stable_team.sum()),
+                "eligible_exit_or_low_churn_rows": int(eligible.sum()),
+            }
             cohort = panel.loc[eligible].copy()
             if cohort.empty:
                 add_diagnostic_row(
@@ -378,9 +426,7 @@ def _validate_teammate_exit_exposure(
                     cohort["transition_season"], errors="coerce"
                 ).dropna().tolist()
             )
-            cohort["treatment"] = (
-                pd.to_numeric(cohort["roster_departed_teammates"], errors="coerce") > 0
-            ).astype(int)
+            cohort["treatment"] = exit_treatment.loc[cohort.index].astype(int)
             raw_treated = int(cohort["treatment"].eq(1).sum())
             raw_control = int(cohort["treatment"].eq(0).sum())
             fold = transitions_by_year.setdefault(int(cutoff), {
@@ -502,6 +548,7 @@ def _validate_teammate_exit_exposure(
         "transition_seasons": list(transitions_by_year.values()),
         "context_results": context_results,
         "diagnostic_reason_counts": dict(sorted(reason_counts.items())),
+        "builder_diagnostic_totals": _builder_diagnostic_totals(context_results),
     }
 
 
@@ -536,6 +583,15 @@ def train_causal_attribution_candidate(
         .sort_values(["league_id", "competition"])
         .to_dict("records")
     )
+    excluded_descriptive_splits = sorted({
+        f"{context.get('league_key') or context['league_id']}:{normalize_competition(context['competition'])}"
+        for context in contexts
+        if normalize_competition(context["competition"]) in DESCRIPTIVE_SPLIT_COMPETITIONS
+    })
+    contexts = [
+        context for context in contexts
+        if normalize_competition(context["competition"]) not in DESCRIPTIVE_SPLIT_COMPETITIONS
+    ]
     if not contexts:
         raise RuntimeError("No league/competition contexts are available")
 
@@ -595,7 +651,7 @@ def train_causal_attribution_candidate(
             # The chat builder uses the canonical BB-Rating engine and its own
             # temporal/team-history eligibility rules. Never persist these folds.
             panel = engine._build_team_switch_causal_panel(
-                league_id, competition, transition_year
+                league_id, competition, transition_year, expanded_support=True
             )
             if not isinstance(panel, pd.DataFrame) or panel.empty or "transition_season" not in panel:
                 continue
@@ -661,6 +717,7 @@ def train_causal_attribution_candidate(
                     ).dropna().tolist()
                 }),
                 "panel_rows": int(len(panel)),
+                "builder_diagnostics": _panel_support_diagnostics(panel),
                 "nominal_available": bool(nominal.get("available")),
                 "nominal_effect_bb_rating_points": nominal.get("effect_bb_rating_points"),
                 "nominal_ci_95": nominal.get("confidence_interval_95"),
@@ -738,15 +795,23 @@ def train_causal_attribution_candidate(
             # and assigns treatment when at least one new teammate arrives.
             teammate_id = "__POOLED_ROSTER_EXPOSURE__"
             cohort = panel.copy()
-            focal_treatment = (
+            # Treatment is the number of distinct new teammates per focal
+            # player/transition, compared against the pre-registered churn
+            # thresholds (material arrivals vs low-churn stayers).
+            arrival_thresholds = roster_change_thresholds(model_spec, "teammate_exposure")
+            arrival_counts = (
                 cohort.assign(
                     treatment=pd.to_numeric(cohort["treatment"], errors="coerce")
                 )
                 .groupby(["global_id", "transition_season"], dropna=False)["treatment"]
-                .max()
+                .sum()
             )
-            raw_treated = int((focal_treatment == 1).sum())
-            raw_control = int((focal_treatment == 0).sum())
+            focal_treatment = arrival_counts[
+                (arrival_counts >= arrival_thresholds["treated_min"])
+                | (arrival_counts <= arrival_thresholds["control_max"])
+            ]
+            raw_treated = int((focal_treatment >= arrival_thresholds["treated_min"]).sum())
+            raw_control = int((focal_treatment <= arrival_thresholds["control_max"]).sum())
             teammate_fold = teammate_transitions_by_year.setdefault(int(transition_year), {
                 "transition_season": int(transition_year),
                 "contexts_evaluated": 0,
@@ -969,6 +1034,13 @@ def train_causal_attribution_candidate(
                 context_validation.get("context_results", [])
             ),
             "gate_failures": context_failures,
+        },
+        "cohort_design": {
+            "team_switch_and_context_panels": "expanded_all_eligible_transitions_two_stable_pre_seasons",
+            "teammate_exposure_thresholds": roster_change_thresholds(model_spec, "teammate_exposure"),
+            "teammate_exit_thresholds": roster_change_thresholds(model_spec, "teammate_exit_exposure"),
+            "excluded_descriptive_split_contexts": excluded_descriptive_splits,
+            "descriptive_split_rule": "HOME_and_AWAY_are_splits_of_RS_and_not_independent_validation_cohorts",
         },
         "individual_trajectory": {
             "method": "observed_canonical_bb_rating_change",

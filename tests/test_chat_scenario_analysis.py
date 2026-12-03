@@ -1062,6 +1062,58 @@ def test_team_switch_panel_falls_back_to_previous_rated_transition():
     assert len(panel) == len(full)
 
 
+def test_team_switch_panel_expanded_support_keeps_all_transitions_and_two_stable_seasons():
+    engine = _engine()
+    data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    base = data["player_stats"][data["player_stats"]["season"].astype(int) == 2023].copy()
+    # Seasons 2022, 2023, 2024 only: three seasons, so the strict four-season
+    # panel is empty while the expanded panel has the 2024 transition.
+    earlier = base.copy()
+    earlier["season"] = 2022
+    data["player_stats"] = pd.concat([data["player_stats"], earlier], ignore_index=True)
+    team_rows = data["team_season_stats"][
+        data["team_season_stats"]["season"].astype(int) == 2023
+    ].copy()
+    team_rows["season"] = 2022
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], team_rows], ignore_index=True
+    )
+
+    strict = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    expanded = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=True)
+    assert strict.empty
+    assert not expanded.empty
+    assert set(expanded["transition_season"]) == {2024}
+    assert expanded["pretrend_delta_bb_rating"].isna().all()
+    assert expanded["pretrend_placebo_delta_bb_rating"].notna().any()
+
+    # Add 2021: now each player has two valid transitions (2023 and 2024).
+    older = base.copy()
+    older["season"] = 2021
+    data["player_stats"] = pd.concat([data["player_stats"], older], ignore_index=True)
+    team_rows21 = team_rows.copy()
+    team_rows21["season"] = 2021
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], team_rows21], ignore_index=True
+    )
+    strict = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    expanded = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=True)
+    assert strict["global_id"].is_unique
+    assert set(expanded["transition_season"]) == {2023, 2024}
+    assert not expanded.duplicated(["global_id", "transition_season"]).any()
+    assert len(expanded) == 2 * len(strict)
+
+
+def test_teammate_exit_panel_reports_why_it_is_empty():
+    engine = _engine()
+    panel = engine._build_teammate_exit_causal_panel(10, "RS", 1999, expanded_support=True)
+    assert panel.empty
+    assert panel.attrs["diagnostics"]["early_exit_stage"] == "team_switch_base_panel_empty"
+
+
 def test_team_switch_panel_uses_canonical_team_identity_when_local_ids_drift():
     engine = _engine()
     data = engine.data

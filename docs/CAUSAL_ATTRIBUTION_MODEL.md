@@ -291,3 +291,42 @@ The protocol continues to accept promoted v1.1, v1.2 and pooled v1.3 metadata
 under their original feature contracts. Those older releases are not silently
 upgraded to v1.4: the new same-team context and teammate-exit gates apply only to
 v1.4 candidates.
+
+
+## Validation cohort design (candidate validation)
+
+A failed candidate run on production data showed that the original cohort
+definitions could not reach the pre-registered support gates: team-switch
+panels had at most ~135 rows per context, "no new teammate" controls were about
+6% of stayers, and clean-exit cohorts were empty. The gates were left
+unchanged; the cohort definitions used **for candidate validation** were
+changed instead:
+
+- **All eligible transitions.** Team-switch, same-team context-decline and exit
+  panels keep one row per player *and* transition season (`expanded_support`),
+  not only the latest transition. Players whose latest transition has no
+  canonical BB-Rating fall back to the previous rated transition.
+- **Two stable seasons.** Only t-2 and t-1 must be at the same team. The t-3
+  season, when present, feeds the pre-trend covariate; otherwise the estimator's
+  explicit missingness flag is used.
+- **Material churn vs low churn.** New-teammate exposure: treated = at least 2
+  new teammates, control = at most 1. Teammate exits: treated = at least 2
+  departures, control = at most 1 departure, both with at most 1 concurrent
+  arrival; transitions with more arrivals are excluded as mixed. Thresholds live
+  in the protocol spec (`treated_min_new_teammates`, `control_max_new_teammates`,
+  `treated_min_departures`, `control_max_departures`,
+  `maximum_concurrent_arrivals`); specs without them keep the earlier
+  "any vs none" definitions.
+- **HOME/AWAY are descriptive RS splits.** They contain the same players and
+  transitions as RS, so they are excluded from independent validation cohorts
+  and listed under `cohort_design.excluded_descriptive_split_contexts`.
+
+Serving and persisted refreshes still use the strict one-row-per-player panel;
+aligning them with the expanded cohorts is a separate follow-up. Rows from
+several transitions of the same player are not independent: interpret the
+validated ATTs as cohort-level observational evidence, with the existing team
+clustering as the only dependence adjustment.
+
+Each validation cohort now reports `builder_diagnostics` (raw treated/control,
+unique players, distinct source/destination teams) and the exit validation
+aggregates builder counts and early-exit stages in `builder_diagnostic_totals`.

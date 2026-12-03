@@ -624,7 +624,8 @@ async function renderModelReleases(){
         diagnosticReasons('Team switch',validation.diagnostic_reason_counts)+
         diagnosticReasons('Nuovi compagni',teammate.diagnostic_reason_counts)+
         diagnosticReasons('Contesto squadra',contextDecline.diagnostic_reason_counts)+
-        diagnosticReasons('Uscita compagni',teammateExit.diagnostic_reason_counts);
+        diagnosticReasons('Uscita compagni',teammateExit.diagnostic_reason_counts)+
+        diagnosticReasons('Builder uscite',teammateExit.builder_diagnostic_totals&&Object.fromEntries(Object.entries(teammateExit.builder_diagnostic_totals).map(([k,v])=>[k,typeof v==='object'?JSON.stringify(v):v])));
     }
     if(causalModelTrainButton){
       causalModelTrainButton.disabled=active||onboardingActive;
