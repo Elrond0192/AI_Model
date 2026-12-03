@@ -2245,6 +2245,7 @@ class ChatScenarioEngine:
         stable focal-team seasons and measures a different t-1 -> t -> t+1 design.
         """
         empty = pd.DataFrame()
+
         def _early_empty(stage):
             early = pd.DataFrame()
             early.attrs["diagnostics"] = {"early_exit_stage": stage}
