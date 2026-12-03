@@ -27,7 +27,7 @@ from basketball_ai.models.performance_model import _XGB_DEVICE, _canonical_sourc
 logger = logging.getLogger(__name__)
 
 FUTURE_PERFORMANCE_VERSION = "1.0"
-FEATURE_VERSION = "player-future-performance-v1"
+FEATURE_VERSION = "player-future-performance-v2-shrunk-shooting-rates"
 ARTIFACT_FILENAME = "metadata.json"
 MODEL_DIRNAME = "models"
 MIN_TRAIN_SAMPLES = 40
@@ -93,6 +93,31 @@ def _finite(value: Any) -> float:
 def _source_year(value: Any) -> int:
     return int(str(value).strip().split("-")[0])
 
+# Shooting percentages with few attempts are mostly sampling noise. They are
+# shrunk toward a prior with ``k`` pseudo-attempts (empirical-Bayes style):
+#     shrunk = (made + k * prior) / (attempts + k)
+# applied identically to features and targets so the model learns on the same
+# scale it predicts. Priors and k are fixed, documented defaults, not fitted.
+SHOOTING_SHRINKAGE: Dict[str, tuple[float, float, str]] = {
+    "three_point_pct": (0.34, 100.0, "three_point_attempts"),
+    "ft_pct": (0.74, 100.0, "free_throw_attempts"),
+}
+
+
+def _shrink_shooting_rate(column: str, value: float, row: pd.Series) -> float:
+    spec = SHOOTING_SHRINKAGE.get(column)
+    if spec is None or not np.isfinite(value):
+        return value
+    prior, strength, attempts_column = spec
+    per_game = _finite(row.get(attempts_column))
+    games = _finite(row.get("games_played"))
+    if not np.isfinite(per_game) or not np.isfinite(games) or per_game <= 0 or games <= 0:
+        return value
+    attempts = per_game * games
+    made = float(np.clip(value, 0.0, 1.0)) * attempts
+    return float((made + strength * prior) / (attempts + strength))
+
+
 def _safe_rate(column: str, value: Any) -> float:
     return _canonical_source_value(column, value)
 
@@ -107,7 +132,7 @@ def _metric_from_row(row: pd.Series, kind: str, column: str) -> float:
         value = _safe_rate(column, row.get(column))
         if column in {"three_point_pct", "ft_pct"} and np.isfinite(value) and abs(value) > 1.0:
             value /= 100.0
-        return value
+        return _shrink_shooting_rate(column, value, row)
     value = _finite(row.get(column))
     if kind == "minutes":
         return value
@@ -328,17 +353,28 @@ class PlayerFuturePerformanceModel:
         # per metric during training/backtest, never converted to zero.
         return pd.DataFrame(rows)
 
+    # Rate targets (percentages) are far noisier than per-36 volumes and minutes,
+    # so they get shallower trees and stronger regularisation. Fixed defaults,
+    # not tuned on production data; the walk-forward report shows their effect.
+    _KIND_PARAMS: Dict[str, Dict[str, Any]] = {
+        "rate": {"max_depth": 3, "min_child_weight": 10, "reg_lambda": 3.0},
+    }
+
     @staticmethod
-    def _model() -> XGBRegressor:
+    def _model(kind: Optional[str] = None) -> XGBRegressor:
+        params: Dict[str, Any] = {
+            "n_estimators": 300,
+            "max_depth": 4,
+            "learning_rate": 0.05,
+            "subsample": 0.85,
+            "colsample_bytree": 0.85,
+            "min_child_weight": 5,
+            "reg_alpha": 0.05,
+            "reg_lambda": 1.0,
+        }
+        params.update(PlayerFuturePerformanceModel._KIND_PARAMS.get(str(kind), {}))
         return XGBRegressor(
-            n_estimators=300,
-            max_depth=4,
-            learning_rate=0.05,
-            subsample=0.85,
-            colsample_bytree=0.85,
-            min_child_weight=5,
-            reg_alpha=0.05,
-            reg_lambda=1.0,
+            **params,
             random_state=42,
             verbosity=0,
             device=_XGB_DEVICE,
@@ -350,12 +386,13 @@ class PlayerFuturePerformanceModel:
         y: pd.Series,
         *,
         cancel_check: Optional[Callable[[], None]] = None,
+        kind: Optional[str] = None,
     ) -> XGBRegressor:
         if len(y) < MIN_TRAIN_SAMPLES:
             raise ValueError(f"Only {len(y)} training rows for target; minimum is {MIN_TRAIN_SAMPLES}")
         if cancel_check:
             cancel_check()
-        model = self._model()
+        model = self._model(kind)
         model.fit(X, y.to_numpy(dtype=float), verbose=False)
         if cancel_check:
             cancel_check()
@@ -409,7 +446,7 @@ class PlayerFuturePerformanceModel:
                     continue
                 X_train = train.loc[train_mask, self._feature_columns(pairs["__meta__league_key"])].fillna(0.0)
                 X_test = test.loc[test_mask, X_train.columns].fillna(0.0)
-                model = self._fit_one(X_train, y_train.loc[train_mask], cancel_check=cancel_check)
+                model = self._fit_one(X_train, y_train.loc[train_mask], cancel_check=cancel_check, kind=spec.kind)
                 prediction = np.clip(model.predict(X_test.to_numpy()), spec.lower, spec.upper)
                 actual_values = y_test.loc[test_mask].to_numpy(dtype=float)
                 metrics = self._metrics(actual_values, prediction)
@@ -494,7 +531,7 @@ class PlayerFuturePerformanceModel:
             if mask.sum() < MIN_TRAIN_SAMPLES:
                 continue
             X = pairs.loc[mask, self.feature_names].fillna(0.0)
-            model = self._fit_one(X, y.loc[mask], cancel_check=cancel_check)
+            model = self._fit_one(X, y.loc[mask], cancel_check=cancel_check, kind=spec.kind)
             self.models[spec.key] = model
             predictions = model.predict(X.to_numpy())
             residuals = np.abs(predictions - y.loc[mask].to_numpy(dtype=float))

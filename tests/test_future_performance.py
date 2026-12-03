@@ -152,3 +152,32 @@ async def test_future_performance_api_resolves_global_player_and_canonical_leagu
 
     assert result.league == "ITA1"
     assert result.target_season == 2022
+
+
+def test_shooting_percentages_with_few_attempts_are_shrunk_toward_the_prior():
+    import pandas as pd
+
+    from basketball_ai.future_performance.model import _metric_from_row
+
+    few = pd.Series({"three_point_pct": 1.0, "three_point_attempts": 0.5, "games_played": 4})
+    many = pd.Series({"three_point_pct": 0.40, "three_point_attempts": 6.0, "games_played": 30})
+    shrunk_few = _metric_from_row(few, "rate", "three_point_pct")
+    shrunk_many = _metric_from_row(many, "rate", "three_point_pct")
+
+    assert 0.34 < shrunk_few < 0.40          # 2 attempts of 100% barely move the prior
+    assert 0.34 < shrunk_many < 0.40         # 180 attempts at 40% move it most of the way
+    assert shrunk_many > shrunk_few
+    # Without an attempt count the raw value is kept rather than invented.
+    no_attempts = pd.Series({"three_point_pct": 0.5})
+    assert _metric_from_row(no_attempts, "rate", "three_point_pct") == 0.5
+    # Non-shooting rates are untouched.
+    assert _metric_from_row(pd.Series({"ts_pct": 0.55}), "rate", "ts_pct") == 0.55
+
+
+def test_rate_targets_use_more_regularised_trees_than_volume_targets():
+    from basketball_ai.future_performance.model import PlayerFuturePerformanceModel
+
+    rate = PlayerFuturePerformanceModel._model("rate")
+    volume = PlayerFuturePerformanceModel._model("per36")
+    assert rate.get_params()["max_depth"] < volume.get_params()["max_depth"]
+    assert rate.get_params()["reg_lambda"] > volume.get_params()["reg_lambda"]
