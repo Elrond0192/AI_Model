@@ -186,6 +186,17 @@ def test_direct_bb_rating_model_trains_oof_predicts_and_roundtrips(tmp_path):
     # A small fixture must not be allowed to pass promotion merely on row count.
     assert metadata["promotion_gate_passed"] is False
     assert metadata["oof_mae_after_calibration"] >= 0
+    if metadata["oof_baseline_mae"] > 0:
+        assert metadata["oof_mae_skill_vs_baseline"] == pytest.approx(
+            1.0 - metadata["oof_mae_after_calibration"] / metadata["oof_baseline_mae"]
+        )
+    else:
+        assert metadata["oof_mae_skill_vs_baseline"] is None
+    for pack in metadata["source_league_metrics"].values():
+        if pack.get("baseline_mae"):
+            assert pack["mae_skill_vs_baseline"] == pytest.approx(
+                1.0 - pack["mae"] / pack["baseline_mae"]
+            )
 
     prediction = model.predict_from_data(
         data, player_global_id="P1", source_season=2022,

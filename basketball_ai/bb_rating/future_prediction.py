@@ -866,6 +866,7 @@ class BBRatingFuturePredictionModel:
                     "rows_per_target_context": None, "mae": None, "rmse": None,
                     "bias": None, "calibration_error": None, "baseline_mae": None,
                     "baseline_rmse": None, "beats_baseline": None,
+                    "mae_skill_vs_baseline": None,
                 }
             group = oof.loc[mask].copy()
             support = _support_counts(group)
@@ -895,6 +896,12 @@ class BBRatingFuturePredictionModel:
                 "baseline_mae": baseline_mae_group,
                 "baseline_rmse": baseline_rmse,
                 "beats_baseline": bool(mae < baseline_mae_group),
+                # Relative MAE improvement over the baseline (1 - MAE/baseline
+                # MAE). Positive = better than the baseline. Reported so a
+                # candidate that only barely beats the baseline is visible.
+                "mae_skill_vs_baseline": (
+                    float(1.0 - mae / baseline_mae_group) if baseline_mae_group > 0 else None
+                ),
             }
 
         by_scenario = {}
@@ -1042,6 +1049,9 @@ class BBRatingFuturePredictionModel:
                 np.square(calibrated_oof - actual), weights=weighted_oof
             ))),
             "oof_baseline_mae": mae_baseline,
+            "oof_mae_skill_vs_baseline": (
+                float(1.0 - mae_model / mae_baseline) if mae_baseline > 0 else None
+            ),
             "oof_baseline_rmse": float(np.sqrt(np.average(
                 np.square(actual - baseline), weights=weighted_oof
             ))),
