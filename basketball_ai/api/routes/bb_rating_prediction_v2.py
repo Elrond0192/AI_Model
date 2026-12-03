@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
-from basketball_ai.models.competition_training import normalize_competition
+from basketball_ai.utils.competitions import normalize_competition
 
 router = APIRouter(prefix="/api/v2/bb-rating-prediction", tags=["bb-rating-prediction"])
 

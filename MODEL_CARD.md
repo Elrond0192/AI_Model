@@ -1,5 +1,11 @@
 # Model Card — BBallstat AI_Model
 
+> **Removed:** the native Prediction Model described in the sections below
+> (XGBoost ensemble 2.6.0) has been deleted. The current forecasting models are the
+> BB Prediction Model and the Future Performance model; see
+> `docs/BB_RATING_FUTURE_PREDICTION.md` and `docs/PLAYER_FUTURE_PERFORMANCE.md`.
+> The rest of this card is kept only as historical reference.
+
 ## Model
 
 | Field | Value |

@@ -227,17 +227,11 @@ def _load_future_performance_model(model_dir: str):
 
 
 def _load_app_state() -> None:
-    """Load PostgreSQL data and the exact production model implementation.
+    """Load PostgreSQL data and the production models.
 
-    A missing/invalid model deliberately leaves ``engine`` as ``None`` so
-    ``/health/ready`` returns 503 and v2 inference cannot silently fall back to
-    an untrained estimator.
+    Readiness depends on the canonical data plus at least one of the BB-Rating,
+    BB Prediction and Future Performance models being loaded.
     """
-    from basketball_ai.models.strict_production import (
-        StrictProductionEnsembleModel,
-        StrictWhatIfEngine,
-    )
-
     data_source = os.environ.get("DATA_SOURCE", "postgres")
     data_dir = os.environ.get("DATA_DIR", "data/sample")
     model_dir = os.environ.get("MODEL_DIR", "models_saved")
@@ -258,7 +252,6 @@ def _load_app_state() -> None:
     except Exception as exc:
         logger.error("[API] Data load failed: %s", exc, exc_info=True)
         app_state["data"] = _empty_data()
-        app_state["engine"] = None
         app_state["bb_rating_engine"] = None
         app_state["bb_rating_uncertainty"] = None
         app_state["future_performance_model"] = None
@@ -266,7 +259,6 @@ def _load_app_state() -> None:
         return
 
     app_state["data"] = data
-    app_state["engine"] = None
 
     # BB-Rating is a descriptive/contextual layer built from the canonical
     # observed player stats. It is intentionally independent from prediction.
@@ -317,23 +309,6 @@ def _load_app_state() -> None:
                 exc,
             )
     app_state["metric_distributions"] = metric_distributions
-
-    perf_path = Path(model_dir) / "performance_model.joblib"
-    compat_path = Path(model_dir) / "compatibility_model.joblib"
-    if not perf_path.exists() or not compat_path.exists():
-        logger.error("[API] Production model files are missing from %s", model_dir)
-        return
-
-    try:
-        ensemble = StrictProductionEnsembleModel()
-        ensemble.load(model_dir)
-        if not ensemble.is_trained:
-            raise RuntimeError("loaded ensemble is not trained")
-        app_state["engine"] = StrictWhatIfEngine(ensemble, data)
-        logger.info("[API] Data and strict production model loaded")
-    except Exception as exc:
-        logger.error("[API] Model load failed: %s", exc, exc_info=True)
-        app_state["engine"] = None
 
 
 def _model_metadata(model_dir: str) -> dict[str, str]:
@@ -386,7 +361,6 @@ async def lifespan(app: FastAPI):
     _validate_production_security()
     _load_app_state()
     app.state.data = app_state.get("data", {})
-    app.state.engine = app_state.get("engine")
     app.state.metric_distributions = app_state.get("metric_distributions", [])
     app.state.bb_rating_engine = app_state.get("bb_rating_engine")
     app.state.bb_rating_uncertainty = app_state.get("bb_rating_uncertainty")

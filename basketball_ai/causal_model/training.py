@@ -5,6 +5,7 @@ fitted within each comparable league/competition cohort at inference time.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
@@ -14,8 +15,8 @@ from typing import Any, Callable
 import pandas as pd
 
 from basketball_ai.bb_rating.engine import BBRatingEngine
-from basketball_ai.models.competition_training import normalize_competition
-from basketball_ai.models.production_training import season_year
+from basketball_ai.utils.competitions import normalize_competition
+from basketball_ai.utils.seasons import season_year
 from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
 from basketball_ai.scenarios.causal_attribution import (
     classify_exit_transitions,
@@ -25,6 +26,53 @@ from basketball_ai.scenarios.causal_attribution import (
     roster_change_thresholds,
 )
 from .protocol import FEATURE_VERSION, MODEL_ARTIFACT_NAME, MODEL_VERSION, default_model_spec
+
+
+def _frame_fingerprint(frame: Any, columns: tuple[str, ...]) -> dict[str, Any]:
+    """Order-independent SHA-256 of the selected columns of a frame."""
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return {"rows": 0, "sha256": None, "columns": []}
+    used = [column for column in columns if column in frame.columns]
+    if not used:
+        return {"rows": int(len(frame)), "sha256": None, "columns": []}
+    subset = frame[used].copy()
+    for column in used:
+        subset[column] = subset[column].astype(str)
+    subset = subset.sort_values(used, kind="mergesort").reset_index(drop=True)
+    row_hashes = pd.util.hash_pandas_object(subset, index=False).to_numpy().tobytes()
+    return {
+        "rows": int(len(frame)),
+        "sha256": hashlib.sha256(row_hashes).hexdigest(),
+        "columns": used,
+    }
+
+
+def input_data_provenance(data: dict[str, Any]) -> dict[str, Any]:
+    """Fingerprint the canonical inputs a causal candidate was validated on.
+
+    Lets an operator verify that a promoted release was validated on the same
+    data as a later refresh, or detect that the data changed underneath it.
+    """
+    manifest = data.get("training_snapshot_manifest") or {}
+    return {
+        "training_snapshot_id": manifest.get("snapshot_id"),
+        "training_snapshot_sha256": manifest.get("sha256"),
+        "player_stats": _frame_fingerprint(
+            data.get("player_stats"),
+            ("global_id", "player_id", "league_id", "season", "competition", "team_id", "games_played", "minutes_per_game", "rating"),
+        ),
+        "team_season_stats": _frame_fingerprint(
+            data.get("team_season_stats"),
+            ("global_id", "team_id", "league_id", "season", "competition"),
+        ),
+        "players": _frame_fingerprint(data.get("players"), ("id", "global_id")),
+    }
+
+
+#: BB-Rating components that embed team context (RAPTOR/VORP are plus-minus
+#: based, NET_RTG_DIFF is on/off). Dropping them gives a box-score-leaning
+#: outcome used only as a robustness diagnostic.
+TEAM_CONTEXT_OUTCOME_METRICS = ("RAPTOR", "RAPTOR_DEF", "VORP", "NET_RTG_DIFF")
 
 
 def _check(cancel_check: Callable[[], None] | None) -> None:
@@ -741,6 +789,63 @@ def train_causal_attribution_candidate(
             if all_variants_pass:
                 fold["contexts_passing_sensitivity"] += 1
 
+    # Robustness diagnostic (not a gate): re-estimate the nominal team-switch ATT
+    # at each context's latest cutoff with a BB-Rating outcome that drops the
+    # team-context-dependent components, to show how much of the effect could
+    # be contamination of the outcome by team context.
+    outcome_sensitivity: list[dict[str, Any]] = []
+    latest_by_context: dict[tuple[Any, str], dict[str, Any]] = {}
+    for row in context_results:
+        key = (row["league_id"], row["competition"])
+        if key not in latest_by_context or row["validation_cutoff_season"] > latest_by_context[key]["validation_cutoff_season"]:
+            latest_by_context[key] = row
+    depurated_engine = ChatScenarioEngine(
+        None, data, bb_rating_engine=rating,
+        outcome_exclude_metrics=TEAM_CONTEXT_OUTCOME_METRICS,
+    )
+    for (league_id, competition), nominal_row in sorted(latest_by_context.items(), key=lambda item: str(item[0])):
+        _check(cancel_check)
+        if not nominal_row.get("nominal_available"):
+            continue
+        cutoff = int(nominal_row["validation_cutoff_season"])
+        try:
+            panel = depurated_engine._build_team_switch_causal_panel(
+                league_id, competition, cutoff, expanded_support=True
+            )
+            if not isinstance(panel, pd.DataFrame) or panel.empty or "transition_season" not in panel:
+                raise ValueError("empty_depurated_panel")
+            panel = panel[pd.to_numeric(panel["transition_season"], errors="coerce") <= cutoff].copy()
+            result = estimate_team_switch_att(
+                panel,
+                require_pretrend_validation=True,
+                propensity_c=float(model_spec["hyperparameters"]["propensity_c"]),
+                model_spec=model_spec,
+            )
+        except Exception as exc:  # diagnostic only: never block validation
+            outcome_sensitivity.append({
+                "league_id": int(league_id), "competition": competition,
+                "validation_cutoff_season": cutoff, "available": False,
+                "reason": f"depurated_outcome_failed:{str(exc)[:120]}",
+            })
+            continue
+        full_effect = nominal_row.get("nominal_effect_bb_rating_points")
+        depurated_effect = result.get("effect_bb_rating_points")
+        outcome_sensitivity.append({
+            "league_id": int(league_id),
+            "league_key": nominal_row.get("league_key"),
+            "competition": competition,
+            "validation_cutoff_season": cutoff,
+            "available": bool(result.get("available")),
+            "reason": result.get("reason"),
+            "full_outcome_effect_bb_rating_points": full_effect,
+            "depurated_outcome_effect_bb_rating_points": depurated_effect,
+            "same_sign": (
+                bool(full_effect * depurated_effect > 0)
+                if full_effect is not None and depurated_effect is not None else None
+            ),
+            "excluded_metrics": list(TEAM_CONTEXT_OUTCOME_METRICS),
+        })
+
     # Validate teammate exposure independently. Each named teammate is a
     # distinct treatment definition; never collapse different teammate IDs into
     # one treatment group, and never count one focal player more than once in a
@@ -1036,6 +1141,13 @@ def train_causal_attribution_candidate(
             ),
             "gate_failures": context_failures,
         },
+        "outcome_context_sensitivity": {
+            "role": "diagnostic_not_a_gate",
+            "excluded_metrics": list(TEAM_CONTEXT_OUTCOME_METRICS),
+            "contexts": outcome_sensitivity,
+            "contexts_same_sign": sum(1 for item in outcome_sensitivity if item.get("same_sign") is True),
+            "contexts_opposite_sign": sum(1 for item in outcome_sensitivity if item.get("same_sign") is False),
+        },
         "cohort_design": {
             "team_switch_and_context_panels": "expanded_all_eligible_transitions_two_stable_pre_seasons",
             "teammate_exposure_thresholds": roster_change_thresholds(model_spec, "teammate_exposure"),
@@ -1101,6 +1213,7 @@ def train_causal_attribution_candidate(
         "generated_at": now.isoformat(),
         "data_cutoff": max(years),
         "excluded_seasons_by_lifecycle": list(data.get("causal_excluded_seasons", [])),
+        "input_data": input_data_provenance(data),
         "source_contract": data.get("source_contract", "canonical_unknown"),
         "spec": model_spec,
         "training_method": "versioned_five_component_causal_protocol_temporal_validation",

@@ -53,7 +53,7 @@ from basketball_ai.data.training_snapshots import (
     list_training_snapshots,
     load_training_snapshot,
 )
-from basketball_ai.models.production_training import _numeric_seasons
+from basketball_ai.utils.seasons import _numeric_seasons
 from basketball_ai.admin_web.model_lifecycle import (
     cleanup_incomplete_candidates,
     inspect_model,
@@ -63,17 +63,6 @@ from basketball_ai.admin_web.model_lifecycle import (
 from basketball_ai.bb_rating.engine import BBRatingEngine
 from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
 from basketball_ai.scenarios.causal_attribution import estimate_teammate_exposure_att
-from basketball_ai.models.strict_production import StrictProductionEnsembleModel
-from basketball_ai.models.promote import (
-    MAX_SEGMENT_REGRESSION_PCT,
-    MIN_BACKTEST_SAMPLES,
-    MIN_COMPETITION_SAMPLES,
-    PROMOTION_THRESHOLD_PCT,
-    TARGET_INTERVAL_COVERAGE,
-    get_promotion_status,
-    promote_if_better,
-    rollback_to_previous,
-)
 
 MODEL_ROOT = Path(os.getenv("MODEL_DIR", "models_saved"))
 STATIC_ROOT = Path(__file__).with_name("static")
@@ -93,18 +82,6 @@ class AdminState:
     active_profile: str | None = field(default_factory=lambda: os.getenv("DATABASE_PROFILE") or None)
     summary: dict[str, Any] = field(default_factory=dict)
     snapshot: dict[str, Any] | None = None
-    training: dict[str, Any] = field(
-        default_factory=lambda: {
-            "status": "idle",
-            "stage": "Ready",
-            "progress": 0,
-            "message": "No training run in progress.",
-            "run_id": None,
-            "error": None,
-            "started_at": None,
-            "finished_at": None,
-        }
-    )
     bb_rating_prediction_job: dict[str, Any] = field(default_factory=lambda: {"status": "idle", "stage": "Ready", "progress": 0, "message": "No BB Prediction Model run in progress.", "error": None, "started_at": None, "finished_at": None, "output": None})
     bb_rating_prediction_job_executor: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-admin-bb-rating-prediction"))
     bb_rating: dict[str, Any] = field(
@@ -453,34 +430,6 @@ def _database_connect_failure_detail(
     )[:1800]
 
 
-def _registry() -> dict[str, Any]:
-    try:
-        return get_promotion_status(str(MODEL_ROOT))
-    except Exception:
-        return {"production": None, "candidate": None, "previous": None, "history": []}
-
-
-def _candidate_quality(candidate: dict[str, Any] | None) -> dict[str, Any]:
-    candidate = candidate or {}
-    report = candidate.get("backtest") or {}
-    overall = report.get("overall") or {}
-    folds = [fold for fold in report.get("folds", []) if isinstance(fold, dict) and fold.get("valid")]
-    return {
-        "rmse": overall.get("rmse"),
-        "mae": overall.get("mae"),
-        "r2": overall.get("r2"),
-        "coverage": overall.get("interval_coverage"),
-        "samples": overall.get("n"),
-        "seasons": len(folds),
-        "competitions": len(report.get("by_competition") or {}),
-        "folds": [
-            {"target_season": fold.get("target_season"), "rmse": fold.get("rmse")}
-            for fold in folds
-            if fold.get("rmse") is not None
-        ],
-    }
-
-
 def _user_from_request(request: Request) -> dict[str, str]:
     token = request.cookies.get(SESSION_COOKIE, "")
     valid = validate_session_token(token)
@@ -531,11 +480,6 @@ def _audit_rows(limit: int = 200) -> list[dict[str, Any]]:
     return rows
 
 
-def _set_training(**updates: Any) -> None:
-    with STATE.lock:
-        STATE.training.update(updates)
-
-
 def _set_bb_rating(**updates: Any) -> None:
     with STATE.lock:
         STATE.bb_rating.update(updates)
@@ -556,7 +500,6 @@ class TrainingCancelled(RuntimeError):
 
 
 _JOB_STATE_ATTRIBUTES = {
-    "training": "training",
     "bb-rating": "bb_rating",
     "future-performance": "future_performance",
     "bb-rating-prediction": "bb_rating_prediction_job",
@@ -1136,130 +1079,6 @@ def _bb_rating_prediction_job_worker(active_profile: str | None, actor: str, can
         _audit("bb_rating_prediction_training_failed", actor, active_profile or "", json.dumps({"candidate_id": candidate_id, "error": error}, ensure_ascii=False))
         with STATE.lock:
             STATE.bb_rating_prediction_job.update(status="failed", stage="Failed", progress=100, message="Training BB Prediction Model fallito; produzione invariata.", error=error, candidate_id=None, output=None, cancel_requested=False, finished_at=_utcnow())
-
-
-
-def _training_worker(
-    data: dict[str, Any],
-    active_profile: str | None,
-    snapshot: dict[str, Any] | None = None,
-    cancel_event: threading.Event | None = None,
-) -> None:
-    from basketball_ai.models.backtest import run_backtest
-    from basketball_ai.models.promote import register_candidate
-    from basketball_ai.models.strict_production import StrictProductionEnsembleModel
-
-    run_dir: Path | None = None
-    try:
-        _check_cancelled(cancel_event)
-        if snapshot and snapshot.get("snapshot_id"):
-            snapshot_data = load_training_snapshot(str(snapshot["snapshot_id"]))
-            _check_cancelled(cancel_event)
-            manifest = snapshot_data.get("training_snapshot_manifest", {})
-            if manifest.get("sha256") != snapshot.get("sha256"):
-                raise RuntimeError("Training snapshot checksum/manifest mismatch")
-            data = snapshot_data
-            seasons = _seasons(data)
-            _set_training(
-                stage="Training snapshot activated",
-                progress=8,
-                message=f"Training from immutable snapshot {snapshot['snapshot_id']}…",
-            )
-        observed_seasons = _seasons(data)
-        training_seasons, excluded_in_progress, blocking = _training_seasons(observed_seasons)
-        if blocking:
-            raise RuntimeError(
-                "Snapshot contiene stagioni non idonee al training: "
-                + ", ".join(map(str, blocking))
-            )
-        if len(training_seasons) < 5:
-            raise RuntimeError("Servono almeno cinque stagioni Complete per il training")
-        data = _filter_training_data(data)
-        seasons = training_seasons
-        _set_training(
-            status="running",
-            stage="Training ensemble",
-            progress=12,
-            message=(
-                "Training the strict competition-aware ensemble…"
-                + (
-                    f" ({len(excluded_in_progress)} stagione/i In corso escluse)"
-                    if excluded_in_progress
-                    else ""
-                )
-            ),
-        )
-        model = StrictProductionEnsembleModel()
-        metrics = model.train(data)
-        _check_cancelled(cancel_event)
-
-        _set_training(stage="Walk-forward backtest", progress=58, message="Running leakage-safe out-of-time folds…")
-        # Use every eligible OOT target season by default. An explicit
-        # MODEL_BACKTEST_FOLDS value can cap runtime for large histories.
-        default_folds = max(1, len(seasons) - 4)
-        try:
-            configured_folds = int(os.getenv("MODEL_BACKTEST_FOLDS", str(default_folds)))
-        except ValueError:
-            configured_folds = default_folds
-        n_backtest_folds = min(max(1, configured_folds), default_folds)
-        _check_cancelled(cancel_event)
-        report = run_backtest(
-            data,
-            n_folds=n_backtest_folds,
-            output_path=str(MODEL_ROOT / "backtest_report.json"),
-        )
-        _check_cancelled(cancel_event)
-        if not report.get("valid") or not report.get("folds"):
-            raise RuntimeError("Backtest invalid; candidate cannot enter the registry")
-
-        _set_training(stage="Saving immutable run", progress=88, message="Saving candidate artifacts and registry metadata…")
-        run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
-        run_dir = MODEL_ROOT / "runs" / run_id
-        _check_cancelled(cancel_event)
-        metadata = {
-            **(metrics or {}),
-            "model_run_id": run_id,
-            "model_version": "2.6.0",
-            "feature_version": "forecast-t-plus-1-persistence-delta-v1",
-            "data_cutoff": datetime.now(timezone.utc).date().isoformat(),
-            "latest_observed_season": max(observed_seasons),
-            "training_seasons": seasons,
-            "excluded_in_progress_seasons": excluded_in_progress,
-            "database_profile": active_profile,
-            "training_snapshot_id": (snapshot or {}).get("snapshot_id"),
-            "training_snapshot_sha256": (snapshot or {}).get("sha256"),
-            "source_contract": data.get("source_contract", "competition-v2:canonical"),
-            "backtest": report,
-        }
-        model.save(str(run_dir), metadata)
-        _check_cancelled(cancel_event)
-        register_candidate(str(MODEL_ROOT), run_id, run_dir, metadata)
-        _set_training(
-            status="complete",
-            stage="Candidate ready",
-            progress=100,
-            message="Training and walk-forward validation completed. Production is unchanged until promotion.",
-            run_id=run_id,
-            error=None,
-            finished_at=_utcnow(),
-        )
-    except TrainingCancelled:
-        if run_dir is not None:
-            shutil.rmtree(run_dir, ignore_errors=True)
-        if cancel_event is not None:
-            _audit("prediction_training_cancelled", "system", active_profile or "", "Cancelled by operator")
-            _mark_job_cancelled("training", cancel_event)
-        else:
-            _set_training(status="cancelled", stage="Cancelled", progress=100, message="Training cancelled; production unchanged.", error=None, finished_at=_utcnow())
-    except Exception as exc:  # pragma: no cover - exercised by production failures
-        _set_training(
-            status="failed",
-            stage="Failed",
-            progress=100,
-            message="Training failed.",
-            error=_safe_error(exc),
-            finished_at=_utcnow(),
-        )
 
 
 
@@ -2187,98 +2006,6 @@ async def activate_snapshot(
     return {"ok": True, "profile": STATE.active_profile, "summary": summary, "snapshot": manifest}
 
 
-@app.get("/admin-api/training")
-def training(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
-    del user
-    with STATE.lock:
-        summary = dict(STATE.summary)
-        job = dict(STATE.training)
-        active = STATE.active_profile
-        snapshot = dict(STATE.snapshot) if STATE.snapshot else None
-    seasons = summary.get("seasons", [])
-    competitions = summary.get("competitions", [])
-    lifecycle = _lifecycle_rows(seasons)
-    training_seasons, excluded_in_progress, blocking = _training_seasons(seasons)
-    training_data = _filter_training_data(STATE.data) if STATE.data is not None else None
-    training_summary = _summary(training_data)
-    can_train_snapshot = bool(lifecycle) and len(training_seasons) >= 5 and not blocking
-    return {
-        "profile": active,
-        "snapshot": snapshot,
-        "summary": summary,
-        "training_summary": training_summary,
-        "training_seasons": training_seasons,
-        "excluded_in_progress_seasons": excluded_in_progress,
-        "blocking_seasons": blocking,
-        "job": job,
-        "can_start": bool(STATE.data is not None and can_train_snapshot and job.get("status") != "running"),
-        "lifecycle": lifecycle,
-        "contract": [
-            {"stage": "Fit", "seasons": f"through {training_seasons[-2]}" if len(training_seasons) >= 2 else "—", "purpose": "Same player + league + competition, exact t → t+1"},
-            {"stage": "Calibration", "seasons": str(training_seasons[-1]) if training_seasons else "—", "purpose": "Final ensemble + per-competition intervals"},
-            {"stage": "Backtest", "seasons": "expanding OOT folds", "purpose": "Exact production ensemble, including by_competition"},
-            {"stage": "Promotion", "seasons": "all OOT folds", "purpose": "Global + league + competition regression gates"},
-        ],
-        "configuration": {
-            "forecast_horizon": "exactly t+1 season",
-            "feature_version": "forecast-t-plus-1-persistence-delta-v1",
-            "pairing": "same player + league + competition",
-            "split": "whole target seasons",
-            "calibration": "global + competition split-conformal",
-            "observed_competitions": competitions,
-            "random_seed": 42,
-        },
-    }
-
-
-@app.post("/admin-api/training/start")
-def start_training(user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
-    _ensure_no_data_onboarding_job()
-    with STATE.lock:
-        if STATE.data is None:
-            raise HTTPException(status_code=400, detail="Carica prima un profilo database")
-        seasons = _seasons(STATE.data)
-        training_seasons, excluded_in_progress, blocked = _training_seasons(seasons)
-        if len(training_seasons) < 5:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "Servono almeno cinque stagioni Complete per il training"
-                    + (
-                        f"; le stagioni In corso escluse: {', '.join(map(str, excluded_in_progress))}"
-                        if excluded_in_progress
-                        else ""
-                    )
-                ),
-            )
-        if blocked:
-            raise HTTPException(
-                status_code=400,
-                detail="Classifica come Complete le stagioni non idonee presenti nello snapshot prima del training: "
-                + ", ".join(map(str, blocked)),
-            )
-        if STATE.training.get("status") == "running":
-            raise HTTPException(status_code=409, detail="Un training è già in corso")
-        data = STATE.data
-        active = STATE.active_profile
-        snapshot = dict(STATE.snapshot) if STATE.snapshot else None
-        STATE.training = {
-            "status": "running",
-            "stage": "Queued",
-            "progress": 2,
-            "message": "Training queued…",
-            "run_id": None,
-            "error": None,
-            "started_at": _utcnow(),
-            "finished_at": None,
-            "actor": user["username"],
-            "cancel_requested": False,
-        }
-    cancel_event = _new_cancel_event("training")
-    STATE.executor.submit(_training_worker, data, active, snapshot, cancel_event)
-    return {"ok": True, "job": dict(STATE.training)}
-
-
 @app.post("/admin-api/jobs/{job_name}/cancel")
 def cancel_training_job(
     job_name: str,
@@ -2307,14 +2034,6 @@ def cancel_training_job(
         "status": "cancellation_requested",
         "message": "Interruzione richiesta; il job si fermerà al prossimo checkpoint sicuro.",
     }
-
-
-@app.get("/admin-api/backtests")
-def backtests(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
-    del user
-    candidate = _registry().get("candidate") or {}
-    report = candidate.get("backtest") or {}
-    return {"candidate": candidate, "report": report, "quality": _candidate_quality(candidate)}
 
 
 @app.get("/admin-api/scenario-entities")
@@ -2447,7 +2166,7 @@ def refresh_causal_panel(payload: CausalPanelRefreshPayload, user: dict[str, str
         raise HTTPException(status_code=400, detail=f"Lega non presente nel dataset caricato: {payload.league}")
     try:
         bb_engine = BBRatingEngine(data["player_stats"], data.get("players"), data.get("leagues"))
-        scenario_engine = ChatScenarioEngine(StrictProductionEnsembleModel(), data, bb_rating_engine=bb_engine)
+        scenario_engine = ChatScenarioEngine(None, data, bb_rating_engine=bb_engine)
         database_engine = get_engine(profile_url(active_profile))
         if payload.kind == "team_switch":
             result = scenario_engine.refresh_team_switch_causal_panel(
@@ -3264,7 +2983,7 @@ def _refresh_causal_panels_before_candidate(
             data["player_stats"], data.get("players"), data.get("leagues")
         )
         scenario_engine = ChatScenarioEngine(
-            StrictProductionEnsembleModel(), data, bb_rating_engine=bb_engine
+            None, data, bb_rating_engine=bb_engine
         )
         database_engine = get_engine(profile_url(active_profile))
         with database_engine.connect():
@@ -3400,7 +3119,7 @@ def _run_causal_panel_refresh_all(kind: str, actor: str, active_profile: str, da
         if not contexts:
             raise RuntimeError("Non ci sono contesti con almeno due stagioni e una stagione completata.")
         bb_engine = BBRatingEngine(data["player_stats"], data.get("players"), data.get("leagues"))
-        scenario_engine = ChatScenarioEngine(StrictProductionEnsembleModel(), data, bb_rating_engine=bb_engine)
+        scenario_engine = ChatScenarioEngine(None, data, bb_rating_engine=bb_engine)
         database_engine = get_engine(profile_url(active_profile))
         results: list[dict[str, Any]] = []
         exceptions = 0
@@ -4347,7 +4066,6 @@ def start_data_onboarding(
     with STATE.lock:
         active_profile = STATE.active_profile
         existing_jobs = {
-            "Prediction Model legacy": STATE.training,
             "BB-Rating": STATE.bb_rating,
             "Future Performance": STATE.future_performance,
             "BB Prediction Model": STATE.bb_rating_prediction_job,
@@ -4543,43 +4261,6 @@ def start_future_performance_training(
     return {"ok": True, "profile": active_profile, "job": current}
 
 
-@app.get("/admin-api/registry")
-def registry(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
-    del user
-    return _registry()
-
-
-@app.post("/admin-api/registry/promote")
-def promote(payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
-    _ensure_no_data_onboarding_job()
-    del user
-    if not payload.confirm:
-        raise HTTPException(status_code=400, detail="Conferma richiesta")
-    result = promote_if_better(str(MODEL_ROOT))
-    if not result.get("promoted"):
-        raise HTTPException(status_code=409, detail=result.get("reason", "Promotion rejected"))
-    restart = _restart_inference_api()
-    result["api_restart"] = restart
-    result["restart_required"] = not restart.get("ok")
-    return result
-
-
-@app.post("/admin-api/registry/rollback")
-def rollback(payload: ConfirmPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
-    _ensure_no_data_onboarding_job()
-    del user
-    if not payload.confirm:
-        raise HTTPException(status_code=400, detail="Conferma richiesta")
-    result = rollback_to_previous(str(MODEL_ROOT))
-    if not result.get("rolled_back"):
-        raise HTTPException(status_code=409, detail=result.get("reason", "Rollback unavailable"))
-    restart = _restart_inference_api()
-    result["api_restart"] = restart
-    result["restart_required"] = not restart.get("ok")
-    return result
-
-
-
 @app.post("/admin-api/diagnostics/test")
 def diagnostics_test(payload: DiagnosticPayload, user: dict[str, str] = Depends(_csrf)) -> dict[str, Any]:
     return _run_diagnostic(payload, user["username"])
@@ -4670,13 +4351,6 @@ def settings(user: dict[str, str] = Depends(_operator)) -> dict[str, Any]:
             "database_profile": STATE.active_profile,
             "cookie_secure": COOKIE_SECURE,
             "admin_credentials_file": str(ADMIN_CREDENTIALS_FILE),
-        },
-        "promotion_gates": {
-            "min_improvement_pct": PROMOTION_THRESHOLD_PCT,
-            "max_segment_regression_pct": MAX_SEGMENT_REGRESSION_PCT,
-            "min_backtest_samples": MIN_BACKTEST_SAMPLES,
-            "min_competition_samples": MIN_COMPETITION_SAMPLES,
-            "target_interval_coverage": TARGET_INTERVAL_COVERAGE,
         },
     }
 

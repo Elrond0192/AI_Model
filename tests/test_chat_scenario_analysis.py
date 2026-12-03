@@ -192,7 +192,7 @@ def test_teammate_exit_panel_uses_isolated_t_minus_1_to_t_roster_changes(monkeyp
     monkeypatch.setattr(engine, "_league_key", lambda _league: "EL")
     monkeypatch.setattr(
         engine,
-        "_bb_rating_for_season",
+        "_bb_rating_outcome_for_season",
         lambda global_id, _league, year, _competition: (
             60 + (int(year) - 2019) + (player_to_local[str(global_id)] % 3)
         ),
@@ -333,7 +333,7 @@ def test_roster_context_panel_uses_prior_season_teammate_ratings_and_role_covera
             return 68
         return 65
 
-    monkeypatch.setattr(engine, "_bb_rating_for_season", canonical_rating)
+    monkeypatch.setattr(engine, "_bb_rating_outcome_for_season", canonical_rating)
     monkeypatch.setattr(engine, "_league_key", lambda _league: "EL")
 
     panel = engine._build_roster_context_causal_panel(
@@ -1047,14 +1047,14 @@ def test_team_switch_panel_falls_back_to_previous_rated_transition():
     target = str(full.iloc[0]["global_id"])
     assert int(full.iloc[0]["transition_season"]) == 2024
 
-    original = engine._bb_rating_for_season
+    original = engine._bb_rating_outcome_for_season
 
     def missing_latest(global_id, league_id, season, competition):
         if str(global_id) == target and int(season) == 2024:
             return None
         return original(global_id, league_id, season, competition)
 
-    engine._bb_rating_for_season = missing_latest
+    engine._bb_rating_outcome_for_season = missing_latest
     panel = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
     row = panel[panel["global_id"] == target]
     assert len(row) == 1
@@ -1105,6 +1105,22 @@ def test_team_switch_panel_expanded_support_keeps_all_transitions_and_two_stable
     assert set(expanded["transition_season"]) == {2023, 2024}
     assert not expanded.duplicated(["global_id", "transition_season"]).any()
     assert len(expanded) == 2 * len(strict)
+
+
+def test_causal_bb_rating_outcome_is_unrounded_and_rejects_insufficient_quality():
+    engine = _engine()
+    detail = {"score": 61, "score_unrounded": 60.62, "quality": "high"}
+    engine._bb_rating_detail_for_season = lambda *args: dict(detail)
+    assert engine._bb_rating_outcome_for_season("PLAYER-1", 10, 2024, "RS") == 60.62
+
+    detail.pop("score_unrounded")
+    assert engine._bb_rating_outcome_for_season("PLAYER-1", 10, 2024, "RS") == 61.0
+
+    detail.update(score_unrounded=60.62, quality="insufficient")
+    assert engine._bb_rating_outcome_for_season("PLAYER-1", 10, 2024, "RS") is None
+
+    engine._bb_rating_detail_for_season = lambda *args: None
+    assert engine._bb_rating_outcome_for_season("PLAYER-1", 10, 2024, "RS") is None
 
 
 def test_teammate_exit_panel_reports_why_it_is_empty():
@@ -2453,7 +2469,7 @@ def test_teammate_exit_away_context_uses_full_regular_season_roster(monkeypatch)
         rating_calls.append((str(global_id), int(year), str(competition)))
         return 60 + (int(year) - 2019) + (player_to_local[str(global_id)] % 3)
 
-    monkeypatch.setattr(engine, "_bb_rating_for_season", mock_rating)
+    monkeypatch.setattr(engine, "_bb_rating_outcome_for_season", mock_rating)
 
     panel = engine._build_teammate_exit_causal_panel(10, "AWAY", 2022, expanded_support=False)
     focal = panel[panel["global_id"] == "FOCAL"]
@@ -2468,3 +2484,76 @@ def test_teammate_exit_away_context_uses_full_regular_season_roster(monkeypatch)
         if player != "FOCAL"
     )
 
+
+
+def test_depurated_outcome_drops_team_context_metrics():
+    engine = ChatScenarioEngine(
+        None, {}, bb_rating_engine=object(),
+        outcome_exclude_metrics=("RAPTOR", "VORP"),
+    )
+    detail = {
+        "score": 70,
+        "metrics": {
+            "RAPTOR": {"percentile": 1.0, "weight": 0.5},
+            "VORP": {"percentile": 1.0, "weight": 0.1},
+            "TS%": {"percentile": 0.5, "weight": 0.2},
+            "PER": {"percentile": 0.5, "weight": 0.1},
+            "AST%": {"percentile": 0.5, "weight": 0.1},
+            "POINTS": {"percentile": 0.9, "weight": 0.0},
+        },
+    }
+    assert engine._depurated_outcome(detail) == pytest.approx(0.5 * 99.0 + 1.0)
+    detail["metrics"] = {"RAPTOR": {"percentile": 1.0, "weight": 0.5}, "TS%": {"percentile": 0.5, "weight": 0.2}}
+    assert engine._depurated_outcome(detail) is None
+
+
+def _scouting_pool(league_ids=(10,)):
+    rows, players = [], {}
+    pid = 0
+    for league_id in league_ids:
+        for i in range(12):
+            pid += 1
+            rows.append({
+                "player_id": pid, "league_id": league_id, "season": 2024, "competition": "RS",
+                "team_id": 1, "games_played": 30, "minutes_per_game": 25.0, "rating": 5.0 + i * 0.1,
+                "assists": float(i), "ast_pct": 0.05 + 0.02 * i, "tov_pct": 0.15, "bpm": float(i) / 4,
+                "ts_pct": 0.55, "usg_pct": 0.20,
+            })
+            players[pid] = {
+                "id": pid, "position": "PG", "nationality": "ITA" if i < 2 else "USA",
+                "birth_date": "2000-01-01", "global_id": f"P{pid}",
+            }
+    leagues = {lid: {"id": lid, "name": f"L{lid}", "league_key": f"L{lid}"} for lid in league_ids}
+    return {
+        "player_stats": pd.DataFrame(rows), "player_dict": players,
+        "team_dict": {}, "league_dict": leagues, "players": pd.DataFrame(players.values()),
+        "teams": pd.DataFrame(), "leagues": pd.DataFrame(leagues.values()),
+        "team_season_stats": pd.DataFrame(), "team_player_relations": pd.DataFrame(),
+    }
+
+
+def test_scouting_percentiles_use_the_whole_league_pool_not_the_filtered_candidates():
+    engine = ChatScenarioEngine(None, _scouting_pool())
+    result = engine.evaluate(
+        {"scenario": "player_scouting", "season": 2024, "competition": "RS", "top_n": 5,
+         "parameters": {"archetype": "playmaker", "role": "PG", "nationality": "ITA", "min_games": 10}},
+        [], [], 10, None,
+    )
+    candidates = result["result"]["candidates"]
+    assert candidates and all(row["percentile_reference"] == "league_pool" for row in candidates)
+    # The two Italians are the league's weakest passers: they must not score high
+    # just because they are the only candidates.
+    assert max(row["fit_score"] for row in candidates) < 40
+
+
+def test_scouting_without_league_searches_all_leagues_and_merges():
+    engine = ChatScenarioEngine(None, _scouting_pool((10, 20)))
+    result = engine.evaluate(
+        {"scenario": "player_scouting", "season": 2024, "competition": "RS", "top_n": 3,
+         "parameters": {"archetype": "playmaker", "nationality": "ITA", "min_games": 10}},
+        [], [], None, None,
+    )
+    assert sorted(result["result"]["leagues_searched"]) == ["L10", "L20"]
+    assert {row["league"] for row in result["result"]["candidates"]} <= {"L10", "L20"}
+    assert result["support"]["method"] == "multi_league_transparent_scouting"
+    assert all("ranking_score" in row for row in result["result"]["candidates"])

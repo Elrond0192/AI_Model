@@ -83,23 +83,7 @@ def _peak_age(pos: str) -> int:
 
 
 def get_peak_age(pos: str) -> int:
-    """Return best available peak age for *pos*: fitted > static prior.
-
-    Uses a lazy import of ``age_curve._fitted_peak_ages`` to avoid circular
-    dependencies (constants.py must remain import-free of internal modules).
-    Falls back to the hardcoded prior when no empirical fit is available.
-    """
-    try:
-        from basketball_ai.models.age_curve import _fitted_peak_ages  # lazy import
-
-        primary = _primary_pos(pos)
-        fitted = _fitted_peak_ages.get(pos)
-        if fitted is None:
-            fitted = _fitted_peak_ages.get(primary)
-        if fitted is not None:
-            return int(round(fitted))
-    except ImportError:
-        pass
+    """Return the static positional peak-age prior for *pos*."""
     return _peak_age(pos)
 
 

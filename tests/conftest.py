@@ -5,7 +5,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from basketball_ai.models.ensemble import EnsembleModel
 
 
 POSITIONS = ["PG", "SG", "SF", "PF", "C", "PG/SG", "SG/SF", "SF/PF", "PF/C", "SG/PF"]
@@ -115,10 +114,3 @@ def tiny_data():
         "player_dict": player_dict, "team_dict": team_dict,
         "league_dict": league_dict, "league_teams": league_teams,
     }
-
-
-@pytest.fixture(scope="session")
-def ensemble(tiny_data):
-    e = EnsembleModel()
-    e.train(tiny_data)
-    return e

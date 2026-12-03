@@ -334,3 +334,21 @@ evidence.
 Each validation cohort now reports `builder_diagnostics` (raw treated/control,
 unique players, distinct source/destination teams) and the exit validation
 aggregates builder counts and early-exit stages in `builder_diagnostic_totals`.
+
+## Input-data provenance and outcome-context sensitivity
+
+Every candidate artifact records `input_data`: the training-snapshot id/SHA-256
+(when the data come from an immutable snapshot) and order-independent SHA-256
+fingerprints of the canonical `player_stats`, `team_season_stats` and `players`
+inputs (selected key/metric columns, row counts). Comparing two artifacts' fingerprints
+shows whether a promoted release was validated on the same data as a later
+candidate.
+
+The outcome is the **unrounded** canonical BB-Rating (`bb_rating_unrounded`);
+ratings of `insufficient` quality are skipped. Because RAPTOR, RAPTOR_DEF, VORP and
+NET_RTG_DIFF embed team context, the validation also reports
+`outcome_context_sensitivity` (diagnostic, **not** a promotion gate): for each
+context's latest cutoff the nominal team-switch ATT is re-estimated with a
+BB-Rating re-weighted without those components, with `same_sign` against the full
+outcome. A large drop or sign flip means the estimate is partly driven by
+team-context metrics rather than individual production.

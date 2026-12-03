@@ -265,52 +265,6 @@ async function renderData(){
   $('#refresh-profiles').addEventListener('click',loadProfiles);$('#refresh-snapshots').addEventListener('click',loadSnapshots);$('#refresh-lifecycle').addEventListener('click',loadLifecycle);$('#profile-form').addEventListener('submit',async ev=>{ev.preventDefault();const form=new FormData(ev.currentTarget),body=Object.fromEntries(form.entries());body.port=Number(body.port);const btn=$('button[type="submit"]',ev.currentTarget);btn.disabled=true;try{await api('/admin-api/profiles',{method:'POST',body});toast('Profilo salvato');ev.currentTarget.querySelector('[name=password]').value='';await loadProfiles();}catch(e){toast(e.message,'error');}finally{btn.disabled=false;}});await Promise.all([loadProfiles(),loadSnapshots(),loadLifecycle()]);
 }
 
-async function renderTraining(){
-  const d=await api('/admin-api/training'),s=d.summary||{},ts=d.training_summary||s,j=d.job||{};
-  const datasetLoaded=s.player_rows!==undefined&&s.player_rows!==null;
-  const excluded=d.excluded_in_progress_seasons||[];
-  const blocked=d.blocking_seasons||[];
-  const seasonSub=excluded.length?`<span>${esc(excluded.join(', '))} In corso escluse</span>`:'<span>solo stagioni Complete</span>';
-  $('#training-kpis').innerHTML=[
-    kpi('▤','Snapshot training',d.snapshot?.snapshot_id?shortId(d.snapshot.snapshot_id):'—',`<span class="dot ${datasetLoaded?'green':'yellow'}"></span>${datasetLoaded?'Storico pronto':'Prepara lo storico in Dati e snapshot'}`),
-    kpi('◫','Training seasons',ts.season_min?`${ts.season_min}–${ts.season_max}`:'—',seasonSub,'green'),
-    kpi('◉','Competitions',String((ts.competitions||[]).length||'—'),'<span>observed</span>','violet'),
-    kpi('▥','Training observations',fmtInt(ts.player_rows),blocked.length?`<span class="dot red"></span>Bloccato: ${esc(blocked.join(', '))}`:'<span>player rows dopo filtro lifecycle</span>','orange')
-  ].join('');
-  $('#training-contract').innerHTML=(d.contract||[]).map(r=>`<tr><td><strong>${esc(r.stage)}</strong></td><td>${esc(r.seasons)}</td><td>${esc(r.purpose)}</td></tr>`).join('');
-  $('#training-config').innerHTML=Object.entries(d.configuration||{}).map(([a,b])=>`<div class="config-item"><span>${esc(a.replaceAll('_',' '))}</span><strong>${esc(Array.isArray(b)?b.join(', '):b)}</strong></div>`).join('');
-  const job=$('#training-job');
-  const idleMessage=!datasetLoaded&&j.status==='idle'?'Prima prepara e attiva uno snapshot nella pagina Dati e snapshot. Il training non carica dati automaticamente.':(j.error||j.message||'');
-  const trainingActive=['running','queued'].includes(j.status);
-  job.innerHTML=`<div class="job-head"><div><div class="job-status">${esc(j.stage||'Ready')}</div><div class="job-message">${esc(idleMessage)}</div></div><span class="registry-badge ${trainingActive?'candidate':''}">${esc(j.status||'idle')}</span></div>${progressMarkup(j)}${j.run_id?`<div class="job-message">Run ID: ${esc(j.run_id)}</div>`:''}${trainingActive?'<div class="button-row"><button id="training-cancel" class="btn btn-danger btn-small" '+(j.cancel_requested?'disabled':'')+'>'+(j.cancel_requested?'Interruzione richiesta…':'Interrompi training')+'</button></div>':''}`;
-  const cancelTraining=$('#training-cancel');
-  if(cancelTraining)cancelTraining.onclick=async()=>{cancelTraining.disabled=true;try{await api('/admin-api/jobs/training/cancel',{method:'POST',body:{}});toast('Interruzione training richiesta');await renderTraining();}catch(e){toast(e.message,'error');cancelTraining.disabled=false;}};
-  const start=$('#start-training');
-  start.disabled=!d.can_start;
-  start.addEventListener('click',async()=>{
-    const originalText=start.textContent;
-    start.disabled=true;
-    try{
-      if(!datasetLoaded||!d.snapshot?.snapshot_id)throw new Error('Prepara e attiva prima uno snapshot in Dati e snapshot');
-      start.textContent='Controllo snapshot…';
-      const loaded={summary:s,snapshot:d.snapshot};
-      const seasons=d.training_seasons||[];
-      const blocked=d.blocking_seasons||[];
-      if(blocked.length)throw new Error(`Stagioni bloccanti: ${blocked.join(', ')}.`);
-      if(seasons.length<5)throw new Error(`Servono almeno cinque stagioni Complete per il training. Disponibili: ${seasons.length}.`);
-      start.textContent='Avvio training…';
-      await api('/admin-api/training/start',{method:'POST',body:{}});
-      toast(`Training avviato sullo snapshot ${loaded.snapshot?.snapshot_id||'attivo'}`);
-      await renderTraining();
-    }catch(e){
-      toast(e.message,'error');
-      start.disabled=false;
-      start.textContent=originalText;
-    }
-  });
-  if(j.status==='running'&&App.page==='training')App.trainingTimer=setTimeout(()=>renderTraining().catch(e=>toast(e.message,'error')),2200);
-}
-
 async function renderBBRating(){
   const data=await api('/admin-api/bb-rating');
   const health=await api('/admin-api/api-health');
@@ -692,9 +646,6 @@ async function renderModelReleases(){
   }
 }
 
-function chartSvg(points){if(!points||points.length<1)return empty('⌁','Dati non disponibili','I fold walk-forward appariranno dopo il training.');const vals=points.map(p=>Number(p.rmse)).filter(Number.isFinite);if(!vals.length)return '';const min=Math.min(...vals),max=Math.max(...vals),range=Math.max(max-min,.001),w=640,h=210,pad=34;const coords=points.map((p,i)=>{const x=pad+(i*(w-pad*2)/Math.max(1,points.length-1));const y=h-pad-((Number(p.rmse)-min)/range)*(h-pad*2);return{x,y,p};});return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><line class="chart-grid-line" x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}"/><line class="chart-grid-line" x1="${pad}" y1="${pad}" x2="${w-pad}" y2="${pad}"/><polyline class="chart-line" points="${coords.map(c=>`${c.x},${c.y}`).join(' ')}"/>${coords.map(c=>`<circle class="chart-dot" cx="${c.x}" cy="${c.y}" r="5"/><text class="chart-label" x="${c.x}" y="${h-9}" text-anchor="middle">${esc(c.p.target_season??'')}</text>`).join('')}</svg>`;}
-async function renderBacktests(){const d=await api('/admin-api/backtests'),r=d.report||{},o=r.overall||{},q=d.quality||{};$('#backtest-kpis').innerHTML=[kpi('⌁','Ensemble RMSE',fmt(o.rmse),'<span>OOT</span>'),kpi('↗','Base RMSE',fmt(r.base_rmse),'<span>XGBoost base</span>','green'),kpi('◫','Persistence RMSE',fmt(r.persistence_rmse),'<span>previous season</span>','violet'),kpi('◎','Interval coverage',pct(o.interval_coverage),'<span>conformal</span>','orange')].join('');$('#backtest-chart').innerHTML=chartSvg(q.folds||[]);$('#backtest-summary').innerHTML=d.candidate?.run_id?summaryRows([['Run ID',shortId(d.candidate.run_id)],['Samples',o.n??'—'],['Competitions',q.competitions??'—'],['Valid',r.valid?'Yes':'No']]):empty('▤','Nessun candidate','Completa un training run per ispezionare il report.','Avvia training','training');const comps=Object.entries(r.by_competition||{});$('#competition-body').innerHTML=comps.length?comps.map(([name,m])=>`<tr><td><strong>${esc(name)}</strong></td><td>${esc(m.n??'—')}</td><td>${esc(fmt(m.rmse))}</td><td>${esc(fmt(m.mae))}</td><td>${esc(fmt(m.bias))}</td><td>${esc(pct(m.interval_coverage))}</td></tr>`).join(''):'<tr><td colspan="6" class="muted-inline">Nessuna metrica per competition disponibile.</td></tr>';$$$('.jump',root).forEach(b=>b.addEventListener('click',()=>navigate(b.dataset.page)));}
-
 function csvValues(value){return String(value||'').split(',').map(v=>v.trim()).filter(Boolean);}
 const scenarioSelections={player:[],team:[]};
 
@@ -782,10 +733,6 @@ async function renderScenarios(){
     finally{submit.disabled=false;submit.textContent='Valuta scenario';}
   });
 }
-
-function registryCard(title,entry,tone=''){if(!entry||!entry.run_id)return `<div class="registry-card">${empty('⬡',`Nessun ${title.toLowerCase()}`,`Non è presente un run ${title.toLowerCase()} nel registry.`)}</div>`;return `<div class="registry-card"><span class="registry-badge ${tone}">${esc(title)}</span><div class="registry-run">${esc(entry.run_id)}</div><div class="registry-meta">Version: ${esc(entry.model_version||'—')}<br>Data cutoff: ${esc(entry.data_cutoff||'—')}<br>OOT RMSE: ${esc(fmt(entry.overall_rmse))}<br>Registered: ${esc(entry.registered_at||entry.promoted_at||'—')}</div></div>`;}
-async function renderRegistry(){const d=await api('/admin-api/registry');$('#top-model').textContent=shortId(d.production?.run_id);$('#registry-cards').innerHTML=registryCard('Production',d.production)+registryCard('Candidate',d.candidate,'candidate');const hist=d.history||[];$('#registry-history').innerHTML=hist.length?[...hist].reverse().map(h=>`<tr><td>${esc(h.at||'—')}</td><td>${esc(h.event||'—')}</td><td>${esc(h.run_id||'—')}</td></tr>`).join(''):'<tr><td colspan="3" class="muted-inline">Nessun evento nel registry.</td></tr>';const check=$('#registry-confirm'),prom=$('#promote-btn'),roll=$('#rollback-btn');check.addEventListener('change',()=>{prom.disabled=!check.checked||!d.candidate;roll.disabled=!check.checked||!d.previous;});prom.addEventListener('click',async()=>{prom.disabled=true;try{const r=await api('/admin-api/registry/promote',{method:'POST',body:{confirm:true}});toast(r.api_restart?.ok?'Candidate promoted; API ready':(r.api_restart?.error||r.reason||'Promotion completed, but API restart was not verified'),r.api_restart?.ok?'success':'error');await renderRegistry();}catch(e){toast(e.message,'error');prom.disabled=false;}});roll.addEventListener('click',async()=>{roll.disabled=true;try{const r=await api('/admin-api/registry/rollback',{method:'POST',body:{confirm:true}});toast(r.api_restart?.ok?'Rollback completed; API ready':(r.api_restart?.error||r.reason||'Rollback completed, but API restart was not verified'),r.api_restart?.ok?'success':'error');await renderRegistry();}catch(e){toast(e.message,'error');roll.disabled=false;}});}
-
 
 async function renderDiagnostics(){
   const results=$('#diagnostics-results'), summary=$('#diagnostics-summary');

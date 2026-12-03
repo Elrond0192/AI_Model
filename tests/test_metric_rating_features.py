@@ -12,7 +12,6 @@ from basketball_ai.metric_rating.features import (
     player_rating_snapshot,
 )
 from basketball_ai.metric_rating.rating import MetricRatingEngine
-from basketball_ai.models.production_training import SeasonAheadPerformanceModel
 
 CANONICAL_COLUMNS = [
     "league_key", "season", "competition", "player_id", "player_global_id",
@@ -165,67 +164,3 @@ class TestPlayerRatingSnapshot:
         )
         assert snapshot["RAPTOR"]["value"] == pytest.approx(-30.0)
         assert snapshot["RAPTOR"]["percentile"] is None
-
-
-class TestTrainingWiring:
-    def _augmented_tiny_data(self, tiny_data):
-        data = {}
-        for key, value in tiny_data.items():
-            data[key] = value.copy() if isinstance(value, pd.DataFrame) else value
-        ps = data["player_stats"].copy()
-        ps["league_key"] = ps["league_id"].map({1: "ITA1", 2: "ESP1"}).fillna("ITA1")
-        ps["competition"] = "RS"
-        ps["raptor_total"] = np.random.RandomState(0).normal(0.0, 5.0, len(ps))
-        ps["lebron_total"] = ps["raptor_total"] / 2.0
-        data["player_stats"] = ps
-        return data
-
-    def _tiny_distribution_rows(self, data):
-        rows = []
-        ps = data["player_stats"]
-        for metric, source in (("RAPTOR", "raptor_total"), ("VORP", "vorp")):
-            for (league, season, comp), group in ps.groupby(
-                ["league_key", "season", "competition"]
-            ):
-                values = pd.to_numeric(group[source], errors="coerce").dropna()
-                if values.empty:
-                    continue
-                dist = build_distribution(values)
-                summary = dist.summary()
-                rows.append(
-                    {
-                        "metric": metric,
-                        "league_key": league,
-                        "season": int(str(season).split("-")[0]),
-                        "competition": comp,
-                        **{
-                            key: summary[key]
-                            for key in (
-                                "sample_size", "min", "p10", "p25", "p40",
-                                "p50", "p60", "p75", "p90", "p97_5", "max",
-                                "mean", "stddev", "quality",
-                            )
-                        },
-                    }
-                )
-        return rows
-
-    def test_without_distributions_columns_unchanged(self, tiny_data):
-        model = SeasonAheadPerformanceModel()
-        X, _ = model.prepare_features(tiny_data)
-        assert not X.columns.str.contains("_percentile").any()
-        assert not X.columns.str.contains("RAPTOR_").any()
-
-    def test_with_distributions_adds_rating_features(self, tiny_data):
-        data = self._augmented_tiny_data(tiny_data)
-        dist_rows = self._tiny_distribution_rows(data)
-        model = SeasonAheadPerformanceModel()
-        X, _ = model.prepare_features(data, rating_distributions=dist_rows)
-        assert "RAPTOR_value" in X.columns
-        assert "RAPTOR_percentile" in X.columns
-        assert "RAPTOR_zscore" in X.columns
-        assert "RAPTOR_tier" in X.columns
-        assert "VORP_tier" in X.columns
-        assert model.rating_feature_columns
-        # feature_names persisted for the model
-        assert set(model.rating_feature_columns).issubset(X.columns)

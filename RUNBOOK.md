@@ -194,48 +194,23 @@ docker compose run --rm admin \
 
 Check `consecutive_pairs_by_competition`. A competition can exist in PostgreSQL but is not trainable/serveable until real same-league, same-competition `t -> t+1` pairs exist.
 
-## CLI fallback: train candidate
+## Native Prediction Model: removed
+
+The native Prediction Model (XGBoost ensemble 2.6.0) and its CLI modes
+(`train`, `backtest`, `promote`, `rollback`, `publish-batch`) no longer exist.
+Candidates for BB-Rating, BB Prediction, Future Performance and Causal
+Attribution are created and promoted from **Model Releases** in the Control
+Center. Chat what-if scenarios that depended on the native model answer
+"non disponibile". After any release promotion verify:
 
 ```bash
-docker compose run --rm admin \
-  python main.py --mode train \
-  --database-profile production \
-  --model-dir /app/models_saved
-```
-
-Runs are immutable under `/app/models_saved/runs/<model_run_id>/`; production is unchanged until promotion. A complete run includes `production_state.joblib` containing the competition vocabulary, conformal state and empirical age-curve state. Compatibility training uses out-of-fold base predictions when sufficient historical data exists.
-
-## CLI fallback: backtest
-
-```bash
-docker compose run --rm admin \
-  python main.py --mode backtest \
-  --database-profile production \
-  --model-dir /app/models_saved
-```
-
-Review global RMSE/MAE/bias/coverage, base and persistence RMSE, `by_league`, **`by_competition`**, fold samples and target seasons. A failed fold invalidates the report.
-
-## CLI fallback: promotion
-
-```bash
-docker compose run --rm admin \
-  python main.py --mode promote --model-dir /app/models_saved
-```
-
-Promotion fails closed unless OOT gates pass. Competition segments with sufficient samples are compared against production, so a large PO/CUP regression can block promotion even when global RMSE improves.
-
-After promotion:
-
-```bash
-docker compose restart api
 curl -fsS http://127.0.0.1:8000/health/ready
 ```
 
 ## Prediction Model 1–100 calibration
 
 The display calibration is a separate persisted artifact; it does not retrain or
-change the native Prediction Model. Run it after deploying the code and whenever
+change any other model. Run it after deploying the code and whenever
 a new, validated calibration is required. The API reads the shared artifact from
 `/app/models_saved/bb_rating_future_prediction/metadata.json` for the promoted direct BB Prediction Model release.
 
@@ -252,53 +227,6 @@ valid OOS records. Do not create a synthetic/default mapping when calibration
 data is insufficient; fix the data/training window instead. A successful run
 prints the JSON and Markdown artifact paths. Confirm startup reports
 `Loaded direct BB Prediction Model from /app/models_saved/bb_rating_future_prediction`.
-
-## Rollback
-
-```bash
-docker compose run --rm admin \
-  python main.py --mode rollback --model-dir /app/models_saved
-docker compose restart api
-```
-
-## Competition smoke test
-
-For playoffs:
-
-```bash
-curl -fsS -X POST \
-  -H 'Content-Type: application/json' \
-  -H "X-API-Key: $API_KEY" \
-  -d '{
-    "player_global_id": "PLAYER_GLOBAL_ID",
-    "team_global_id": "TEAM_GLOBAL_ID",
-    "league": "ITA1",
-    "season": 2025,
-    "competition": "PO"
-  }'
-```
-
-A successful response must report `competition="PO"` and `competition_support.mode="isolated"`. Verify `source_games`, `exact_source_games`, `calibration_samples` and `calibration_scope` before presenting the confidence level as competition-specific.
-
-A `422` is expected if the player/team lacks the requested isolated source context or the promoted model was trained before that competition acquired supervised consecutive history.
-
-## Batch publishing
-
-```bash
-docker compose run --rm admin \
-  python main.py --mode publish-batch \
-  --database-profile production \
-  --model-dir /app/models_saved
-```
-
-Verify forecasts by competition:
-
-```sql
-SELECT model_run_id, league, competition, count(*)
-FROM "AI"."PlayerForecasts"
-GROUP BY model_run_id, league, competition
-ORDER BY model_run_id DESC, league, competition;
-```
 
 ## Connectivity / health
 

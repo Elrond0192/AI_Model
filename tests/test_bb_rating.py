@@ -199,6 +199,17 @@ def test_bb_rating_is_deterministic_and_contextual():
 
 
 
+def test_bb_rating_exposes_unrounded_score_consistent_with_integer_score():
+    engine = BBRatingEngine(make_stats(), make_players())
+    result = engine.rate_player("G60", league="ITA1", season=2025, phase="RS")
+
+    assert result.score_unrounded is not None
+    assert abs(result.score_unrounded - result.score) <= 0.5 + 1e-9
+    assert result.to_dict()["bb_rating_unrounded"] == pytest.approx(
+        result.score_unrounded, abs=1e-4
+    )
+
+
 def test_competition_tier_mapping_distinguishes_level_without_changing_context():
     assert competition_tier("EL") == 1
     assert competition_tier_label("EC") == "European elite"

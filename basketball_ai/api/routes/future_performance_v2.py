@@ -14,7 +14,7 @@ from basketball_ai.api.future_performance_contracts import (
     FuturePerformancePlayerRequestV2,
     FuturePerformancePlayerResponseV2,
 )
-from basketball_ai.models.competition_training import normalize_competition, resolve_league_id
+from basketball_ai.utils.competitions import normalize_competition, resolve_league_id
 
 router = APIRouter(
     prefix="/api/v2/future-performance",
