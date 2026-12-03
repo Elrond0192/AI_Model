@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
@@ -66,6 +66,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
         bb_rating_uncertainty: Any | None = None,
         future_performance_model: Any | None = None,
         bb_rating_prediction_model: Any | None = None,
+        outcome_exclude_metrics: Iterable[str] | None = None,
     ) -> None:
         # Kept only for call-site compatibility: the native Prediction Model was
         # removed, so ``ensemble`` is never used for inference.
@@ -76,6 +77,11 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
         self.bb_rating_uncertainty = bb_rating_uncertainty
         self.bb_rating_prediction_model = bb_rating_prediction_model
         self.future_performance_model = future_performance_model
+        # Metric keys removed from the BB-Rating used as causal outcome (a
+        # sensitivity analysis dropping team-context-dependent components).
+        self.outcome_exclude_metrics = frozenset(
+            str(key) for key in (outcome_exclude_metrics or ())
+        )
 
     def evaluate(
         self,
@@ -4003,10 +4009,39 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
             return None
         if str(detail.get("quality") or "").strip().casefold() == "insufficient":
             return None
+        if self.outcome_exclude_metrics:
+            return self._depurated_outcome(detail)
         unrounded = detail.get("score_unrounded")
         if unrounded is not None:
             return float(unrounded)
         return float(detail["score"])
+
+    def _depurated_outcome(self, detail: dict[str, Any]) -> float | None:
+        """Re-weight the BB-Rating components without ``outcome_exclude_metrics``.
+
+        Weighted mean of contextual percentiles over the remaining weighted
+        metrics, mapped to 1-100 exactly like the engine; None when fewer than
+        three weighted metrics remain.
+        """
+        metrics = detail.get("metrics")
+        if not isinstance(metrics, dict):
+            return None
+        weighted = 0.0
+        total = 0.0
+        used = 0
+        for key, item in metrics.items():
+            if key in self.outcome_exclude_metrics or not isinstance(item, dict):
+                continue
+            weight = _finite(item.get("weight"))
+            percentile = item.get("percentile")
+            if weight <= 0.0 or percentile is None:
+                continue
+            weighted += weight * float(percentile)
+            total += weight
+            used += 1
+        if used < 3 or total <= 0.0:
+            return None
+        return float(np.clip((weighted / total) * 99.0 + 1.0, 1.0, 100.0))
 
     def _model_evidence(self, spec, players, teams, source_league, target_league):
         """Compose model evidence and make the prediction context explicit.

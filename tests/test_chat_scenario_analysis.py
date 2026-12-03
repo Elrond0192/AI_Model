@@ -2484,3 +2484,24 @@ def test_teammate_exit_away_context_uses_full_regular_season_roster(monkeypatch)
         if player != "FOCAL"
     )
 
+
+
+def test_depurated_outcome_drops_team_context_metrics():
+    engine = ChatScenarioEngine(
+        None, {}, bb_rating_engine=object(),
+        outcome_exclude_metrics=("RAPTOR", "VORP"),
+    )
+    detail = {
+        "score": 70,
+        "metrics": {
+            "RAPTOR": {"percentile": 1.0, "weight": 0.5},
+            "VORP": {"percentile": 1.0, "weight": 0.1},
+            "TS%": {"percentile": 0.5, "weight": 0.2},
+            "PER": {"percentile": 0.5, "weight": 0.1},
+            "AST%": {"percentile": 0.5, "weight": 0.1},
+            "POINTS": {"percentile": 0.9, "weight": 0.0},
+        },
+    }
+    assert engine._depurated_outcome(detail) == pytest.approx(0.5 * 99.0 + 1.0)
+    detail["metrics"] = {"RAPTOR": {"percentile": 1.0, "weight": 0.5}, "TS%": {"percentile": 0.5, "weight": 0.2}}
+    assert engine._depurated_outcome(detail) is None

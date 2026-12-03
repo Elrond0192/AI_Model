@@ -581,3 +581,20 @@ def test_training_excludes_home_away_tot_splits_from_independent_validation(monk
     assert seen_competitions == {"RS"}
     design = result["validation"]["cohort_design"]
     assert design["excluded_descriptive_split_contexts"] == ["ITA1:AWAY", "ITA1:HOME", "ITA1:TOT"]
+
+
+def test_input_data_provenance_is_order_independent_and_detects_changes():
+    import pandas as pd
+    from basketball_ai.causal_model.training import input_data_provenance
+
+    stats = pd.DataFrame({
+        "global_id": ["a", "b", "c"], "player_id": [1, 2, 3], "league_id": [1, 1, 1],
+        "season": [2022, 2023, 2023], "competition": ["RS"] * 3,
+    })
+    one = input_data_provenance({"player_stats": stats})
+    shuffled = input_data_provenance({"player_stats": stats.sample(frac=1.0, random_state=1)})
+    assert one["player_stats"]["sha256"] == shuffled["player_stats"]["sha256"]
+    changed = stats.copy()
+    changed.loc[0, "season"] = 2021
+    assert input_data_provenance({"player_stats": changed})["player_stats"]["sha256"] != one["player_stats"]["sha256"]
+    assert input_data_provenance({})["player_stats"]["sha256"] is None
