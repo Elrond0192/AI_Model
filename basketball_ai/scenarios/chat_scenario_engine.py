@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict
 from typing import Any, Iterable
 
 import numpy as np
@@ -28,16 +27,8 @@ from basketball_ai.bb_rating.competition_tiers import (
     competition_tier_label,
 )
 from basketball_ai.data.loader import _to_int
-from basketball_ai.models.competition_training import (
-    normalize_competition,
-    scope_prediction_context,
-)
-from basketball_ai.models.production_training import season_year
-from basketball_ai.models.strict_production import (
-    StrictProductionEnsembleModel,
-    StrictWhatIfEngine,
-    build_historical_snapshot,
-)
+from basketball_ai.utils.competitions import normalize_competition
+from basketball_ai.utils.seasons import season_year
 from basketball_ai.scenarios.advanced_simulation_engine import AdvancedSimulationEngine
 from basketball_ai.scenarios.provenance import build_scenario_provenance
 from basketball_ai.causal_model.complementarity import estimate_lineup_complementarity
@@ -242,13 +233,15 @@ class ChatScenarioEngine:
 
     def __init__(
         self,
-        ensemble: StrictProductionEnsembleModel,
+        ensemble: Any | None,
         data: dict[str, Any],
         bb_rating_engine: Any | None = None,
         bb_rating_uncertainty: Any | None = None,
         future_performance_model: Any | None = None,
         bb_rating_prediction_model: Any | None = None,
     ) -> None:
+        # Kept only for call-site compatibility: the native Prediction Model was
+        # removed, so ``ensemble`` is never used for inference.
         self.ensemble = ensemble
         self.data = data
         self.advanced = AdvancedSimulationEngine(data)
@@ -528,30 +521,23 @@ class ChatScenarioEngine:
             ),
         }
 
-    def _direct_prediction(
-        self,
-        player_id: int,
-        team_id: int,
-        league_id: int,
-        season: int,
-        competition: str,
-        *,
-        snapshot: dict[str, Any] | None = None,
-    ) -> tuple[Any, dict[str, Any]]:
-        snapshot = snapshot or build_historical_snapshot(self.data, season)
-        scoped = scope_prediction_context(
-            snapshot,
-            player_id,
-            team_id,
-            league_id,
-            competition,
-            season,
-        )
-        engine = StrictWhatIfEngine(self.ensemble, scoped)
-        result = engine.predict_in_team(
-            player_id, team_id, season, competition=competition
-        )
-        return result, scoped
+    @staticmethod
+    def _native_what_if_unavailable(scenario: str) -> dict[str, Any]:
+        """Structured answer for what-if scenarios that needed the native model."""
+        return {
+            "result": {
+                "status": "unavailable",
+                "scenario": scenario,
+                "reason": (
+                    "What-if controfattuale non disponibile: il Prediction Model nativo "
+                    "è stato rimosso. Usa BB Prediction, Future Performance o l'analisi "
+                    "causale per le domande previsionali."
+                ),
+            },
+            "evidence": [],
+            "support": {"method": "unavailable", "samples": 0, "confidence": "none"},
+            "limitations": ["Nessuna stima what-if viene prodotta senza un modello previsionale validato."],
+        }
 
     # ------------------------------------------------------------------
     # Descriptive analysis
@@ -5020,8 +5006,6 @@ class ChatScenarioEngine:
                 "Require player_season <= team_context_season < target_season "
                 "to keep source profile and team context temporally valid."
             )
-        target_competition = normalize_competition(spec.get("target_competition") or spec["competition"])
-        source_competition = normalize_competition(spec["competition"])
 
         if source_league != target_league:
             return self._league_transfer(
@@ -5035,117 +5019,7 @@ class ChatScenarioEngine:
                 players, teams, source_league, target_league
             )
 
-        # Player performance stays capped at the requested profile season, while
-        # target-team context can use later information only if it was available
-        # before the requested target season.
-        snapshot = build_historical_snapshot(self.data, team_context_season)
-        player_rows = self._player_rows(players[0], source_league, source_competition, player_season)
-        if player_rows.empty:
-            raise ValueError("Player has no source-season history for the requested cutoff")
-        team_rows = self._team_rows(teams[0], target_league, target_competition, team_context_season)
-        if team_rows.empty:
-            raise ValueError("Target team has no historical context available before the target season")
-
-        scoped = dict(snapshot)
-        effective_player_rows = player_rows.copy()
-        applied_player_context: dict[str, Any] = {}
-        player_overrides = spec.get("player_overrides", {})
-        if isinstance(player_overrides, dict) and not effective_player_rows.empty:
-            # Apply only explicit scenario assumptions to the latest source-season
-            # row. Historical observations remain untouched and source/target
-            # seasons remain separate.
-            override_index = effective_player_rows.index[-1]
-            for key, value in player_overrides.items():
-                if key == "role":
-                    effective_player_rows.at[override_index, "ruolo_combinato"] = str(value)
-                    applied_player_context[key] = str(value)
-                elif key in {"minutes_per_game", "usg_pct"}:
-                    try:
-                        numeric = float(value)
-                    except (TypeError, ValueError):
-                        continue
-                    if key == "minutes_per_game":
-                        numeric = float(np.clip(numeric, 0.0, 48.0))
-                    else:
-                        numeric = float(np.clip(numeric, 0.0, 100.0 if numeric > 1.5 else 1.0))
-                    effective_player_rows.at[override_index, key] = numeric
-                    applied_player_context[key] = numeric
-        scoped["player_stats"] = effective_player_rows
-        scoped["team_season_stats"] = team_rows.copy()
-        scoped["_as_of_season"] = team_context_season
-        scoped["_prediction_league_id"] = _to_int(target_league)
-        scoped["_prediction_competition"] = target_competition
-        scoped["_prediction_team_id"] = _to_int(teams[0])
-        scoped["_competition_support"] = {
-            "mode": "historical_counterfactual",
-            "competition": target_competition,
-            "source_season": player_season,
-            "team_context_season": team_context_season,
-            "target_season": target_season,
-            "source_player_seasons": int(len(player_rows)),
-        }
-
-        player_dict = dict(scoped.get("player_dict", {}))
-        player_meta = dict(player_dict.get(_to_int(players[0]), {}))
-        birth_date = player_meta.get("birth_date", player_meta.get("date_of_birth"))
-        try:
-            age = target_season - int(str(birth_date)[:4])
-        except (TypeError, ValueError):
-            try:
-                age = int(player_meta.get("age")) + (target_season - player_season)
-            except (TypeError, ValueError):
-                age = int(player_meta.get("age", 25))
-        player_meta["age"] = int(age)
-        player_meta["current_team_id"] = _to_int(teams[0])
-        player_meta["current_league_id"] = _to_int(target_league)
-        player_dict[_to_int(players[0])] = player_meta
-        scoped["player_dict"] = player_dict
-
-        team_dict = dict(scoped.get("team_dict", {}))
-        target_team_meta = dict(team_dict.get(_to_int(teams[0]), self.data.get("team_dict", {}).get(_to_int(teams[0]), {})))
-        target_team_meta["league_id"] = _to_int(target_league)
-        team_dict[_to_int(teams[0])] = target_team_meta
-        scoped["team_dict"] = team_dict
-
-        result = StrictWhatIfEngine(self.ensemble, scoped).predict_in_team(
-            players[0], teams[0], target_season, competition=target_competition
-        )
-        player_latest = self._latest(player_rows)
-        observed_rating = _finite(player_latest.get("rating"), result.base_rating)
-        rating_delta = float(result.predicted_rating) - observed_rating
-        team_latest = self._latest(team_rows)
-
-        current_team_id = _to_int(player_latest.get("team_id"))
-        current_team_rows = self._team_rows(current_team_id, source_league, source_competition, player_season) if current_team_id is not None else pd.DataFrame()
-        current_team = self._latest(current_team_rows) if not current_team_rows.empty else None
-        environment_delta = {}
-        for metric in _TEAM_METRICS:
-            target_value = _finite(team_latest.get(metric), math.nan)
-            current_value = _finite(current_team.get(metric), math.nan) if current_team is not None else math.nan
-            if math.isfinite(target_value) and math.isfinite(current_value):
-                environment_delta[metric] = round(target_value - current_value, 4)
-
-        drivers = dict(getattr(result, "shap_values", {}) or {})
-        ranked_drivers = [{"feature": key, "impact": round(float(value), 4)} for key, value in sorted(drivers.items(), key=lambda item: abs(_finite(item[1])), reverse=True) if math.isfinite(_finite(value))][:8]
-        compatibility = float(result.compatibility_factor)
-        fit_label = "strong_fit" if compatibility >= 1.0 else "good_fit" if compatibility >= 0.9 else "mixed_fit" if compatibility >= 0.8 else "weak_fit"
-        outcome_label = "meaningful_positive_change" if rating_delta >= 0.5 else "meaningful_negative_change" if rating_delta <= -0.5 else "limited_change"
-
-        what_if = {
-            "baseline": {"profile_season": player_season, "current_team": self._team_name(current_team_id) if current_team_id is not None else None, "current_rating": round(observed_rating, 3), "current_minutes_per_game": round(_finite(player_latest.get("minutes_per_game")), 3), "current_usage_pct": round(_ratio(player_latest.get("usg_pct")), 4), "competition_tier": competition_tier(self._league_key(source_league)), "competition_tier_label": competition_tier_label(self._league_key(source_league))},
-            "target": {"team": self._team_name(teams[0]), "scenario_season": target_season, "context_as_of_season": team_context_season, "competition_tier": competition_tier(self._league_key(target_league)), "competition_tier_label": competition_tier_label(self._league_key(target_league))},
-            "assumptions": {"applied_player_context": applied_player_context, "minutes_and_role_are_user_supplied_scenario_inputs": bool(applied_player_context)},
-            "changes": {"predicted_rating_delta": round(rating_delta, 3), "team_environment_delta": environment_delta, "compatibility": round(compatibility, 4), "compatibility_label": fit_label, "league_factor": round(float(result.league_factor), 4), "context_adjustment": round(float(result.context_adjustment), 4)},
-            "outcome": {"label": outcome_label, "predicted_rating": round(float(result.predicted_rating), 3), "confidence_low": round(float(result.confidence_low), 3), "confidence_high": round(float(result.confidence_high), 3)},
-            "drivers": ranked_drivers,
-            "interpretation": f"Scenario costruito dal profilo osservato del giocatore fino al {player_season}, con contesto della squadra aggiornato fino al {team_context_season}, e proiettato alla stagione {target_season}. Nessun dato osservato della stagione target entra nella stima."
-        }
-        return {
-            "result": {"player": self._player_name(players[0]), "team": self._team_name(teams[0]), "league": self._league_name(target_league), "competition": result.competition, "competition_tier": competition_tier(self._league_key(target_league)), "competition_tier_label": competition_tier_label(self._league_key(target_league)), "source_season": player_season, "team_context_season": team_context_season, "target_season": target_season, "predicted_rating": result.predicted_rating, "confidence_low": result.confidence_low, "confidence_high": result.confidence_high, "base_rating": result.base_rating, "compatibility": result.compatibility_factor, "league_factor": result.league_factor, "context_adjustment": result.context_adjustment, "drivers": result.shap_values, "applied_player_context": applied_player_context, "what_if": what_if},
-            "evidence": [{"type": "historical_counterfactual", "player_profile_through": player_season, "scenario_season": target_season}, {"type": "target_team_context", "team": self._team_name(teams[0]), "context_through": team_context_season}],
-            "support": {"method": "strict_supervised_historical_counterfactual", **dict(scoped.get("_competition_support", {}))},
-            "limitations": ["Il contesto della squadra target è valutato con le informazioni disponibili al cutoff del profilo, non con i risultati reali della stagione target.", "Minutaggio, usage e ruolo modificati sono ipotesi esplicite dello scenario, non dati osservati né promesse di rotazione.", "Infortuni, disponibilità futura e condizioni contrattuali non vengono inferiti: devono essere forniti come assunzioni separate e non sono inclusi automaticamente nella stima."]
-        }
+        return self._native_what_if_unavailable("player_team")
 
     def _transfer_samples(
         self,
@@ -5546,37 +5420,6 @@ class ChatScenarioEngine:
         defaults = {"pace": 4.0, "three_point_attempt_rate": 0.05, "assists_per_game": 3.0, "star_player_usage": 0.04, "offensive_rating": 4.0, "defensive_rating": 4.0}
         return defaults.get(column, 1.0)
 
-    def _apply_style_overrides(self, scoped: dict[str, Any], team_id: int, league_id: int, competition: str, season: int, overrides: dict[str, Any]) -> dict[str, Any]:
-        modified = dict(scoped)
-        history = scoped["team_season_stats"].copy()
-        team_dict = dict(scoped["team_dict"])
-        applied: dict[str, float] = {}
-        team_mask = history["team_id"].map(_to_int) == _to_int(team_id)
-        if not team_mask.any():
-            raise ValueError("Target team context is unavailable")
-        index = history[team_mask].index[-1]
-        team = dict(team_dict[_to_int(team_id)])
-        for key, raw in overrides.items():
-            current = _finite(history.at[index, key] if key in history.columns else team.get(key))
-            if isinstance(raw, str):
-                direction = raw.lower()
-                step = self._distribution_step(key, league_id, competition, season)
-                target = current + step if direction == "higher" else current - step if direction == "lower" else current
-            else:
-                target = float(raw)
-            low, high = _STYLE_BOUNDS[key]
-            target = float(np.clip(target, low, high))
-            if key not in history.columns:
-                history[key] = np.nan
-            history.at[index, key] = target
-            team[key] = target
-            applied[key] = round(target, 4)
-        modified["team_season_stats"] = history
-        team_dict[_to_int(team_id)] = team
-        modified["team_dict"] = team_dict
-        modified["_historical_style_map"] = None
-        return {"data": modified, "applied": applied}
-
     def _style_change(self, spec, players, teams, source_league, target_league):
         if not players or not teams:
             raise ValueError("player and team are required")
@@ -5585,69 +5428,15 @@ class ChatScenarioEngine:
             raise ValueError("target league is required")
         if source_league is not None and source_league != target_league:
             transfer = self._league_transfer(spec, players, teams, source_league, target_league)
-            transfer["limitations"].append("Cross-league style changes are reported through contextual fit; exact synthetic-team XGBoost inference requires target-league player history.")
+            transfer["limitations"].append("Cross-league style changes are reported through contextual fit only.")
             return transfer
-        competition = normalize_competition(spec.get("target_competition") or spec["competition"])
-        season = int(spec["season"])
-        baseline, scoped = self._direct_prediction(players[0], teams[0], target_league, season, competition)
-        patched = self._apply_style_overrides(scoped, teams[0], target_league, competition, season, spec.get("style_overrides", {}))
-        self.ensemble.clear_cache()
-        engine = StrictWhatIfEngine(self.ensemble, patched["data"])
-        changed = engine.predict_in_team(players[0], teams[0], season, competition=competition)
-        self.ensemble.clear_cache()
-        return {
-            "result": {
-                "player": self._player_name(players[0]),
-                "team": self._team_name(teams[0]),
-                "competition": competition,
-                "applied_style": patched["applied"],
-                "baseline_rating": baseline.predicted_rating,
-                "scenario_rating": changed.predicted_rating,
-                "rating_delta": round(changed.predicted_rating - baseline.predicted_rating, 3),
-                "confidence_low": changed.confidence_low,
-                "confidence_high": changed.confidence_high,
-            },
-            "evidence": [],
-            "support": {"method": "strict_ensemble_counterfactual_team_context", "samples": 1, "confidence": "medium"},
-            "limitations": ["Directional style changes use one within-context standard-deviation step and report the applied numeric value."],
-        }
+        return self._native_what_if_unavailable("style_change")
 
     def _player_role_change(self, spec, players, teams, source_league, target_league):
         del target_league
         if not players or not teams or source_league is None:
             raise ValueError("player, team and league are required")
-        competition, season = normalize_competition(spec["competition"]), int(spec["season"])
-        baseline, scoped = self._direct_prediction(players[0], teams[0], source_league, season, competition)
-        stats = scoped["player_stats"].copy()
-        mask = stats["player_id"].map(_to_int) == _to_int(players[0])
-        if not mask.any():
-            raise ValueError("Player context is unavailable")
-        index = stats[mask].index[-1]
-        applied: dict[str, Any] = {}
-        for key, value in spec.get("player_overrides", {}).items():
-            if key == "role":
-                stats.at[index, "ruolo_combinato"] = str(value)
-                applied[key] = str(value)
-                continue
-            numeric = float(value)
-            if key == "minutes_per_game":
-                numeric = float(np.clip(numeric, 0.0, 48.0))
-            elif key == "usg_pct":
-                numeric = float(np.clip(numeric, 0.0, 100.0 if numeric > 1.5 else 1.0))
-            stats.at[index, key] = numeric
-            applied[key] = numeric
-        modified = dict(scoped)
-        modified["player_stats"] = stats
-        self.ensemble.clear_cache()
-        changed = StrictWhatIfEngine(self.ensemble, modified).predict_in_team(players[0], teams[0], season, competition=competition)
-        self.ensemble.clear_cache()
-        return {
-            "result": {"player": self._player_name(players[0]), "team": self._team_name(teams[0]), "applied_player_context": applied, "baseline_rating": baseline.predicted_rating, "scenario_rating": changed.predicted_rating, "rating_delta": round(changed.predicted_rating - baseline.predicted_rating, 3)},
-            "evidence": [],
-            "support": {"method": "strict_ensemble_counterfactual_player_context", "samples": 1, "confidence": "medium"},
-            "limitations": ["Role labels unseen during training are encoded as out-of-vocabulary rather than treated as known roles."],
-        }
-
+        return self._native_what_if_unavailable(str(spec.get("scenario", "player_role_change")))
 
     def _context_percentile(self, frame, metric, value, *, lower_better=False):
         if frame.empty or metric not in frame.columns or pd.isna(value):
@@ -8397,14 +8186,4 @@ class ChatScenarioEngine:
         del target_league
         if not players or not teams or source_league is None:
             raise ValueError("player, team and league are required")
-        competition = normalize_competition(spec["competition"])
-        season = int(spec["season"])
-        snapshot = build_historical_snapshot(self.data, season)
-        scoped = scope_prediction_context(snapshot, players[0], teams[0], source_league, competition, season)
-        engine = StrictWhatIfEngine(self.ensemble, scoped)
-        age_range = spec.get("parameters", {}).get("age_range")
-        parsed_range = None
-        if isinstance(age_range, list) and len(age_range) == 2:
-            parsed_range = (max(18, int(age_range[0])), min(45, int(age_range[1])))
-        trajectory = engine.predict_age_trajectory(players[0], season_base=season, age_range=parsed_range, team_id=teams[0])
-        return {"result": {"player": self._player_name(players[0]), "team": self._team_name(teams[0]), "trajectory": [asdict(point) for point in trajectory]}, "evidence": [], "support": {"method": "strict_supervised_age_trajectory", "samples": len(trajectory), "confidence": "medium"}, "limitations": ["Long-horizon uncertainty grows beyond the one-season training target."]}
+        return self._native_what_if_unavailable("age_trajectory")

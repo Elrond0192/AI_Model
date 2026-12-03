@@ -14,8 +14,8 @@ from typing import Any, Callable
 import pandas as pd
 
 from basketball_ai.bb_rating.engine import BBRatingEngine
-from basketball_ai.models.competition_training import normalize_competition
-from basketball_ai.models.production_training import season_year
+from basketball_ai.utils.competitions import normalize_competition
+from basketball_ai.utils.seasons import season_year
 from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
 from basketball_ai.scenarios.causal_attribution import (
     classify_exit_transitions,

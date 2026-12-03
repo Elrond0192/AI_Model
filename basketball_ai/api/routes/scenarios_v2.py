@@ -12,7 +12,7 @@ from basketball_ai.api.scenario_contracts_v2 import (
     ScenarioResponseV2,
 )
 from basketball_ai.data.postgres_loader import load_scenario_feeds
-from basketball_ai.models.competition_training import normalize_competition, resolve_league_id
+from basketball_ai.utils.competitions import normalize_competition, resolve_league_id
 from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
 
 router = APIRouter(prefix="/api/v2/scenarios", tags=["scenarios-v2"])
@@ -141,10 +141,7 @@ def _resolve_global_ids(data: dict, values: list[str], entity: str) -> list[int]
 
 @router.post("/evaluate", response_model=ScenarioResponseV2)
 async def evaluate_scenario(body: ScenarioRequestV2, request: Request):
-    runtime = request.app.state.engine
     data = request.app.state.data
-    if runtime is None:
-        raise HTTPException(503, "Model not loaded")
 
     logger.info(
         "[scenario] request scenario=%s league=%s target_league=%s season=%s competition=%s players=%d teams=%d",
@@ -207,9 +204,8 @@ async def evaluate_scenario(body: ScenarioRequestV2, request: Request):
             competition=body.competition,
         )
         scenario_data = {**data, **feeds}
-        ensemble = runtime.ensemble
         engine = ChatScenarioEngine(
-            ensemble,
+            None,
             scenario_data,
             bb_rating_engine=getattr(request.app.state, "bb_rating_engine", None),
             bb_rating_uncertainty=getattr(request.app.state, "bb_rating_uncertainty", None),

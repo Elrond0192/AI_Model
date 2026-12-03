@@ -44,9 +44,9 @@ def test_parse_args_supports_lifecycle_commands():
     from basketball_ai.cli import parse_args
 
     args = parse_args(
-        ["--mode", "promote", "--database-profile", "production", "--model-dir", "/tmp/models"]
+        ["--mode", "api", "--database-profile", "production", "--model-dir", "/tmp/models"]
     )
-    assert args.mode == "promote"
+    assert args.mode == "api"
     assert args.database_profile == "production"
     assert args.model_dir == "/tmp/models"
 

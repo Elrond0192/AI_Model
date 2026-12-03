@@ -55,7 +55,6 @@ def _data(seasons=range(2021, 2026)):
 @pytest.mark.parametrize(
     ("job_name", "attribute"),
     [
-        ("training", "training"),
         ("bb-rating", "bb_rating"),
         ("future-performance", "future_performance"),
         ("bb-rating-prediction", "bb_rating_prediction_job"),
@@ -258,16 +257,6 @@ def _reset_state():
             "bb_rating_version": None,
             "output": None,
         }
-        admin.STATE.training = {
-            "status": "idle",
-            "stage": "Ready",
-            "progress": 0,
-            "message": "No training run in progress.",
-            "run_id": None,
-            "error": None,
-            "started_at": None,
-            "finished_at": None,
-        }
 
     with admin.STATE.lock:
         admin.STATE.causal_model_job = {
@@ -446,7 +435,6 @@ def test_candidate_panel_refresh_updates_all_panels_and_keeps_roster_experimenta
     }]
     monkeypatch.setattr(admin, "_causal_refresh_contexts", lambda _data: contexts)
     monkeypatch.setattr(admin, "BBRatingEngine", lambda *args, **kwargs: object())
-    monkeypatch.setattr(admin, "StrictProductionEnsembleModel", lambda: object())
     monkeypatch.setattr(admin, "ChatScenarioEngine", lambda *args, **kwargs: ScenarioEngine())
     monkeypatch.setattr(admin, "get_engine", lambda _url: DatabaseEngine())
     monkeypatch.setattr(admin, "profile_url", lambda _profile: "postgresql://test")
@@ -766,7 +754,6 @@ def test_causal_panel_refresh_endpoint_uses_canonical_bb_rating_and_audit(monkey
     monkeypatch.setattr(admin, "ChatScenarioEngine", lambda *args, **kwargs: SimpleNamespace(
         refresh_team_switch_causal_panel=lambda *args, **kwargs: {"status": "complete", "rows": 120}
     ))
-    monkeypatch.setattr(admin, "StrictProductionEnsembleModel", lambda: object())
     monkeypatch.setattr(admin, "get_engine", lambda url: object())
     monkeypatch.setattr(admin, "profile_url", lambda name: "postgresql+psycopg://test")
     audit = []
@@ -798,7 +785,6 @@ def test_roster_context_refresh_endpoint_and_bulk_payload_are_supported(monkeypa
             "status": "refreshed", "rows": 24, "source_type": "roster_context",
         }
     ))
-    monkeypatch.setattr(admin, "StrictProductionEnsembleModel", lambda: object())
     monkeypatch.setattr(admin, "get_engine", lambda url: object())
     monkeypatch.setattr(admin, "profile_url", lambda name: "postgresql+psycopg://test")
     audit = []
@@ -905,7 +891,6 @@ def test_model_release_buttons_use_node_list_and_cancel_jobs_are_exposed():
     assert not any(line.strip().startswith("$('.release-promote').forEach") for line in js.splitlines())
     assert not any(line.strip().startswith("$('.release-rollback').forEach") for line in js.splitlines())
     assert "candidate_id:item.candidate?.id" in js
-    assert "/admin-api/jobs/training/cancel" in js
     assert "/admin-api/jobs/bb-rating/cancel" in js
     assert "/admin-api/jobs/bb-rating-prediction/cancel" in js
     assert "/admin-api/jobs/future-performance/cancel" in future_js
@@ -924,23 +909,6 @@ def test_helpers_and_static_assets(monkeypatch, tmp_path):
 
     monkeypatch.setattr(admin, "load_profiles", lambda: {"production": {"password": "secret"}})
     assert "secret" not in admin._safe_error(RuntimeError("password secret leaked"))
-
-    monkeypatch.setattr(admin, "get_promotion_status", lambda _: {"production": {"run_id": "run-1"}, "candidate": None, "previous": None, "history": []})
-    assert admin._registry()["production"]["run_id"] == "run-1"
-    monkeypatch.setattr(admin, "get_promotion_status", lambda _: (_ for _ in ()).throw(RuntimeError("bad registry")))
-    assert admin._registry()["production"] is None
-
-    quality = admin._candidate_quality(
-        {
-            "backtest": {
-                "overall": {"rmse": 1.1, "mae": 0.9, "r2": 0.5, "interval_coverage": 0.9, "n": 42},
-                "folds": [{"valid": True, "target_season": 2025, "rmse": 1.2}],
-                "by_competition": {"RS": {"n": 42}},
-            }
-        }
-    )
-    assert quality["competitions"] == 1
-    assert quality["folds"][0]["target_season"] == 2025
 
     audit_path = tmp_path / "audit.log"
     audit_path.write_text('{"ts":"now","action":"login","actor":"admin"}\ninvalid\n', encoding="utf-8")
@@ -1194,7 +1162,6 @@ def test_causal_bulk_refresh_worker_stops_at_safe_context_boundary(monkeypatch):
     monkeypatch.setattr(admin, "_causal_refresh_contexts", lambda _data: contexts)
     monkeypatch.setattr(admin, "BBRatingEngine", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(admin, "ChatScenarioEngine", lambda *_args, **_kwargs: FakeScenarioEngine())
-    monkeypatch.setattr(admin, "StrictProductionEnsembleModel", lambda: object())
     monkeypatch.setattr(admin, "get_engine", lambda _url: SimpleNamespace(dispose=lambda: None))
     monkeypatch.setattr(admin, "profile_url", lambda _profile: "postgresql+psycopg://test")
     monkeypatch.setattr(admin, "_audit", lambda *args, **kwargs: None)
@@ -1855,16 +1822,6 @@ async def test_overview(monkeypatch):
         admin.STATE.active_profile = "production"
         admin.STATE.summary = admin._summary(data)
         admin.STATE.summary["team_rows"] = max(1, admin.STATE.summary.get("team_rows", 0))
-    monkeypatch.setattr(
-        admin,
-        "_registry",
-        lambda: {
-            "production": {"run_id": "prod-1"},
-            "candidate": {"run_id": "cand-1", "backtest": {"overall": {"rmse": 1.0}, "folds": [], "by_competition": {}}},
-            "previous": None,
-            "history": [],
-        },
-    )
     monkeypatch.setattr(admin, "_probe", lambda path: {"ok": True, "status": 200, "body": {"status": "alive"}})
     monkeypatch.setattr(admin, "_probe_internal_health", lambda: {"ok": True, "status": 200, "body": {
         "status": "ok",
@@ -2011,117 +1968,6 @@ async def test_snapshot_list_and_activation(monkeypatch):
     assert activated["snapshot"] == manifest
     assert admin.STATE.snapshot == manifest
     assert admin.STATE.summary["player_rows"] == 5
-
-
-def test_training_view_and_start(monkeypatch):
-    _reset_state()
-    data = _data()
-    with admin.STATE.lock:
-        admin.STATE.data = data
-        admin.STATE.active_profile = "production"
-        admin.STATE.summary = admin._summary(data)
-    lifecycle = {str(season): {"status": "complete"} for season in admin._seasons(data)}
-    lifecycle_path = Path("/tmp/test-season-lifecycle.json")
-    lifecycle_path.write_text(json.dumps(lifecycle), encoding="utf-8")
-    monkeypatch.setattr(admin, "SEASON_LIFECYCLE_FILE", lifecycle_path)
-    view = admin.training({"username": "admin", "role": "admin", "token": "x"})
-    assert view["can_start"] is True
-    assert len(view["contract"]) == 4
-
-    submitted = []
-
-    class Executor:
-        def submit(self, fn, *args):
-            submitted.append((fn, args))
-
-    monkeypatch.setattr(admin.STATE, "executor", Executor())
-    result = admin.start_training({"username": "admin", "role": "admin", "token": "x"})
-    assert result["ok"] is True
-    assert submitted
-    with pytest.raises(HTTPException) as exc:
-        admin.start_training({"username": "admin", "role": "admin", "token": "x"})
-    assert exc.value.status_code == 409
-
-    _reset_state()
-    with pytest.raises(HTTPException):
-        admin.start_training({"username": "admin", "role": "admin", "token": "x"})
-
-
-def test_training_worker_success_and_failure(monkeypatch, tmp_path):
-    data = _data(seasons=range(2021, 2027))
-    lifecycle_path = tmp_path / "season-lifecycle.json"
-    lifecycle_path.write_text(
-        json.dumps(
-            {
-                "2021": {"status": "complete"},
-                "2022": {"status": "complete"},
-                "2023": {"status": "complete"},
-                "2024": {"status": "complete"},
-                "2025": {"status": "complete"},
-                "2026": {"status": "in_progress"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(admin, "SEASON_LIFECYCLE_FILE", lifecycle_path)
-    monkeypatch.setattr(admin, "MODEL_ROOT", tmp_path)
-    captured = {}
-
-    class Model:
-        def train(self, data):
-            captured["seasons"] = sorted(data["player_stats"]["season"].tolist())
-            return {"metric": 1}
-        def save(self, path, metadata):
-            Path(path).mkdir(parents=True, exist_ok=True)
-
-    import basketball_ai.models.strict_production as strict
-    import basketball_ai.models.backtest as backtest
-    import basketball_ai.models.promote as promote
-
-    monkeypatch.setattr(strict, "StrictProductionEnsembleModel", Model)
-    monkeypatch.setattr(backtest, "run_backtest", lambda *a, **k: {"valid": True, "folds": [{"valid": True, "target_season": 2025, "rmse": 1.0}], "overall": {"rmse": 1.0}})
-    registered = []
-    monkeypatch.setattr(promote, "register_candidate", lambda *a, **k: registered.append(a))
-    admin._training_worker(data, "production")
-    assert admin.STATE.training["status"] == "complete"
-    assert admin.STATE.training["run_id"]
-    assert captured["seasons"] == [2021, 2022, 2023, 2024, 2025]
-    assert registered
-
-    class BrokenModel:
-        def train(self, data):
-            raise RuntimeError("boom")
-
-    monkeypatch.setattr(strict, "StrictProductionEnsembleModel", BrokenModel)
-    admin._training_worker(data, "production")
-    assert admin.STATE.training["status"] == "failed"
-    assert "boom" in admin.STATE.training["error"]
-
-
-def test_backtests_registry_promote_rollback(monkeypatch):
-    registry_data = {
-        "production": {"run_id": "prod"},
-        "candidate": {"run_id": "cand", "backtest": {"overall": {"rmse": 1.2}, "folds": [], "by_competition": {}}},
-        "previous": {"run_id": "prev"},
-        "history": [],
-    }
-    monkeypatch.setattr(admin, "_registry", lambda: registry_data)
-    assert admin.backtests({"username": "admin", "role": "admin", "token": "x"})["candidate"]["run_id"] == "cand"
-    assert admin.registry({"username": "admin", "role": "admin", "token": "x"})["production"]["run_id"] == "prod"
-
-    monkeypatch.setattr(admin, "promote_if_better", lambda _: {"promoted": True, "reason": "ok"})
-    assert admin.promote(admin.ConfirmPayload(confirm=True), {"username": "admin", "role": "admin", "token": "x"})["promoted"]
-    with pytest.raises(HTTPException):
-        admin.promote(admin.ConfirmPayload(confirm=False), {"username": "admin", "role": "admin", "token": "x"})
-    monkeypatch.setattr(admin, "promote_if_better", lambda _: {"promoted": False, "reason": "gates"})
-    with pytest.raises(HTTPException) as exc:
-        admin.promote(admin.ConfirmPayload(confirm=True), {"username": "admin", "role": "admin", "token": "x"})
-    assert exc.value.status_code == 409
-
-    monkeypatch.setattr(admin, "rollback_to_previous", lambda _: {"rolled_back": True, "reason": "ok"})
-    assert admin.rollback(admin.ConfirmPayload(confirm=True), {"username": "admin", "role": "admin", "token": "x"})["rolled_back"]
-    with pytest.raises(HTTPException):
-        admin.rollback(admin.ConfirmPayload(confirm=False), {"username": "admin", "role": "admin", "token": "x"})
 
 
 def test_scenario_entity_search_and_server_side_resolution():
@@ -2283,7 +2129,7 @@ def test_audit_settings_and_password(monkeypatch, tmp_path):
         admin.STATE.active_profile = "production"
     settings = admin.settings({"username": "admin", "role": "admin", "token": "x"})
     assert settings["runtime"]["database_profile"] == "production"
-    assert "min_improvement_pct" in settings["promotion_gates"]
+    assert "promotion_gates" not in settings
 
     monkeypatch.setattr(admin, "change_password", lambda u, old, new: True)
     revoked = []

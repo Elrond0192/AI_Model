@@ -6,6 +6,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ---
 
 ## [Unreleased]
+### Removed
+- Remove the native Prediction Model (XGBoost ensemble 2.6.0): `basketball_ai/models/`, the legacy `features/` package, `scenarios/engine.py`, the `train`/`backtest`/`promote`/`rollback`/`publish-batch` CLI modes, the batch forecast publisher, the admin training/backtest/registry routes and UI code, and the corresponding tests. Chat what-if scenarios that depended on it (`player_team`, `style_change`, `player_role_change`, `role_minutes_projection`, `age_trajectory`) now return a structured "non disponibile" result; cross-league `player_team`/`style_change` keep using the empirical league-transfer estimate. `/health/ready` depends only on canonical data plus BB-Rating, BB Prediction or Future Performance. Shared helpers (`normalize_competition`, `forecast_competitions`, `resolve_league_id`, `season_year`, `_numeric_seasons`, XGBoost device selection and source-value canonicalisation) moved to `basketball_ai/utils/`. The positional peak-age prior is now always static.
+
+### Changed
+- BB-Rating exposes `bb_rating_unrounded`; Causal Attribution outcomes use it and skip insufficient-quality ratings.
+- BB Prediction reports MAE skill versus baseline overall and per segment.
+- Future Performance shrinks low-attempt shooting rates toward the league mean and uses regularised parameters for rate targets (new feature version).
+- Add a consistency test between BB-Rating and Metric Rating percentiles.
+
 ### Fixed
 - Team-switch causal panel: when a player's latest eligible transition lacks a canonical BB-Rating for the baseline or outcome season, fall back to the previous eligible transition instead of dropping the player from the cohort. Support, overlap, balance, placebo and sensitivity gates are unchanged.
 - Rebuild teammate-exit roster membership and baseline teammate quality from full Regular Season (RS) records when the focal-player outcome context is HOME/AWAY. HOME/AWAY remain the requested performance split; missing appearances in those descriptive splits are no longer treated as roster exits or arrivals. Add regression coverage and keep causal support/promotion gates unchanged.

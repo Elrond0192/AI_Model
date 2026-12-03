@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from basketball_ai.models.competition_training import normalize_competition
+from basketball_ai.utils.competitions import normalize_competition
 
 
 class PredictionContextV2(BaseModel):

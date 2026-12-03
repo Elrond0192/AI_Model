@@ -11,7 +11,7 @@ from typing import Any
 
 import pandas as pd
 
-from basketball_ai.models.competition_training import normalize_competition
+from basketball_ai.utils.competitions import normalize_competition
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -19,8 +19,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--mode",
         choices=(
-            "train", "backtest", "validate-data", "bb-rating-calibrate", "bb-rating-prediction-train", "future-performance-train", "publish-batch",
-            "promote", "rollback", "prepare-snapshot", "refresh-serving", "api",
+            "validate-data", "bb-rating-calibrate", "bb-rating-prediction-train", "future-performance-train",
+            "prepare-snapshot", "refresh-serving", "api",
         ),
         required=True,
     )
@@ -31,8 +31,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--league-key", default=None)
     parser.add_argument("--season", type=int, default=None)
     parser.add_argument("--competition", default=None)
-    parser.add_argument("--diagnostic-stages", action="store_true")
-    parser.add_argument("--compare-target-modes", action="store_true")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--output-dir", default="models_saved/bb_rating_calibration")
@@ -103,58 +101,6 @@ def mode_refresh_serving(args: argparse.Namespace) -> None:
         "season": args.season,
         "scope": "all_leagues_and_competitions",
     }))
-
-
-def _latest_season(data: dict[str, Any]) -> int:
-    return int(pd.to_numeric(data["player_stats"]["season"], errors="coerce").dropna().max())
-
-
-def mode_train(args: argparse.Namespace) -> None:
-    from basketball_ai.models.backtest import run_backtest
-    from basketball_ai.models.strict_production import StrictProductionEnsembleModel
-    from basketball_ai.models.promote import register_candidate
-
-    data = _load_data(args)
-    model_root = Path(args.model_dir)
-    model_root.mkdir(parents=True, exist_ok=True)
-    ensemble = StrictProductionEnsembleModel()
-    metrics = ensemble.train(data)
-    report = run_backtest(data, output_path=str(model_root / "backtest_report.json"))
-    if not report.get("valid") or not report.get("folds"):
-        raise RuntimeError("Backtest invalid; candidate model was not saved")
-
-    run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
-    run_dir = model_root / "runs" / run_id
-    metadata = {
-        **(metrics or {}),
-        "model_run_id": run_id,
-        "model_version": os.getenv("MODEL_VERSION", "2.6.0"),
-        "feature_version": "forecast-t-plus-1-persistence-delta-v1",
-        "data_cutoff": datetime.now(timezone.utc).date().isoformat(),
-        "latest_observed_season": _latest_season(data),
-        "database_profile": args.database_profile or os.getenv("DATABASE_PROFILE", ""),
-        "training_snapshot_id": data.get("training_snapshot_manifest", {}).get("snapshot_id"),
-        "training_snapshot_sha256": data.get("training_snapshot_manifest", {}).get("sha256"),
-        "source_contract": data.get("source_contract", "competition-v2:canonical"),
-        "backtest": report,
-    }
-    ensemble.save(str(run_dir), metadata)
-    candidate = register_candidate(str(model_root), run_id, run_dir, metadata)
-    print(json.dumps({"run": metadata, "registry_candidate": candidate}, indent=2, default=str))
-
-
-def mode_backtest(args: argparse.Namespace) -> None:
-    from basketball_ai.models.backtest import run_backtest
-    report = run_backtest(
-        _load_data(args),
-        output_path=str(Path(args.model_dir) / "backtest_report.json"),
-        include_stage_metrics=args.diagnostic_stages,
-        compare_target_modes=args.compare_target_modes,
-    )
-    print(json.dumps(report, indent=2, default=str))
-    if not report.get("valid"):
-        raise SystemExit(2)
-
 
 
 def mode_bb_rating_calibrate(args: argparse.Namespace) -> None:
@@ -430,32 +376,6 @@ def mode_bb_rating_prediction_train(args: argparse.Namespace) -> None:
     }, indent=2, default=str))
 
 
-def mode_publish_batch(args: argparse.Namespace) -> None:
-    if args.database_profile:
-        os.environ["DATABASE_PROFILE"] = args.database_profile
-    from basketball_ai.export.postgres_export import publish_current_team_forecasts
-    from basketball_ai.models.promote import production_model_dir
-    active = production_model_dir(args.model_dir)
-    count = publish_current_team_forecasts(str(active))
-    print(f"Published {count} production current-context forecasts")
-
-
-def mode_promote(args: argparse.Namespace) -> None:
-    from basketball_ai.models.promote import promote_if_better
-    result = promote_if_better(args.model_dir)
-    print(json.dumps(result, indent=2, default=str))
-    if not result.get("promoted"):
-        raise SystemExit(2)
-
-
-def mode_rollback(args: argparse.Namespace) -> None:
-    from basketball_ai.models.promote import rollback_to_previous
-    result = rollback_to_previous(args.model_dir)
-    print(json.dumps(result, indent=2, default=str))
-    if not result.get("rolled_back"):
-        raise SystemExit(2)
-
-
 def mode_api(args: argparse.Namespace) -> None:
     if args.database_profile:
         os.environ["DATABASE_PROFILE"] = args.database_profile
@@ -464,10 +384,10 @@ def mode_api(args: argparse.Namespace) -> None:
     production = root / "production"
     if production.is_dir():
         os.environ["MODEL_DIR"] = str(production)
-    elif os.environ.get("API_ENV", "development").lower() == "development" and (root / "metadata.json").exists():
+    elif os.environ.get("API_ENV", "development").lower() == "development":
         os.environ["MODEL_DIR"] = str(root)
     else:
-        raise RuntimeError("API requires a promoted production model")
+        raise RuntimeError("API requires a promoted production model release")
     import uvicorn
     uvicorn.run("basketball_ai.api.main:app", host=args.host, port=args.port, reload=False)
 
@@ -475,15 +395,10 @@ def mode_api(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     {
-        "train": mode_train,
-        "backtest": mode_backtest,
         "validate-data": mode_validate_data,
         "bb-rating-calibrate": mode_bb_rating_calibrate,
         "bb-rating-prediction-train": mode_bb_rating_prediction_train,
         "future-performance-train": mode_future_performance_train,
-        "publish-batch": mode_publish_batch,
-        "promote": mode_promote,
-        "rollback": mode_rollback,
         "prepare-snapshot": mode_prepare_snapshot,
         "refresh-serving": mode_refresh_serving,
         "api": mode_api,

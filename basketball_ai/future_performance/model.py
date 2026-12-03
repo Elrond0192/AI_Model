@@ -21,8 +21,8 @@ from xgboost import XGBRegressor
 
 from basketball_ai.constants import _peak_age, _primary_pos
 from basketball_ai.data.loader import _to_int
-from basketball_ai.models.competition_training import normalize_competition
-from basketball_ai.models.performance_model import _XGB_DEVICE, _canonical_source_value
+from basketball_ai.utils.competitions import normalize_competition
+from basketball_ai.utils.xgb_support import _XGB_DEVICE, _canonical_source_value
 
 logger = logging.getLogger(__name__)
 

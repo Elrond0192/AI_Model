@@ -15,8 +15,8 @@ import numpy as np
 import pandas as pd
 
 from basketball_ai.data.loader import _to_int
-from basketball_ai.models.competition_training import normalize_competition
-from basketball_ai.models.production_training import season_year
+from basketball_ai.utils.competitions import normalize_competition
+from basketball_ai.utils.seasons import season_year
 
 
 FEATURES = (

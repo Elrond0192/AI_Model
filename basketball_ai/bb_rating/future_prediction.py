@@ -23,8 +23,8 @@ from basketball_ai.bb_rating.prediction_scenarios import (
     SCENARIO_UNKNOWN,
     classify_transition,
 )
-from basketball_ai.models.competition_training import forecast_competitions, normalize_competition
-from basketball_ai.models.production_training import _numeric_seasons
+from basketball_ai.utils.competitions import forecast_competitions, normalize_competition
+from basketball_ai.utils.seasons import _numeric_seasons
 
 MODEL_VERSION = "1.2.0"
 FEATURE_VERSION = "bb-rating-direct-target-v3-context-compatible"
