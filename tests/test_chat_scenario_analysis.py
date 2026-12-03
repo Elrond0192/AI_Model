@@ -2505,3 +2505,55 @@ def test_depurated_outcome_drops_team_context_metrics():
     assert engine._depurated_outcome(detail) == pytest.approx(0.5 * 99.0 + 1.0)
     detail["metrics"] = {"RAPTOR": {"percentile": 1.0, "weight": 0.5}, "TS%": {"percentile": 0.5, "weight": 0.2}}
     assert engine._depurated_outcome(detail) is None
+
+
+def _scouting_pool(league_ids=(10,)):
+    rows, players = [], {}
+    pid = 0
+    for league_id in league_ids:
+        for i in range(12):
+            pid += 1
+            rows.append({
+                "player_id": pid, "league_id": league_id, "season": 2024, "competition": "RS",
+                "team_id": 1, "games_played": 30, "minutes_per_game": 25.0, "rating": 5.0 + i * 0.1,
+                "assists": float(i), "ast_pct": 0.05 + 0.02 * i, "tov_pct": 0.15, "bpm": float(i) / 4,
+                "ts_pct": 0.55, "usg_pct": 0.20,
+            })
+            players[pid] = {
+                "id": pid, "position": "PG", "nationality": "ITA" if i < 2 else "USA",
+                "birth_date": "2000-01-01", "global_id": f"P{pid}",
+            }
+    leagues = {lid: {"id": lid, "name": f"L{lid}", "league_key": f"L{lid}"} for lid in league_ids}
+    return {
+        "player_stats": pd.DataFrame(rows), "player_dict": players,
+        "team_dict": {}, "league_dict": leagues, "players": pd.DataFrame(players.values()),
+        "teams": pd.DataFrame(), "leagues": pd.DataFrame(leagues.values()),
+        "team_season_stats": pd.DataFrame(), "team_player_relations": pd.DataFrame(),
+    }
+
+
+def test_scouting_percentiles_use_the_whole_league_pool_not_the_filtered_candidates():
+    engine = ChatScenarioEngine(None, _scouting_pool())
+    result = engine.evaluate(
+        {"scenario": "player_scouting", "season": 2024, "competition": "RS", "top_n": 5,
+         "parameters": {"archetype": "playmaker", "role": "PG", "nationality": "ITA", "min_games": 10}},
+        [], [], 10, None,
+    )
+    candidates = result["result"]["candidates"]
+    assert candidates and all(row["percentile_reference"] == "league_pool" for row in candidates)
+    # The two Italians are the league's weakest passers: they must not score high
+    # just because they are the only candidates.
+    assert max(row["fit_score"] for row in candidates) < 40
+
+
+def test_scouting_without_league_searches_all_leagues_and_merges():
+    engine = ChatScenarioEngine(None, _scouting_pool((10, 20)))
+    result = engine.evaluate(
+        {"scenario": "player_scouting", "season": 2024, "competition": "RS", "top_n": 3,
+         "parameters": {"archetype": "playmaker", "nationality": "ITA", "min_games": 10}},
+        [], [], None, None,
+    )
+    assert sorted(result["result"]["leagues_searched"]) == ["L10", "L20"]
+    assert {row["league"] for row in result["result"]["candidates"]} <= {"L10", "L20"}
+    assert result["support"]["method"] == "multi_league_transparent_scouting"
+    assert all("ranking_score" in row for row in result["result"]["candidates"])

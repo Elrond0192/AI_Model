@@ -5286,6 +5286,69 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
         return {"result": {"team": self._team_name(teams[0]), "competition": competition, "players": results[: int(spec.get("top_n", 5))]}, "evidence": [{"type": "players_evaluated", "count": len(results)}], "support": {"method": "strict_ensemble_rank", "samples": len(results), "confidence": _confidence(len(results))}, "limitations": []}
 
     def _player_scouting(self, spec, players, teams, source_league, target_league):
+        """Scouting in one league, or across leagues when none is given.
+
+        Without a league (or with ``parameters.all_leagues`` / ``parameters.leagues``)
+        every league that has a pool for the season and competition is searched
+        independently, so percentiles stay league-relative, and the shortlists are
+        merged by ranking score. Team-aware scouting stays single-league.
+        """
+        parameters = spec.get("parameters", {}) or {}
+        league_id = target_league if target_league is not None else source_league
+        league_filter = parameters.get("leagues")
+        multi = league_id is None or bool(parameters.get("all_leagues")) or bool(league_filter)
+        if not multi:
+            return self._player_scouting_single_league(spec, players, teams, source_league, target_league)
+        if teams:
+            raise ValueError("team-aware scouting requires a single league")
+        season = int(spec["season"])
+        competition = normalize_competition(spec.get("target_competition") or spec["competition"])
+        stats = self.data.get("player_stats", pd.DataFrame())
+        if stats.empty or not {"league_id", "season", "competition"}.issubset(stats.columns):
+            raise ValueError("Player competition statistics are unavailable")
+        mask = (stats["season"].map(_year) == season) & (stats["competition"].map(normalize_competition) == competition)
+        league_ids = sorted({lid for lid in stats.loc[mask, "league_id"].map(_to_int).dropna()})
+        if league_filter:
+            wanted = {str(item).strip().upper() for item in league_filter}
+            league_ids = [lid for lid in league_ids if str(self._league_key(lid)).strip().upper() in wanted]
+        top_n = int(spec.get("top_n", 5))
+        merged: list[dict[str, Any]] = []
+        base: dict[str, Any] | None = None
+        searched: list[str] = []
+        skipped = 0
+        evidence_counts = {"eligible_candidates": 0, "missing_identity_exclusions": 0}
+        for lid in league_ids:
+            try:
+                payload = self._player_scouting_single_league(
+                    {**spec, "top_n": top_n}, players, [], lid, lid
+                )
+            except ValueError:
+                skipped += 1
+                continue
+            searched.append(self._league_name(lid))
+            base = base or payload
+            merged.extend(payload["result"].get("candidates", []))
+            for item in payload.get("evidence", []):
+                if item.get("type") in evidence_counts:
+                    evidence_counts[item["type"]] += int(item.get("count", 0))
+        if base is None:
+            raise ValueError("No candidates match the scouting filters in any league; verify role, nationality, age and minimum playing-time requirements")
+        merged.sort(key=lambda row: (row.get("ranking_score") or 0.0), reverse=True)
+        result = {**base["result"], "candidates": merged[:top_n], "leagues_searched": searched,
+                  "leagues_without_matches": skipped}
+        limitations = list(base.get("limitations", [])) + [
+            "Ricerca multi-lega: i percentili sono relativi a ciascuna lega e il BB-Rating è contestuale alla lega; "
+            "il confronto tra leghe di livello diverso non è normalizzato per livello competitivo.",
+        ]
+        return {
+            "result": result,
+            "evidence": [{"type": key, "count": value} for key, value in evidence_counts.items()]
+            + [{"type": "leagues_searched", "count": len(searched)}],
+            "support": {**base.get("support", {}), "method": "multi_league_transparent_scouting"},
+            "limitations": limitations,
+        }
+
+    def _player_scouting_single_league(self, spec, players, teams, source_league, target_league):
         """Rank a league-scoped player pool against explicit scouting filters and archetypes.
 
         This is a transparent percentile-based fit score, not a trained prediction
@@ -5399,8 +5462,35 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
         # Keep the individual scouting score and its metric evidence. When a team
         # is supplied, this score becomes one component of a separate roster-aware
         # score rather than being misrepresented as team fit by itself.
+        # Percentiles are measured against every qualified player of the same
+        # league/season/competition, not only the filtered candidates: a shortlist
+        # of few matching players must not look strong merely because it is small.
+        reference = pool[
+            (pd.to_numeric(pool.get("games_played"), errors="coerce").fillna(0) >= min_games)
+            & (pd.to_numeric(pool.get("minutes_per_game"), errors="coerce").fillna(0) >= min_minutes)
+        ]
+        use_league_reference = len(reference) >= 10 and len(reference) >= len(candidates)
+        percentile_reference = "league_pool" if use_league_reference else "filtered_candidates"
         percentile_values: dict[str, pd.Series] = {}
         for metric, weight in weighted_metrics:
+            if use_league_reference and metric in reference.columns:
+                reference_values = pd.to_numeric(reference[metric], errors="coerce")
+                if reference_values.notna().sum() < 10:
+                    values = pd.to_numeric(candidates[metric], errors="coerce")
+                    if values.notna().sum() == 0:
+                        continue
+                    pct = values.rank(method="average", pct=True)
+                else:
+                    reference_pct = reference_values.rank(method="average", pct=True)
+                    reference_pct.index = reference["player_id"].map(_to_int)
+                    reference_pct = reference_pct[~reference_pct.index.duplicated(keep="first")]
+                    pct = candidates["_pid"].map(reference_pct)
+                    if pct.notna().sum() == 0:
+                        continue
+                if weight < 0:
+                    pct = 1.0 - pct
+                percentile_values[metric] = pct
+                continue
             values = pd.to_numeric(candidates[metric], errors="coerce")
             if values.notna().sum() == 0:
                 continue
@@ -5878,7 +5968,58 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
                 ),
             }
 
-        ranked = candidates.sort_values(["_fit_score", "rating"], ascending=[False, False]).head(int(spec.get("top_n", 5)))
+        top_n = int(spec.get("top_n", 5))
+        league_key_for_rating = self._league_key(league_id)
+        candidates["_bb_rating"] = np.nan
+        candidates["_bb_quality"] = None
+        shortlist = candidates.sort_values(["_fit_score", "rating"], ascending=[False, False]).head(max(top_n * 4, 20))
+        for index, candidate in shortlist.iterrows():
+            meta = metadata.get(_to_int(candidate.get("_pid")), {}) or {}
+            global_id = str(candidate.get("global_id") or meta.get("global_id") or "").strip()
+            detail = self._bb_rating_detail_for_season(global_id, _to_int(league_id), season, competition) if global_id else None
+            if isinstance(detail, dict) and str(detail.get("quality") or "").casefold() != "insufficient":
+                score_value = detail.get("score_unrounded", detail.get("score"))
+                if score_value is not None:
+                    candidates.at[index, "_bb_rating"] = float(score_value)
+                    candidates.at[index, "_bb_quality"] = detail.get("quality")
+        candidates["_rank_score"] = np.where(
+            candidates["_bb_rating"].notna(),
+            0.5 * candidates["_fit_score"] + 0.5 * candidates["_bb_rating"],
+            candidates["_fit_score"],
+        )
+        ranked = shortlist.index.to_series()
+        ranked = candidates.loc[ranked].sort_values(["_rank_score", "rating"], ascending=[False, False]).head(top_n)
+        # Next-season BB-Rating from the BB Prediction Model, only for the final
+        # shortlist (each call rebuilds the rating frame).
+        candidates["_bb_prediction"] = np.nan
+        if self.bb_rating_prediction_model is not None:
+            for index, candidate in ranked.iterrows():
+                meta = metadata.get(_to_int(candidate.get("_pid")), {}) or {}
+                global_id = str(candidate.get("global_id") or meta.get("global_id") or "").strip()
+                if not global_id:
+                    continue
+                try:
+                    prediction = self.bb_rating_prediction_model.predict_from_data(
+                        self.data,
+                        player_global_id=global_id,
+                        source_season=season,
+                        source_league=league_key_for_rating,
+                        source_competition=competition,
+                        target_league=league_key_for_rating,
+                        target_competition=competition,
+                    )
+                    predicted = prediction.get("predicted_bb_rating")
+                    if predicted is not None:
+                        candidates.at[index, "_bb_prediction"] = float(predicted)
+                except (ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+                    continue
+            components = pd.DataFrame({
+                "fit": candidates["_fit_score"], "bb": candidates["_bb_rating"], "pred": candidates["_bb_prediction"],
+            })
+            weights = pd.Series({"fit": 0.4, "bb": 0.4, "pred": 0.2})
+            available = components.notna().mul(weights, axis=1)
+            candidates["_rank_score"] = components.fillna(0.0).mul(weights, axis=1).sum(axis=1) / available.sum(axis=1)
+            ranked = candidates.loc[ranked.index].sort_values(["_rank_score", "rating"], ascending=[False, False])
         acquisition_impact_model: dict[str, Any] | None = None
         acquisition_impact_summary: dict[str, Any] = {
             "status": "not_requested" if not teams else "unavailable",
@@ -6070,6 +6211,12 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
             results.append({
                 "player": row["_name"],
                 "fit_score": round(_finite(row.get("_fit_score"), individual_score), 1),
+                "ranking_score": round(_finite(row.get("_rank_score"), individual_score), 1),
+                "bb_rating": round(float(row["_bb_rating"]), 1) if pd.notna(row.get("_bb_rating")) else None,
+                "bb_rating_quality": row.get("_bb_quality") if pd.notna(row.get("_bb_rating")) else None,
+                "bb_prediction_next_season": round(float(row["_bb_prediction"]), 1) if pd.notna(row.get("_bb_prediction")) else None,
+                "league": self._league_name(league_id),
+                "percentile_reference": percentile_reference,
                 "scouting_fit_score": round(individual_score, 1),
                 "team_fit_score": team_detail.get("team_fit_score"),
                 "complementarity_score": team_detail.get("complementarity_score"),
@@ -6115,7 +6262,8 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
                 "metrics": evidence_metrics,
             })
         limitations = [
-            "Il punteggio individuale per archetipo è un ranking percentile trasparente, non una probabilità calibrata né il BB-Rating.",
+            "Il punteggio individuale per archetipo è un ranking percentile trasparente (rispetto a tutti i giocatori qualificati della lega, se almeno 10), non una probabilità calibrata. "
+            "Il ranking_score combina fit (40%), BB-Rating osservato (40%) e BB-Rating previsto per la stagione successiva (20%), rinormalizzando i pesi quando un componente manca.",
             "Nazionalità ed età sono filtri rigidi solo quando i relativi dati d'identità sono disponibili; i record con dato mancante vengono esclusi.",
         ]
         if team_fit_status in {"available", "partial"}:
