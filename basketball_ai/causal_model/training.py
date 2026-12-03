@@ -61,10 +61,11 @@ def _diagnostic_reason_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
-# HOME/AWAY are descriptive splits of Regular Season performance: they contain
-# the same players, teams and transitions as RS. Counting them as independent
-# validation cohorts would inflate the evidence required by the promotion gates.
-DESCRIPTIVE_SPLIT_COMPETITIONS = frozenset({"HOME", "AWAY"})
+# HOME/AWAY are descriptive splits of Regular Season performance and TOT is the
+# aggregate over competitions: they contain the same players, teams and
+# transitions as RS. Counting them as independent validation cohorts would
+# inflate the evidence required by the promotion gates.
+DESCRIPTIVE_SPLIT_COMPETITIONS = frozenset({"HOME", "AWAY", "TOT"})
 
 
 def _panel_support_diagnostics(panel: pd.DataFrame) -> dict[str, Any]:
@@ -1040,7 +1041,7 @@ def train_causal_attribution_candidate(
             "teammate_exposure_thresholds": roster_change_thresholds(model_spec, "teammate_exposure"),
             "teammate_exit_thresholds": roster_change_thresholds(model_spec, "teammate_exit_exposure"),
             "excluded_descriptive_split_contexts": excluded_descriptive_splits,
-            "descriptive_split_rule": "HOME_and_AWAY_are_splits_of_RS_and_not_independent_validation_cohorts",
+            "descriptive_split_rule": "HOME_AWAY_and_TOT_overlap_RS_and_are_not_independent_validation_cohorts",
         },
         "individual_trajectory": {
             "method": "observed_canonical_bb_rating_change",

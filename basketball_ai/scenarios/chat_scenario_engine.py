@@ -1335,16 +1335,16 @@ class ChatScenarioEngine:
     def _build_team_switch_causal_panel(
         self, source_league, competition, through_season, *,
         include_in_progress_outcome: bool = False,
-        expanded_support: bool = False,
+        expanded_support: bool = True,
     ):
         """Build one latest valid transition per canonical player identity.
 
-        With ``expanded_support`` (used by candidate validation) every eligible
-        transition is kept, one row per player and transition season, and only
-        the two pre-outcome seasons t-2 and t-1 must be at the same team; the
-        t-3 season, when present, only feeds the pre-trend covariate. The
-        default keeps the strict one-row-per-player, three-stable-season panel
-        used for serving and persisted refreshes.
+        By default (``expanded_support``, shared by serving, persisted refreshes
+        and candidate validation) every eligible transition is kept, one row per
+        player and transition season, and only the two pre-outcome seasons t-2
+        and t-1 must be at the same team; the t-3 season, when present, only
+        feeds the pre-trend covariate. ``expanded_support=False`` restores the
+        strict one-row-per-player, three-stable-season panel.
 
         The default is completed-season-only and is used for persisted refreshes.
         An explicit chat-time request may separately evaluate the current season
@@ -2234,7 +2234,7 @@ class ChatScenarioEngine:
 
     def _build_teammate_exit_causal_panel(
         self, source_league, competition, through_season, *,
-        expanded_support: bool = False,
+        expanded_support: bool = True,
     ) -> pd.DataFrame:
         """Build isolated teammate-exit cohorts on the four-season causal panel.
 

@@ -317,15 +317,19 @@ changed instead:
   `treated_min_departures`, `control_max_departures`,
   `maximum_concurrent_arrivals`); specs without them keep the earlier
   "any vs none" definitions.
-- **HOME/AWAY are descriptive RS splits.** They contain the same players and
-  transitions as RS, so they are excluded from independent validation cohorts
-  and listed under `cohort_design.excluded_descriptive_split_contexts`.
+- **HOME, AWAY and TOT are not independent cohorts.** HOME/AWAY are splits of
+  RS and TOT is the aggregate over competitions: they contain the same players
+  and transitions as RS, so they are excluded from independent validation and
+  listed under `cohort_design.excluded_descriptive_split_contexts`.
 
-Serving and persisted refreshes still use the strict one-row-per-player panel;
-aligning them with the expanded cohorts is a separate follow-up. Rows from
-several transitions of the same player are not independent: interpret the
-validated ATTs as cohort-level observational evidence, with the existing team
-clustering as the only dependence adjustment.
+Serving (chat-time) and persisted cohort refreshes use the same expanded panels
+as validation (`expanded_support=True` is the builder default; `False` restores
+the strict one-row-per-player panel). The estimator keeps one row per player
+and transition season and reports the larger of the team-clustered and
+player-clustered standard errors, since several transitions of the same player
+are not independent. The focal player's counterfactual always uses their latest
+eligible transition. Interpret the validated ATTs as cohort-level observational
+evidence.
 
 Each validation cohort now reports `builder_diagnostics` (raw treated/control,
 unique players, distinct source/destination teams) and the exit validation

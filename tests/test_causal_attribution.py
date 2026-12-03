@@ -811,3 +811,55 @@ def test_teammate_exit_low_churn_thresholds_keep_swaps_as_controls_and_drop_heav
         "none": 0, "one_out": 0, "one_swap": 0, "two_out": 1, "three_out_one_in": 1,
     }
     assert result["excluded_mixed_transitions"] == 1  # two out, two in
+
+
+def _repeated_player_panel(players=120, transitions=(2023, 2024), seed=7):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for player in range(players):
+        for season in transitions:
+            treated = int(rng.random() < 0.4)
+            baseline = float(rng.normal(55, 8))
+            rows.append({
+                "global_id": f"p{player}", "transition_season": season,
+                "treatment": treated,
+                "baseline_bb_rating": baseline,
+                "outcome": baseline + float(rng.normal(0, 3)),
+                "minutes_pre": float(rng.normal(22, 5)), "usage_pre": float(rng.normal(0.2, 0.03)),
+                "age_pre": float(rng.normal(26, 3)), "team_strength_pre": float(rng.normal(0, 1)),
+                "role_pre": "forward", "team_pre_id": f"T{(player + season) % 24}",
+                "team_post_id": f"T{(player + season + treated) % 24}",
+                "pretrend_delta_bb_rating": float(rng.normal(0, 1)),
+                "pretrend_placebo_delta_bb_rating": float(rng.normal(0, 1)),
+            })
+    return pd.DataFrame(rows)
+
+
+def test_estimator_keeps_one_row_per_player_and_transition_and_clusters_players():
+    panel = _repeated_player_panel()
+    result = causal_attribution._estimate_team_switch_att_impl(
+        panel, require_pretrend_validation=False
+    )
+    assert result["diagnostics"]["rows"] >= 200  # both transitions kept, not 120
+    if result.get("available"):
+        assert "player_cluster" in result["uncertainty_method"] or "player_cluster" in str(result)
+
+
+def test_player_cluster_se_is_conservative_for_repeated_players():
+    n = 40
+    t = np.array([1, 0] * (n // 2))
+    outcome = np.where(t == 1, 2.0, 0.0) + np.tile([1.0, -1.0], n // 2)
+    model = np.zeros(n)
+    propensity = np.full(n, 0.5)
+    # Perfectly correlated duplicate rows per player
+    players = np.repeat(np.arange(n // 2), 2)
+    base = (1.0, "team", 10)
+    adjusted = causal_attribution._with_player_cluster_se(
+        base, outcome, model, t, propensity, 2.0, players
+    )
+    assert adjusted[0] >= base[0]
+    assert "player_cluster" in adjusted[1]
+    unique = causal_attribution._with_player_cluster_se(
+        base, outcome, model, t, propensity, 2.0, np.arange(n)
+    )
+    assert unique == base

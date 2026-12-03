@@ -535,7 +535,7 @@ def test_team_switch_serving_requires_a_promoted_causal_release(monkeypatch):
     assert result["reason"] == "team_switch_requires_promoted_causal_attribution_release"
 
 
-def test_training_excludes_home_away_splits_from_independent_validation(monkeypatch, tmp_path):
+def test_training_excludes_home_away_tot_splits_from_independent_validation(monkeypatch, tmp_path):
     import pandas as pd
 
     from basketball_ai.causal_model import training
@@ -543,7 +543,7 @@ def test_training_excludes_home_away_splits_from_independent_validation(monkeypa
     current_year = int(pd.Timestamp.utcnow().year)
     seasons = list(range(current_year - 8, current_year))
     frames = []
-    for competition in ("RS", "HOME", "AWAY"):
+    for competition in ("RS", "HOME", "AWAY", "TOT"):
         frames.append(pd.DataFrame({
             "league_id": [1] * len(seasons),
             "league_key": ["ITA1"] * len(seasons),
@@ -580,4 +580,4 @@ def test_training_excludes_home_away_splits_from_independent_validation(monkeypa
 
     assert seen_competitions == {"RS"}
     design = result["validation"]["cohort_design"]
-    assert design["excluded_descriptive_split_contexts"] == ["ITA1:AWAY", "ITA1:HOME"]
+    assert design["excluded_descriptive_split_contexts"] == ["ITA1:AWAY", "ITA1:HOME", "ITA1:TOT"]

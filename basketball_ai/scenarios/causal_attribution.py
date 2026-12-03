@@ -201,6 +201,45 @@ def _att_influence_standard_error(
     )
 
 
+def _with_player_cluster_se(
+    se_result: tuple[float, str, int],
+    outcome: np.ndarray,
+    outcome_model: np.ndarray,
+    treatment: np.ndarray,
+    propensity: np.ndarray,
+    effect: float,
+    players: Any,
+) -> tuple[float, str, int]:
+    """Take the larger of the team-cluster SE and a player-cluster SE.
+
+    Several transitions of the same player are correlated. When a panel holds
+    repeated players, the standard error is the conservative maximum of the
+    team-clustered and the player-clustered influence-function estimates.
+    """
+    se, method, count = se_result
+    player_series = pd.Series(players).reset_index(drop=True).astype(str)
+    n = int(len(player_series))
+    if n < 2 or player_series.nunique() == n:
+        return se_result
+    t = np.asarray(treatment, dtype=int)
+    treated_count = int(t.sum())
+    if treated_count < 1 or treated_count >= n:
+        return se_result
+    residual = np.asarray(outcome, dtype=float) - np.asarray(outcome_model, dtype=float)
+    p = np.clip(np.asarray(propensity, dtype=float), 0.001, 0.999)
+    odds = np.where(t == 0, p / (1.0 - p), 0.0)
+    influence = (t * (residual - float(effect)) - (1 - t) * odds * residual) / (treated_count / n)
+    grouped = pd.Series(influence).groupby(player_series).sum()
+    clusters = int(len(grouped))
+    if clusters < 2:
+        return se_result
+    variance = clusters / (clusters - 1) * float(np.square(grouped.to_numpy(dtype=float)).sum()) / (n * n)
+    player_se = math.sqrt(max(variance, 0.0))
+    if player_se > se:
+        return player_se, method + "+player_cluster_max", count
+    return se, method + "+player_cluster_checked", count
+
+
 def _estimate_team_switch_att_impl(
     panel: pd.DataFrame,
     *,
@@ -254,7 +293,12 @@ def _estimate_team_switch_att_impl(
     if not include_missing_pre_treatment_covariates:
         complete_case_columns.extend(["minutes_pre", "usage_pre", "age_pre"])
     frame = frame.dropna(subset=complete_case_columns)
-    frame = frame[frame["treatment"].isin([0, 1])].drop_duplicates("global_id", keep="last")
+    # One row per player and transition season. Panels built for serving and
+    # validation can hold several transitions of the same player; those rows are
+    # not independent, so the standard error below also clusters by player.
+    frame = frame[frame["treatment"].isin([0, 1])].sort_values(
+        "transition_season", kind="stable"
+    ).drop_duplicates(["global_id", "transition_season"], keep="last")
     if frame.empty:
         return _unavailable("causal_panel_has_no_complete_outcomes")
 
@@ -521,8 +565,11 @@ def _estimate_team_switch_att_impl(
             if {"team_pre_id", "team_post_id"}.issubset(frame.columns)
             else None
         )
-        se, uncertainty_method, team_cluster_count = _att_influence_standard_error(
-            y, mu0, t, propensity, effect, clusters=team_clusters
+        se, uncertainty_method, team_cluster_count = _with_player_cluster_se(
+            _att_influence_standard_error(
+                y, mu0, t, propensity, effect, clusters=team_clusters
+            ),
+            y, mu0, t, propensity, effect, frame["global_id"].to_numpy(),
         )
         ci = [round(effect - 1.96 * se, 3), round(effect + 1.96 * se, 3)]
         if require_pretrend_validation and team_cluster_count < 10:
@@ -612,8 +659,12 @@ def _estimate_team_switch_att_impl(
                 np.ones(pre_nt, dtype=float), pre_weights,
             )
             pre_clusters = frame.loc[pre_valid, "team_pre_id"]
-            pre_se, pre_uncertainty_method, pre_cluster_count = _att_influence_standard_error(
-                pre_y, np.zeros_like(pre_y), pre_t, pre_p, pre_effect, clusters=pre_clusters
+            pre_se, pre_uncertainty_method, pre_cluster_count = _with_player_cluster_se(
+                _att_influence_standard_error(
+                    pre_y, np.zeros_like(pre_y), pre_t, pre_p, pre_effect, clusters=pre_clusters
+                ),
+                pre_y, np.zeros_like(pre_y), pre_t, pre_p, pre_effect,
+                frame.loc[pre_valid, "global_id"].to_numpy(),
             )
             pre_ci = [round(pre_effect - 1.96 * pre_se, 3), round(pre_effect + 1.96 * pre_se, 3)]
             pretrend_payload = {
@@ -668,7 +719,10 @@ def _estimate_team_switch_att_impl(
                     "global_id": str(focus_global_id),
                 }
             else:
-                focus_idx = int(focus_indices[-1])
+                focus_idx = int(focus_indices[int(np.argmax(
+                    pd.to_numeric(frame["transition_season"], errors="coerce")
+                    .to_numpy(dtype=float)[focus_indices]
+                ))])
                 if int(t[focus_idx]) != 1:
                     focus_case = {
                         "status": "not_applicable",
