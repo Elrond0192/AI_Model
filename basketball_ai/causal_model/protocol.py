@@ -103,7 +103,9 @@ DEFAULT_SPEC: dict[str, Any] = {
     },
     "teammate_exposure": {
         "estimand": "average_treatment_effect_on_treated_focal_player_roster_exposures",
-        "treatment": "at_least_one_new_teammate_joins_focal_team_while_focal_player_stays",
+        "treatment": "material_new_teammate_arrivals_vs_low_churn_while_focal_player_stays",
+        "treated_min_new_teammates": 2,
+        "control_max_new_teammates": 1,
         "feature_version": FEATURE_VERSION,
         "estimator": "doubly_robust_AIPW_ATT",
         "exposure_unit": "unique_focal_player_transition_any_new_teammate",
@@ -119,7 +121,10 @@ DEFAULT_SPEC: dict[str, Any] = {
     "architecture": default_architecture(),
     "teammate_exit_exposure": {
         "estimand": "average_treatment_effect_on_treated_focal_player_teammate_exit_exposures",
-        "treatment": "at_least_one_preexisting_teammate_exits_and_no_new_teammate_arrives_while_focal_player_stays",
+        "treatment": "material_teammate_exits_with_limited_concurrent_arrivals_vs_low_churn_while_focal_player_stays",
+        "treated_min_departures": 2,
+        "control_max_departures": 1,
+        "maximum_concurrent_arrivals": 1,
         "feature_version": FEATURE_VERSION,
         "estimator": "doubly_robust_AIPW_ATT",
         "exposure_unit": "unique_focal_player_transition_any_teammate_exit_without_concurrent_arrival",

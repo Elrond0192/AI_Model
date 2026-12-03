@@ -263,7 +263,7 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
         def __init__(self, *_args, **_kwargs):
             pass
 
-        def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
+        def _build_team_switch_causal_panel(self, _league, _competition, transition_year, **_kwargs):
             # Simulate the production builder's expanding pre-treatment context panel.
             rows = []
             for year in range(current_year - 8, transition_year + 1):
@@ -291,17 +291,20 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
             rows = []
             for teammate_index in range(8):
                 for focal_index in range(100):
-                    rows.append({
-                        "global_id": f"focal-{teammate_index}-{focal_index}",
-                        "teammate_global_id": f"teammate-{teammate_index}",
-                        "transition_season": transition_year,
-                        "treatment": 1 if focal_index < 40 else 0,
-                        "league_key": "ITA1",
-                        "competition": "RS",
-                    })
+                    # Treated focal players receive two new teammates (material
+                    # churn); controls receive none.
+                    for arrival in range(2 if focal_index < 40 else 1):
+                        rows.append({
+                            "global_id": f"focal-{teammate_index}-{focal_index}",
+                            "teammate_global_id": f"teammate-{teammate_index}-{arrival}",
+                            "transition_season": transition_year,
+                            "treatment": 1 if focal_index < 40 else 0,
+                            "league_key": "ITA1",
+                            "competition": "RS",
+                        })
             return pd.DataFrame(rows)
 
-        def _build_teammate_exit_causal_panel(self, _league, _competition, through_season):
+        def _build_teammate_exit_causal_panel(self, _league, _competition, through_season, **_kwargs):
             rows = []
             for year in range(current_year - 8, through_season + 1):
                 for focal_index in range(100):
@@ -309,7 +312,7 @@ def test_training_builds_a_promotable_candidate_only_after_temporal_and_sensitiv
                         "global_id": f"exit-{year}-{focal_index}",
                         "transition_season": year,
                         "treatment": 1 if focal_index < 40 else 0,
-                        "roster_departed_teammates": 1 if focal_index < 40 else 0,
+                        "roster_departed_teammates": 2 if focal_index < 40 else 0,
                         "roster_new_teammates": 0,
                         "focal_team_changed": False,
                         "baseline_bb_rating": 60.0,
@@ -398,24 +401,27 @@ def test_training_candidate_is_unpromotable_when_cohort_estimator_fails_gates(
         def __init__(self, *_args, **_kwargs):
             pass
 
-        def _build_team_switch_causal_panel(self, _league, _competition, transition_year):
+        def _build_team_switch_causal_panel(self, _league, _competition, transition_year, **_kwargs):
             return pd.DataFrame({"transition_season": [transition_year]})
 
         def _build_teammate_exposure_causal_panel(self, _league, _competition, transition_year, _teammate):
             rows = []
             for teammate_index in range(8):
                 for focal_index in range(100):
-                    rows.append({
-                        "global_id": f"focal-{teammate_index}-{focal_index}",
-                        "teammate_global_id": f"teammate-{teammate_index}",
-                        "transition_season": transition_year,
-                        "treatment": 1 if focal_index < 40 else 0,
-                        "league_key": "ITA1",
-                        "competition": "RS",
-                    })
+                    # Treated focal players receive two new teammates (material
+                    # churn); controls receive none.
+                    for arrival in range(2 if focal_index < 40 else 1):
+                        rows.append({
+                            "global_id": f"focal-{teammate_index}-{focal_index}",
+                            "teammate_global_id": f"teammate-{teammate_index}-{arrival}",
+                            "transition_season": transition_year,
+                            "treatment": 1 if focal_index < 40 else 0,
+                            "league_key": "ITA1",
+                            "competition": "RS",
+                        })
             return pd.DataFrame(rows)
 
-        def _build_teammate_exit_causal_panel(self, _league, _competition, through_season):
+        def _build_teammate_exit_causal_panel(self, _league, _competition, through_season, **_kwargs):
             return pd.DataFrame()
 
     def unavailable_estimator(_panel, **_kwargs):
@@ -527,3 +533,51 @@ def test_team_switch_serving_requires_a_promoted_causal_release(monkeypatch):
 
     assert result["available"] is False
     assert result["reason"] == "team_switch_requires_promoted_causal_attribution_release"
+
+
+def test_training_excludes_home_away_tot_splits_from_independent_validation(monkeypatch, tmp_path):
+    import pandas as pd
+
+    from basketball_ai.causal_model import training
+
+    current_year = int(pd.Timestamp.utcnow().year)
+    seasons = list(range(current_year - 8, current_year))
+    frames = []
+    for competition in ("RS", "HOME", "AWAY", "TOT"):
+        frames.append(pd.DataFrame({
+            "league_id": [1] * len(seasons),
+            "league_key": ["ITA1"] * len(seasons),
+            "competition": [competition] * len(seasons),
+            "season": seasons,
+        }))
+    stats = pd.concat(frames, ignore_index=True)
+    seen_competitions = set()
+
+    class FakeRatingEngine:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+    class FakeScenarioEngine:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def _build_team_switch_causal_panel(self, _league, competition, transition_year, **_kwargs):
+            seen_competitions.add(competition)
+            return pd.DataFrame()
+
+        def _build_teammate_exposure_causal_panel(self, _league, competition, *_args, **_kwargs):
+            seen_competitions.add(competition)
+            return pd.DataFrame()
+
+        def _build_teammate_exit_causal_panel(self, _league, competition, *_args, **_kwargs):
+            seen_competitions.add(competition)
+            return pd.DataFrame()
+
+    monkeypatch.setattr(training, "BBRatingEngine", FakeRatingEngine)
+    monkeypatch.setattr(training, "ChatScenarioEngine", FakeScenarioEngine)
+
+    result = training.train_causal_attribution_candidate({"player_stats": stats}, tmp_path)
+
+    assert seen_competitions == {"RS"}
+    design = result["validation"]["cohort_design"]
+    assert design["excluded_descriptive_split_contexts"] == ["ITA1:AWAY", "ITA1:HOME", "ITA1:TOT"]

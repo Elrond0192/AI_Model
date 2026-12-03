@@ -198,7 +198,7 @@ def test_teammate_exit_panel_uses_isolated_t_minus_1_to_t_roster_changes(monkeyp
         ),
     )
 
-    panel = engine._build_teammate_exit_causal_panel(10, "RS", 2022)
+    panel = engine._build_teammate_exit_causal_panel(10, "RS", 2022, expanded_support=False)
 
     treated = panel[panel["global_id"] == "FA"]
     controls = panel[panel["global_id"] == "FB"]
@@ -995,7 +995,7 @@ def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
         [data["team_season_stats"], prior_team_rows], ignore_index=True
     )
 
-    panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    panel = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
     assert not panel.empty
     assert {
         "pretrend_delta_bb_rating", "pretrend_placebo_delta_bb_rating",
@@ -1014,6 +1014,104 @@ def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     assert panel["context_baseline_bb_rating"].notna().any()
     assert panel["context_outcome"].notna().any()
     assert panel["context_pretrend_placebo_delta_bb_rating"].notna().any()
+
+
+def test_team_switch_panel_falls_back_to_previous_rated_transition():
+    """A player whose latest transition is unrated must not vanish from the panel."""
+    engine = _engine()
+    data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    base = data["player_stats"][data["player_stats"]["season"].astype(int) == 2023].copy()
+    extra = []
+    for year in (2020, 2021, 2022):
+        rows = base.copy()
+        rows["season"] = year
+        extra.append(rows)
+    data["player_stats"] = pd.concat([data["player_stats"], *extra], ignore_index=True)
+    team_rows = data["team_season_stats"][
+        data["team_season_stats"]["season"].astype(int) == 2023
+    ].copy()
+    extra_teams = []
+    for year in (2020, 2021, 2022):
+        rows = team_rows.copy()
+        rows["season"] = year
+        extra_teams.append(rows)
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], *extra_teams], ignore_index=True
+    )
+
+    full = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
+    assert not full.empty
+    target = str(full.iloc[0]["global_id"])
+    assert int(full.iloc[0]["transition_season"]) == 2024
+
+    original = engine._bb_rating_for_season
+
+    def missing_latest(global_id, league_id, season, competition):
+        if str(global_id) == target and int(season) == 2024:
+            return None
+        return original(global_id, league_id, season, competition)
+
+    engine._bb_rating_for_season = missing_latest
+    panel = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
+    row = panel[panel["global_id"] == target]
+    assert len(row) == 1
+    assert int(row.iloc[0]["transition_season"]) == 2023
+    assert len(panel) == len(full)
+
+
+def test_team_switch_panel_expanded_support_keeps_all_transitions_and_two_stable_seasons():
+    engine = _engine()
+    data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    base = data["player_stats"][data["player_stats"]["season"].astype(int) == 2023].copy()
+    # Seasons 2022, 2023, 2024 only: three seasons, so the strict four-season
+    # panel is empty while the expanded panel has the 2024 transition.
+    earlier = base.copy()
+    earlier["season"] = 2022
+    data["player_stats"] = pd.concat([data["player_stats"], earlier], ignore_index=True)
+    team_rows = data["team_season_stats"][
+        data["team_season_stats"]["season"].astype(int) == 2023
+    ].copy()
+    team_rows["season"] = 2022
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], team_rows], ignore_index=True
+    )
+
+    strict = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
+    expanded = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=True)
+    assert strict.empty
+    assert not expanded.empty
+    assert set(expanded["transition_season"]) == {2024}
+    assert expanded["pretrend_delta_bb_rating"].isna().all()
+    assert expanded["pretrend_placebo_delta_bb_rating"].notna().any()
+
+    # Add 2021: now each player has two valid transitions (2023 and 2024).
+    older = base.copy()
+    older["season"] = 2021
+    data["player_stats"] = pd.concat([data["player_stats"], older], ignore_index=True)
+    team_rows21 = team_rows.copy()
+    team_rows21["season"] = 2021
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], team_rows21], ignore_index=True
+    )
+    strict = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
+    expanded = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=True)
+    assert strict["global_id"].is_unique
+    assert set(expanded["transition_season"]) == {2023, 2024}
+    assert not expanded.duplicated(["global_id", "transition_season"]).any()
+    assert len(expanded) == 2 * len(strict)
+
+
+def test_teammate_exit_panel_reports_why_it_is_empty():
+    engine = _engine()
+    panel = engine._build_teammate_exit_causal_panel(10, "RS", 1999, expanded_support=True)
+    assert panel.empty
+    assert panel.attrs["diagnostics"]["early_exit_stage"] == "team_switch_base_panel_empty"
 
 
 def test_team_switch_panel_uses_canonical_team_identity_when_local_ids_drift():
@@ -1065,7 +1163,7 @@ def test_team_switch_panel_uses_canonical_team_identity_when_local_ids_drift():
         data["team_season_stats"]["team_id"].astype(int) + 20000
     )
 
-    panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    panel = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
     focal = panel[panel["global_id"] == "PLAYER-1"]
     assert not focal.empty
     row = focal.iloc[0]
@@ -1127,7 +1225,8 @@ def test_current_season_team_switch_cohort_is_separate_and_provisional():
     _add_current_season_team_switch_fixture(engine, current_year)
 
     provisional_panel = engine._build_team_switch_causal_panel(
-        10, "RS", current_year, include_in_progress_outcome=True
+        10, "RS", current_year, include_in_progress_outcome=True,
+        expanded_support=False,
     )
     assert not provisional_panel.empty
     assert set(provisional_panel["transition_season"].astype(int)) == {current_year}
@@ -1138,7 +1237,7 @@ def test_current_season_team_switch_cohort_is_separate_and_provisional():
     assert int(focal_panel.iloc[0]["games_played_outcome"]) == 4
 
     # Persisted/default panels remain completed-season-only.
-    completed_panel = engine._build_team_switch_causal_panel(10, "RS", current_year)
+    completed_panel = engine._build_team_switch_causal_panel(10, "RS", current_year, expanded_support=False)
     assert not completed_panel.empty
     assert int(completed_panel["transition_season"].max()) == current_year - 1
 
@@ -1190,7 +1289,8 @@ def test_current_season_cohort_allows_two_stable_pre_outcome_seasons_without_pre
     ].copy()
 
     panel = engine._build_team_switch_causal_panel(
-        10, "RS", current_year, include_in_progress_outcome=True
+        10, "RS", current_year, include_in_progress_outcome=True,
+        expanded_support=False,
     )
     assert not panel.empty
     assert set(panel["transition_season"].astype(int)) == {current_year}
@@ -2196,7 +2296,7 @@ def test_causal_panel_builders_skip_nullable_ids_and_seasons():
         ignore_index=True,
     )
 
-    team_switch = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    team_switch = engine._build_team_switch_causal_panel(10, "RS", 2024, expanded_support=False)
     teammate = engine._build_teammate_exposure_causal_panel(10, "RS", 2024, None)
 
     assert not team_switch.empty
@@ -2355,7 +2455,7 @@ def test_teammate_exit_away_context_uses_full_regular_season_roster(monkeypatch)
 
     monkeypatch.setattr(engine, "_bb_rating_for_season", mock_rating)
 
-    panel = engine._build_teammate_exit_causal_panel(10, "AWAY", 2022)
+    panel = engine._build_teammate_exit_causal_panel(10, "AWAY", 2022, expanded_support=False)
     focal = panel[panel["global_id"] == "FOCAL"]
 
     assert len(focal) == 1

@@ -1333,9 +1333,18 @@ class ChatScenarioEngine:
         }
 
     def _build_team_switch_causal_panel(
-        self, source_league, competition, through_season, *, include_in_progress_outcome: bool = False
+        self, source_league, competition, through_season, *,
+        include_in_progress_outcome: bool = False,
+        expanded_support: bool = True,
     ):
         """Build one latest valid transition per canonical player identity.
+
+        By default (``expanded_support``, shared by serving, persisted refreshes
+        and candidate validation) every eligible transition is kept, one row per
+        player and transition season, and only the two pre-outcome seasons t-2
+        and t-1 must be at the same team; the t-3 season, when present, only
+        feeds the pre-trend covariate. ``expanded_support=False`` restores the
+        strict one-row-per-player, three-stable-season panel.
 
         The default is completed-season-only and is used for persisted refreshes.
         An explicit chat-time request may separately evaluate the current season
@@ -1545,38 +1554,60 @@ class ChatScenarioEngine:
                 return np.nan
 
         records = []
+        rating_cache: dict[tuple[str, int], Any] = {}
+
+        def rated(global_id_value, year_value):
+            key = (str(global_id_value), int(year_value))
+            if key not in rating_cache:
+                rating_cache[key] = self._bb_rating_for_season(
+                    str(global_id_value), source_league, int(year_value), competition
+                )
+            return rating_cache[key]
+
         for global_id, group in frame.groupby("_global_id", sort=False):
             group = group.sort_values("_year", kind="stable").reset_index(drop=True)
             candidate_pairs = []
-            # Require four consecutive completed seasons t-3,t-2,t-1,t.
-            # The team must be stable through t-1. The t-3 -> t-2 BB-Rating
-            # delta is the pre-treatment adjustment covariate; the distinct
-            # t-2 -> t-1 delta is reserved for the placebo falsification test.
-            for idx in range(3, len(group)):
-                earlier = group.iloc[idx - 3]
+            # Strict panel: four consecutive completed seasons t-3,t-2,t-1,t
+            # with the team stable through t-1. Expanded validation panel: only
+            # t-2,t-1,t must be consecutive with t-2 and t-1 at the same team;
+            # t-3 is used for the pre-trend covariate when it exists and is
+            # otherwise left missing (the estimator adds a missingness flag).
+            # The t-3 -> t-2 BB-Rating delta is the pre-treatment adjustment
+            # covariate; the distinct t-2 -> t-1 delta is reserved for the
+            # placebo falsification test.
+            for idx in range(2 if expanded_support else 3, len(group)):
                 pre_before = group.iloc[idx - 2]
                 before = group.iloc[idx - 1]
                 after = group.iloc[idx]
-                year_earlier, year_pre, year_before, year_after = (
-                    int(earlier["_year"]), int(pre_before["_year"]),
-                    int(before["_year"]), int(after["_year"])
+                earlier = group.iloc[idx - 3] if idx >= 3 else None
+                year_pre, year_before, year_after = (
+                    int(pre_before["_year"]), int(before["_year"]), int(after["_year"])
                 )
                 if not (
-                    year_pre == year_earlier + 1
-                    and year_before == year_pre + 1
-                    and year_after == year_before + 1
+                    year_before == year_pre + 1 and year_after == year_before + 1
                 ):
                     continue
-                team_earlier = str(earlier.get("_team_key", "")).strip()
+                year_earlier = int(earlier["_year"]) if earlier is not None else None
+                if earlier is not None and year_pre != year_earlier + 1:
+                    if not expanded_support:
+                        continue
+                    earlier, year_earlier = None, None
+                if earlier is None and not expanded_support:
+                    continue
                 team_pre = str(pre_before.get("_team_key", "")).strip()
                 team_before = str(before.get("_team_key", "")).strip()
                 team_after = str(after.get("_team_key", "")).strip()
+                team_earlier = (
+                    str(earlier.get("_team_key", "")).strip() if earlier is not None else team_pre
+                )
                 if not all((team_earlier, team_pre, team_before, team_after)):
                     continue
                 # Local numeric IDs can change across source tables or seasons.
                 # Canonical team identity takes precedence so ID drift is not
                 # misclassified as a transfer or a break in the stable-team period.
-                if not (team_earlier == team_pre == team_before):
+                if not (team_pre == team_before):
+                    continue
+                if not expanded_support and not (team_earlier == team_pre == team_before):
                     continue
                 candidate_pairs.append((
                     before, after, year_before, year_after, team_before, team_after,
@@ -1617,113 +1648,121 @@ class ChatScenarioEngine:
                     ))
             if not candidate_pairs:
                 continue
-            # Only score the latest valid transition for each player. Calling
-            # the canonical rating engine for every historical pair would repeat
-            # expensive work while the estimator accepts one row per identity.
-            (
-                before, after, year_before, year_after, team_before, team_after,
-                year_earlier, year_pre, earlier, pre_before,
-            ) = candidate_pairs[-1]
-            bb_before = self._bb_rating_for_season(str(global_id), source_league, year_before, competition)
-            bb_after = self._bb_rating_for_season(str(global_id), source_league, year_after, competition)
-            if bb_before is None or bb_after is None:
-                continue
-            prior_older_bb = (
-                self._bb_rating_for_season(
-                    str(global_id), source_league, year_earlier, competition
+            # Score the latest transition that has canonical BB-Ratings for both
+            # baseline and outcome seasons. If the newest transition is unrated
+            # (e.g. too few minutes in the outcome season), fall back to the
+            # previous eligible one instead of discarding the player. The
+            # expanded validation panel keeps every rated transition.
+            selected_pairs = []
+            for pair in reversed(candidate_pairs):
+                pair_before = rated(global_id, pair[2])
+                if pair_before is None:
+                    continue
+                pair_after = rated(global_id, pair[3])
+                if pair_after is None:
+                    continue
+                selected_pairs.append((pair, pair_before, pair_after))
+                if not expanded_support:
+                    break
+            for selected_pair, bb_before, bb_after in selected_pairs:
+                (
+                    before, after, year_before, year_after, team_before, team_after,
+                    year_earlier, year_pre, earlier, pre_before,
+                ) = selected_pair
+                prior_older_bb = (
+                    rated(global_id, year_earlier) if year_earlier is not None else None
                 )
-                if year_earlier is not None else None
-            )
-            prior_pre_bb = self._bb_rating_for_season(
-                str(global_id), source_league, year_pre, competition
-            )
-            pretrend_delta = (
-                float(prior_pre_bb) - float(prior_older_bb)
-                if prior_pre_bb is not None and prior_older_bb is not None else np.nan
-            )
-            pretrend_placebo_delta = (
-                float(bb_before) - float(prior_pre_bb)
-                if prior_pre_bb is not None else np.nan
-            )
-            minutes = _finite(before.get("minutes_per_game"), np.nan)
-            usage = _ratio(before.get("usg_pct"), np.nan)
-            meta = meta_by_id.get(_nullable_int(before.get("player_id")), {}) if isinstance(meta_by_id, dict) else {}
-            role_value = next((
-                str(value).strip()
-                for value in (
-                    before.get("ruolo_combinato"),
-                    before.get("role"),
-                    before.get("position"),
-                    meta.get("position") if isinstance(meta, dict) else None,
-                )
-                if value is not None and not pd.isna(value) and str(value).strip()
-            ), "unknown")
-            records.append({
-                "global_id": str(global_id),
-                "league_key": str(self._league_key(source_league) or "").upper(),
-                "competition": normalize_competition(competition),
-                "transition_season": year_after,
-                "treatment": int(team_before != team_after),
-                "outcome": float(bb_after),
-                "baseline_bb_rating": float(bb_before),
-                "games_played_pre": _finite(before.get("games_played"), np.nan),
-                "games_played_outcome": _finite(after.get("games_played"), np.nan),
-                "pretrend_delta_bb_rating": pretrend_delta,
-                "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
-                "team_pre_id": team_before,
-                "team_post_id": team_after,
-                "minutes_pre": minutes,
-                "usage_pre": usage,
-                "age_pre": player_age(before, _nullable_int(before.get("player_id")), year_before),
-                "team_strength_pre": team_strength(team_before, year_before),
-                "team_context_pre": team_context(team_before, year_before),
-                "team_context_post": team_context(team_after, year_after),
-                "team_context_delta": (
-                    team_context(team_after, year_after) - team_context(team_before, year_before)
-                    if math.isfinite(_finite(team_context(team_before, year_before), np.nan))
-                    and math.isfinite(_finite(team_context(team_after, year_after), np.nan))
-                    else np.nan
-                ),
-                # Context-treatment exposure is measured before the outcome
-                # window: the relative team-context change from t-2 to t-1.
-                "team_context_change_before_outcome": (
-                    team_context(team_before, year_before) - team_context(team_pre, year_pre)
-                    if math.isfinite(_finite(team_context(team_pre, year_pre), np.nan))
-                    and math.isfinite(_finite(team_context(team_before, year_before), np.nan))
-                    else np.nan
-                ),
-                "team_changed": bool(team_before != team_after),
-                "context_baseline_season": int(year_pre),
-                "context_outcome_season": int(year_after),
-                "context_baseline_bb_rating": (
-                    float(prior_pre_bb) if prior_pre_bb is not None else np.nan
-                ),
-                "context_outcome": float(bb_after),
-                "context_minutes_pre": _finite(pre_before.get("minutes_per_game"), np.nan),
-                "context_usage_pre": _ratio(pre_before.get("usg_pct"), np.nan),
-                "context_age_pre": player_age(pre_before, _nullable_int(pre_before.get("player_id")), year_pre),
-                "context_team_strength_pre": team_strength(team_pre, year_pre),
-                "context_pretrend_placebo_delta_bb_rating": (
+                prior_pre_bb = rated(global_id, year_pre)
+                pretrend_delta = (
                     float(prior_pre_bb) - float(prior_older_bb)
                     if prior_pre_bb is not None and prior_older_bb is not None else np.nan
-                ),
-                "context_team_pre_id": team_pre,
-                "context_team_post_id": team_before,
-                "context_role_pre": next((
+                )
+                pretrend_placebo_delta = (
+                    float(bb_before) - float(prior_pre_bb)
+                    if prior_pre_bb is not None else np.nan
+                )
+                minutes = _finite(before.get("minutes_per_game"), np.nan)
+                usage = _ratio(before.get("usg_pct"), np.nan)
+                meta = meta_by_id.get(_nullable_int(before.get("player_id")), {}) if isinstance(meta_by_id, dict) else {}
+                role_value = next((
                     str(value).strip()
                     for value in (
-                        pre_before.get("ruolo_combinato"), pre_before.get("role"),
-                        pre_before.get("position"),
-                        meta_by_id.get(_nullable_int(pre_before.get("player_id")), {}).get("position"),
+                        before.get("ruolo_combinato"),
+                        before.get("role"),
+                        before.get("position"),
+                        meta.get("position") if isinstance(meta, dict) else None,
                     )
                     if value is not None and not pd.isna(value) and str(value).strip()
-                ), "unknown"),
-                "role_pre": role_value,
-            })
+                ), "unknown")
+                records.append({
+                    "global_id": str(global_id),
+                    "league_key": str(self._league_key(source_league) or "").upper(),
+                    "competition": normalize_competition(competition),
+                    "transition_season": year_after,
+                    "treatment": int(team_before != team_after),
+                    "outcome": float(bb_after),
+                    "baseline_bb_rating": float(bb_before),
+                    "games_played_pre": _finite(before.get("games_played"), np.nan),
+                    "games_played_outcome": _finite(after.get("games_played"), np.nan),
+                    "pretrend_delta_bb_rating": pretrend_delta,
+                    "pretrend_placebo_delta_bb_rating": pretrend_placebo_delta,
+                    "team_pre_id": team_before,
+                    "team_post_id": team_after,
+                    "minutes_pre": minutes,
+                    "usage_pre": usage,
+                    "age_pre": player_age(before, _nullable_int(before.get("player_id")), year_before),
+                    "team_strength_pre": team_strength(team_before, year_before),
+                    "team_context_pre": team_context(team_before, year_before),
+                    "team_context_post": team_context(team_after, year_after),
+                    "team_context_delta": (
+                        team_context(team_after, year_after) - team_context(team_before, year_before)
+                        if math.isfinite(_finite(team_context(team_before, year_before), np.nan))
+                        and math.isfinite(_finite(team_context(team_after, year_after), np.nan))
+                        else np.nan
+                    ),
+                    # Context-treatment exposure is measured before the outcome
+                    # window: the relative team-context change from t-2 to t-1.
+                    "team_context_change_before_outcome": (
+                        team_context(team_before, year_before) - team_context(team_pre, year_pre)
+                        if math.isfinite(_finite(team_context(team_pre, year_pre), np.nan))
+                        and math.isfinite(_finite(team_context(team_before, year_before), np.nan))
+                        else np.nan
+                    ),
+                    "team_changed": bool(team_before != team_after),
+                    "context_baseline_season": int(year_pre),
+                    "context_outcome_season": int(year_after),
+                    "context_baseline_bb_rating": (
+                        float(prior_pre_bb) if prior_pre_bb is not None else np.nan
+                    ),
+                    "context_outcome": float(bb_after),
+                    "context_minutes_pre": _finite(pre_before.get("minutes_per_game"), np.nan),
+                    "context_usage_pre": _ratio(pre_before.get("usg_pct"), np.nan),
+                    "context_age_pre": player_age(pre_before, _nullable_int(pre_before.get("player_id")), year_pre),
+                    "context_team_strength_pre": team_strength(team_pre, year_pre),
+                    "context_pretrend_placebo_delta_bb_rating": (
+                        float(prior_pre_bb) - float(prior_older_bb)
+                        if prior_pre_bb is not None and prior_older_bb is not None else np.nan
+                    ),
+                    "context_team_pre_id": team_pre,
+                    "context_team_post_id": team_before,
+                    "context_role_pre": next((
+                        str(value).strip()
+                        for value in (
+                            pre_before.get("ruolo_combinato"), pre_before.get("role"),
+                            pre_before.get("position"),
+                            meta_by_id.get(_nullable_int(pre_before.get("player_id")), {}).get("position"),
+                        )
+                        if value is not None and not pd.isna(value) and str(value).strip()
+                    ), "unknown"),
+                    "role_pre": role_value,
+                })
         if not records:
             return empty
         panel = pd.DataFrame(records).sort_values(["global_id", "transition_season"], kind="stable")
-        panel = panel.drop_duplicates("global_id", keep="last").reset_index(drop=True)
+        panel = panel.drop_duplicates(
+            ["global_id", "transition_season"] if expanded_support else "global_id",
+            keep="last",
+        ).reset_index(drop=True)
         return panel
 
     def refresh_team_switch_causal_panel(
@@ -2005,16 +2044,34 @@ class ChatScenarioEngine:
             ]
             if not pairs:
                 continue
-            before, after = pairs[-1]
+            # Use the latest adjacent-season pair with a team on the outcome row
+            # and canonical BB-Ratings at both ends; an unrated latest season
+            # falls back to the previous pair instead of dropping the player.
+            selected_pair = None
+            for candidate_before, candidate_after in reversed(pairs):
+                candidate_team = _nullable_int(candidate_after.get("_team_int"))
+                candidate_key = str(candidate_after.get("_team_key", "")).strip()
+                if candidate_team is None or not candidate_key:
+                    continue
+                candidate_baseline = self._bb_rating_for_season(
+                    focal_global_id, source_league, int(candidate_before["_year"]), competition
+                )
+                if candidate_baseline is None:
+                    continue
+                candidate_outcome = self._bb_rating_for_season(
+                    focal_global_id, source_league, int(candidate_after["_year"]), competition
+                )
+                if candidate_outcome is None:
+                    continue
+                selected_pair = (
+                    candidate_before, candidate_after, candidate_team, candidate_key,
+                    candidate_baseline, candidate_outcome,
+                )
+                break
+            if selected_pair is None:
+                continue
+            before, after, team_after, team_after_key, baseline, outcome = selected_pair
             before_year, after_year = int(before["_year"]), int(after["_year"])
-            team_after = _nullable_int(after.get("_team_int"))
-            team_after_key = str(after.get("_team_key", "")).strip()
-            if team_after is None or not team_after_key:
-                continue
-            baseline = self._bb_rating_for_season(focal_global_id, source_league, before_year, competition)
-            outcome = self._bb_rating_for_season(focal_global_id, source_league, after_year, competition)
-            if baseline is None or outcome is None:
-                continue
 
             focal_id = _nullable_int(before.get("player_id"))
             meta = meta_by_id.get(focal_id, {})
@@ -2176,7 +2233,8 @@ class ChatScenarioEngine:
 
 
     def _build_teammate_exit_causal_panel(
-        self, source_league, competition, through_season
+        self, source_league, competition, through_season, *,
+        expanded_support: bool = True,
     ) -> pd.DataFrame:
         """Build isolated teammate-exit cohorts on the four-season causal panel.
 
@@ -2187,19 +2245,26 @@ class ChatScenarioEngine:
         stable focal-team seasons and measures a different t-1 -> t -> t+1 design.
         """
         empty = pd.DataFrame()
+
+        def _early_empty(stage):
+            early = pd.DataFrame()
+            early.attrs["diagnostics"] = {"early_exit_stage": stage}
+            return early
+
         base_panel = self._build_team_switch_causal_panel(
-            source_league, competition, through_season
+            source_league, competition, through_season,
+            expanded_support=expanded_support,
         )
         if not isinstance(base_panel, pd.DataFrame) or base_panel.empty:
-            return empty
+            return _early_empty("team_switch_base_panel_empty")
 
         frame = self.data.get("player_stats", pd.DataFrame()).copy()
         players_frame = self.data.get("players", pd.DataFrame()).copy()
         if frame.empty or players_frame.empty:
-            return empty
+            return _early_empty("player_stats_or_players_frame_empty")
         required_stats = {"player_id", "season", "league_id", "competition", "team_id"}
         if not required_stats.issubset(frame.columns) or not {"id", "global_id"}.issubset(players_frame.columns):
-            return empty
+            return _early_empty("required_player_or_stat_columns_missing")
 
         league_id = _nullable_int(source_league)
         competition_key = normalize_competition(competition)
@@ -2221,7 +2286,7 @@ class ChatScenarioEngine:
             & (frame["_year"] <= cutoff)
         ].copy()
         if frame.empty:
-            return empty
+            return _early_empty("no_player_stats_in_roster_window")
 
         canonical = players_frame[["id", "global_id"] + [
             column for column in ("birth_date", "age", "position")
@@ -2247,7 +2312,7 @@ class ChatScenarioEngine:
         frame["_team_int"] = frame["team_id"].map(_nullable_int)
         frame = frame[frame["_global_id"].ne("") & frame["_team_int"].notna()].copy()
         if frame.empty:
-            return empty
+            return _early_empty("no_canonical_player_identity")
 
         def normalize_team_global(value):
             if value is None or pd.isna(value):
@@ -2290,7 +2355,7 @@ class ChatScenarioEngine:
             frame = frame.sort_values(["_global_id", "_year"], kind="stable")
         frame = frame.drop_duplicates(["_global_id", "_year"], keep="last").copy()
         if frame.empty:
-            return empty
+            return _early_empty("no_rows_with_team_identity")
 
         player_rows_by_global_year = {
             (str(row["_global_id"]), int(row["_year"])): row
@@ -2509,7 +2574,10 @@ class ChatScenarioEngine:
         else:
             result = pd.DataFrame(records).sort_values(
                 ["global_id", "transition_season"], kind="stable"
-            ).drop_duplicates("global_id", keep="last").reset_index(drop=True)
+            ).drop_duplicates(
+                ["global_id", "transition_season"] if expanded_support else "global_id",
+                keep="last",
+            ).reset_index(drop=True)
         result.attrs["diagnostics"] = diagnostics
         return result
 
