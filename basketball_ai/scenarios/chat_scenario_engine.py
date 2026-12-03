@@ -1617,17 +1617,33 @@ class ChatScenarioEngine:
                     ))
             if not candidate_pairs:
                 continue
-            # Only score the latest valid transition for each player. Calling
-            # the canonical rating engine for every historical pair would repeat
-            # expensive work while the estimator accepts one row per identity.
+            # Score the latest transition that has canonical BB-Ratings for both
+            # baseline and outcome seasons. If the newest transition is unrated
+            # (e.g. too few minutes in the outcome season), fall back to the
+            # previous eligible one instead of discarding the player: otherwise
+            # the cohort silently loses rows and strict support gates become
+            # unreachable. Pairs are scored newest-first to stop at the first hit.
+            selected_pair = None
+            bb_before = bb_after = None
+            for pair in reversed(candidate_pairs):
+                pair_before = self._bb_rating_for_season(
+                    str(global_id), source_league, pair[2], competition
+                )
+                if pair_before is None:
+                    continue
+                pair_after = self._bb_rating_for_season(
+                    str(global_id), source_league, pair[3], competition
+                )
+                if pair_after is None:
+                    continue
+                selected_pair, bb_before, bb_after = pair, pair_before, pair_after
+                break
+            if selected_pair is None:
+                continue
             (
                 before, after, year_before, year_after, team_before, team_after,
                 year_earlier, year_pre, earlier, pre_before,
-            ) = candidate_pairs[-1]
-            bb_before = self._bb_rating_for_season(str(global_id), source_league, year_before, competition)
-            bb_after = self._bb_rating_for_season(str(global_id), source_league, year_after, competition)
-            if bb_before is None or bb_after is None:
-                continue
+            ) = selected_pair
             prior_older_bb = (
                 self._bb_rating_for_season(
                     str(global_id), source_league, year_earlier, competition

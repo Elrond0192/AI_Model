@@ -1016,6 +1016,52 @@ def test_team_switch_causal_panel_carries_pretrend_delta_and_team_cluster_ids():
     assert panel["context_pretrend_placebo_delta_bb_rating"].notna().any()
 
 
+def test_team_switch_panel_falls_back_to_previous_rated_transition():
+    """A player whose latest transition is unrated must not vanish from the panel."""
+    engine = _engine()
+    data = engine.data
+    data["players"]["global_id"] = data["players"]["id"].map(
+        lambda value: f"PLAYER-{int(value)}"
+    )
+    base = data["player_stats"][data["player_stats"]["season"].astype(int) == 2023].copy()
+    extra = []
+    for year in (2020, 2021, 2022):
+        rows = base.copy()
+        rows["season"] = year
+        extra.append(rows)
+    data["player_stats"] = pd.concat([data["player_stats"], *extra], ignore_index=True)
+    team_rows = data["team_season_stats"][
+        data["team_season_stats"]["season"].astype(int) == 2023
+    ].copy()
+    extra_teams = []
+    for year in (2020, 2021, 2022):
+        rows = team_rows.copy()
+        rows["season"] = year
+        extra_teams.append(rows)
+    data["team_season_stats"] = pd.concat(
+        [data["team_season_stats"], *extra_teams], ignore_index=True
+    )
+
+    full = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    assert not full.empty
+    target = str(full.iloc[0]["global_id"])
+    assert int(full.iloc[0]["transition_season"]) == 2024
+
+    original = engine._bb_rating_for_season
+
+    def missing_latest(global_id, league_id, season, competition):
+        if str(global_id) == target and int(season) == 2024:
+            return None
+        return original(global_id, league_id, season, competition)
+
+    engine._bb_rating_for_season = missing_latest
+    panel = engine._build_team_switch_causal_panel(10, "RS", 2024)
+    row = panel[panel["global_id"] == target]
+    assert len(row) == 1
+    assert int(row.iloc[0]["transition_season"]) == 2023
+    assert len(panel) == len(full)
+
+
 def test_team_switch_panel_uses_canonical_team_identity_when_local_ids_drift():
     engine = _engine()
     data = engine.data
