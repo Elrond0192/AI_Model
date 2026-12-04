@@ -2619,6 +2619,11 @@ def test_teammate_exit_panel_judges_turnover_on_the_rotation_not_the_whole_roste
     assert control.iloc[0]["roster_departed_teammates"] == 0 and control.iloc[0]["roster_new_teammates"] == 0
     assert len(treated) == 1 and treated.iloc[0]["treatment"] == 1
     assert treated.iloc[0]["roster_departed_teammates"] == 1 and treated.iloc[0]["roster_new_teammates"] == 0
+    # Continuous doses: minutes share of the departed rotation player x BB-Rating(t-1)/100.
+    star_rating = 60 + 2 + (local["STAR"] % 3)
+    assert abs(treated.iloc[0]["exit_dose"] - (1 / 7) * star_rating / 100) < 1e-9
+    assert control.iloc[0]["exit_dose"] == 0.0 and control.iloc[0]["arrival_dose"] == 0.0
+    assert treated.iloc[0]["exit_dose_unrated_share"] == 0.0
     diagnostics = panel.attrs["diagnostics"]
     assert diagnostics["mixed_join_exit_rows"] == 7 and "top 9 by minutes" in diagnostics["rotation_rule"]
 
@@ -2627,6 +2632,7 @@ def test_teammate_exit_panel_judges_turnover_on_the_rotation_not_the_whole_roste
     mixed = expanded[(expanded["global_id"] == "FC") & (expanded["transition_season"] == 2022)]
     assert len(mixed) == 1
     assert mixed.iloc[0]["roster_departed_teammates"] == 2 and mixed.iloc[0]["roster_new_teammates"] == 1
+    assert mixed.iloc[0]["exit_dose"] > 0 and mixed.iloc[0]["arrival_dose"] > 0
     from basketball_ai.scenarios.causal_attribution import classify_exit_transitions, roster_change_thresholds
     thresholds = roster_change_thresholds(
         {"treated_min_departures": 2, "control_max_departures": 1, "maximum_concurrent_arrivals": 1},

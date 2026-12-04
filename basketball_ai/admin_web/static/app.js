@@ -582,6 +582,7 @@ async function renderModelReleases(){
         diagnosticReasons('Contesto squadra',contextDecline.diagnostic_reason_counts)+
         diagnosticReasons('Uscita compagni',teammateExit.diagnostic_reason_counts)+
         diagnosticReasons('Builder uscite',teammateExit.builder_diagnostic_totals&&Object.fromEntries(Object.entries(teammateExit.builder_diagnostic_totals).map(([k,v])=>[k,typeof v==='object'?JSON.stringify(v):v])))+
+        doseResponseMarkup(validation.roster_dose_response)+
         dataFunnelMarkup(validation.data_funnel);
     }
     if(causalModelTrainButton){
@@ -1231,6 +1232,18 @@ async function scRunPreview(){
 }
 function scDrawAll(){scDrawMeta();scDrawScope();scDrawParams();scDrawHistory();scDrawCalibForm();scDrawCalib();scDrawPreviewForm();}
 function scReset(){SC.draft={global:scClone(SC.ov.config.global),overrides:scClone(SC.ov.config.overrides)};if(SC.scope!=='global'&&!SC.draft.overrides[SC.scope])SC.scope='global';scDrawAll();scPollCalibration();}
+function doseResponseMarkup(report){
+  if(!report||!Array.isArray(report.contexts)||!report.contexts.length)return '';
+  const fmt=(v)=>v===null||v===undefined?'—':String(v);
+  const cell=(e)=>{
+    if(!e)return '—';
+    if(!e.available)return '<span class="microcopy">'+esc(e.reason||'non disponibile')+'</span>';
+    const ci=e.confidence_interval_95||[];
+    return esc(fmt(e.effect_per_0_10_dose_bb_rating_points))+' ['+esc(fmt(ci[0]))+'; '+esc(fmt(ci[1]))+']'+(e.ci_excludes_zero?' ●':'')+(e.linearity_flag?' ⚠':'');
+  };
+  const sum=(label,s)=>s&&s.available?'<div class="summary-row"><span>'+esc(label)+'</span><strong>'+esc(fmt(s.effect_per_0_10_dose_bb_rating_points))+' ['+esc(fmt((s.confidence_interval_95||[])[0]))+'; '+esc(fmt((s.confidence_interval_95||[])[1]))+'] · '+esc(String(s.contexts))+' contesti · I² '+esc(fmt(s.heterogeneity_i2))+'</strong></div>':'<div class="summary-row"><span>'+esc(label)+'</span><strong>non disponibile</strong></div>';
+  return '<div class="job-message"><strong>Dose-risposta (informativa, non blocca la promozione)</strong>: effetto sul cambio di BB-Rating per +0.10 di dose; ● = IC95% esclude lo zero, ⚠ = relazione non lineare.</div><div class="summary-list">'+sum('Uscite (sintesi)',report.summary_exit)+sum('Arrivi (sintesi)',report.summary_arrival)+'</div><div class="table-shell"><table><thead><tr><th>Lega · competizione</th><th>Uscite</th><th>Arrivi</th><th>Righe / squadre</th></tr></thead><tbody>'+report.contexts.map(c=>'<tr><td>'+esc((c.league_key||'')+' · '+(c.competition||''))+'</td><td>'+cell(c.exit_dose)+'</td><td>'+cell(c.arrival_dose)+'</td><td>'+esc(fmt(c.exit_dose&&c.exit_dose.rows)+' / '+fmt(c.exit_dose&&c.exit_dose.team_clusters))+'</td></tr>').join('')+'</tbody></table></div>';
+}
 function dataFunnelMarkup(funnels){
   if(!Array.isArray(funnels)||!funnels.length)return '';
   const cols=[['player_season_rows','Righe giocatore-stagione'],['with_canonical_identity','Con identità'],['with_at_least_10_games','≥10 partite'],['with_usable_bb_rating','Con BB-Rating'],['rated_in_two_consecutive_seasons','2 stagioni consecutive'],['rated_in_three_consecutive_seasons','3 consecutive'],['rated_in_four_consecutive_seasons','4 consecutive'],['team_switch_transitions','Cambi squadra'],['stable_team_transitions','Squadra stabile']];

@@ -392,3 +392,13 @@ BB-Rating, two / three / four consecutive rated seasons (transition, placebo and
 covariate), team switches, stable-team transitions and distinct source/destination teams. It
 explains where a context loses support; it never changes a gate. The admin job panel shows it
 under the diagnostics.
+
+## Dose-response estimand for teammate exits and arrivals (informational)
+
+The binary exit arms discard how large a roster change is. In parallel, validation estimates a continuous-exposure effect that uses every stable-team transition:
+
+- **Dose.** `exit_dose` is the sum, over rotation players who left the focal player's team, of their share of the rotation minutes (focal player excluded, season t-1) multiplied by their BB-Rating at t-1 divided by 100. `arrival_dose` is the analogue for rotation players new to the team in season t, valued with their t-1 BB-Rating in the same league and competition. The share of dose that could not be rated is stored (`*_dose_unrated_share`).
+- **Model.** Per league and competition, at the latest validation cutoff: OLS of BB-Rating(t+1) minus BB-Rating(t-1) on the dose, the competing dose, baseline covariates (baseline rating, minutes, usage, age, team strength, roster quality and complementarity, pre-trend with a missing flag), role and season effects. The reported effect is per +0.10 dose.
+- **Inference.** Team-clustered CR1 standard errors, widened with the wild bootstrap-t used elsewhere when there are 6 to 9 teams, and never narrower than the player-clustered standard error. Not evaluated below 60 rows, 20 positive-dose rows, 6 teams or a dose standard deviation of 0.02.
+- **Checks.** A quadratic term flags non-linearity; descriptive means for zero, low and high dose; sign agreement with the binary exit ATT; inverse-variance summary across contexts with heterogeneity I². Nuisance models are not pooled.
+- **Status.** `role: informational_not_a_gate`. It never changes `gate_failures` or promotion. Whether it should replace the binary arms for exits and arrivals is a decision for a later protocol version, after comparison on real data.

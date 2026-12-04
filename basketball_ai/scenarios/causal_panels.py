@@ -1280,10 +1280,10 @@ class CausalPanelBuilderMixin:
                 "role_coverage": float(np.clip(entropy / math.log(3.0), 0.0, 1.0)),
             }
 
-        rotation_cache: dict[tuple[str, int], frozenset[str]] = {}
+        rotation_cache: dict[tuple[str, int], dict[str, float]] = {}
 
-        def rotation_members(team_key: str, year: int, focal_id: str) -> set[str]:
-            """Top rotation players (games and minutes thresholds) of a team-season."""
+        def rotation_minutes(team_key: str, year: int) -> dict[str, float]:
+            """Top rotation players (games and minutes thresholds) with minutes per game."""
             cache_key = (str(team_key), int(year))
             if cache_key not in rotation_cache:
                 ranked = []
@@ -1294,8 +1294,44 @@ class CausalPanelBuilderMixin:
                     if games >= TEAMMATE_EXIT_ROTATION_MIN_GAMES and minutes >= TEAMMATE_EXIT_ROTATION_MIN_MINUTES:
                         ranked.append((minutes, str(member)))
                 ranked.sort(reverse=True)
-                rotation_cache[cache_key] = frozenset(m for _, m in ranked[:TEAMMATE_EXIT_ROTATION_SIZE])
-            return set(rotation_cache[cache_key]) - {str(focal_id)}
+                rotation_cache[cache_key] = {m: float(mins) for mins, m in ranked[:TEAMMATE_EXIT_ROTATION_SIZE]}
+            return rotation_cache[cache_key]
+
+        def rotation_members(team_key: str, year: int, focal_id: str) -> set[str]:
+            return set(rotation_minutes(team_key, year)) - {str(focal_id)}
+
+        def member_rating(member_id: str, year: int):
+            cache_key = (str(member_id), int(year))
+            if cache_key not in rating_cache:
+                try:
+                    rating_cache[cache_key] = self._bb_rating_outcome_for_season(
+                        str(member_id), source_league, int(year), roster_competition
+                    )
+                except (ValueError, KeyError, TypeError, RuntimeError):
+                    rating_cache[cache_key] = None
+            return rating_cache[cache_key]
+
+        def roster_dose(team_key: str, year: int, members: set[str], focal_id: str, rating_year: int):
+            """Minutes-share x BB-Rating/100 of ``members`` within a rotation.
+
+            The share is taken over the whole rotation minutes (focal excluded),
+            ratings come from ``rating_year`` (strictly before the outcome).
+            Returns (dose, unrated_share).
+            """
+            minutes = {m: v for m, v in rotation_minutes(team_key, year).items() if m != str(focal_id)}
+            total = float(sum(minutes.values()))
+            if total <= 0 or not members:
+                return 0.0, 0.0
+            dose = 0.0
+            unrated = 0.0
+            for member in members:
+                share = minutes.get(member, 0.0) / total
+                rating = member_rating(member, rating_year)
+                if rating is None:
+                    unrated += share
+                else:
+                    dose += share * float(rating) / 100.0
+            return float(dose), float(unrated)
 
         diagnostics = {
             "rotation_rule": (
@@ -1364,6 +1400,12 @@ class CausalPanelBuilderMixin:
                 if not expanded_support:
                     continue
             treatment = 1 if departed else 0
+            exit_dose, exit_unrated = roster_dose(
+                team_before, exposure_year, departed, focal_id, exposure_year
+            )
+            arrival_dose, arrival_unrated = roster_dose(
+                team_after, int(transition_year), arrived, focal_id, exposure_year
+            )
 
             baseline_metrics = baseline_roster_metrics(
                 baseline_team, baseline_year, focal_id
@@ -1406,6 +1448,10 @@ class CausalPanelBuilderMixin:
                 "roster_complementarity_pre": float(baseline_metrics["role_coverage"]),
                 "roster_departed_teammates": int(len(departed)),
                 "roster_new_teammates": int(len(arrived)),
+                "exit_dose": exit_dose,
+                "exit_dose_unrated_share": exit_unrated,
+                "arrival_dose": arrival_dose,
+                "arrival_dose_unrated_share": arrival_unrated,
                 "roster_baseline_season": int(baseline_year),
                 "roster_exposure_season": int(exposure_year),
                 "roster_outcome_season": int(transition_year),

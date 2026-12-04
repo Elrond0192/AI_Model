@@ -1161,6 +1161,184 @@ def estimate_teammate_exit_att(
 
 
 
+DOSE_RESPONSE_MIN_ROWS = 60
+DOSE_RESPONSE_MIN_POSITIVE = 20
+DOSE_RESPONSE_MIN_DOSE_SD = 0.02
+DOSE_RESPONSE_UNIT = 0.10
+_DOSE_COVARIATES = (
+    "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre", "team_strength_pre",
+    "roster_quality_pre", "roster_complementarity_pre",
+)
+
+
+def _cluster_ols_dose(
+    design: np.ndarray, y: np.ndarray, column: int, teams: np.ndarray, players: np.ndarray,
+) -> dict[str, Any]:
+    """OLS coefficient of ``column`` with team-cluster (few-cluster aware) and player-cluster SE."""
+    n, k = design.shape
+    bread = np.linalg.pinv(design.T @ design)
+    beta = bread @ design.T @ y
+    resid = y - design @ beta
+    row_scores = (design @ bread[:, column]) * resid  # influence of each row on beta[column]
+
+    def cluster_scores(labels: np.ndarray) -> np.ndarray:
+        return pd.Series(row_scores).groupby(pd.Series(labels).astype(str).to_numpy()).sum().to_numpy(dtype=float)
+
+    team_scores = cluster_scores(teams)
+    groups = int(len(team_scores))
+    dof_adjust = (n - 1.0) / max(n - k, 1.0)
+    se = math.inf
+    method = "unavailable"
+    if groups >= 2:
+        cr1 = math.sqrt(groups / (groups - 1.0) * dof_adjust * float(np.square(team_scores).sum()))
+        if groups >= ASYMPTOTIC_TEAM_CLUSTERS:
+            se, method = cr1, "team_cluster_cr1"
+        else:
+            se, method = cr1 * few_cluster_critical_value(team_scores) / 1.96, "team_cluster_wild_bootstrap_t"
+    player_scores = cluster_scores(players)
+    if 1 < len(player_scores) < n:
+        k_players = len(player_scores)
+        player_se = math.sqrt(k_players / (k_players - 1.0) * dof_adjust * float(np.square(player_scores).sum()))
+        if player_se > se:
+            se, method = player_se, method + "+player_cluster_max"
+    return {"beta": float(beta[column]), "se": float(se), "teams": groups, "method": method,
+            "residual": resid, "beta_all": beta}
+
+
+def estimate_roster_dose_response(
+    panel: pd.DataFrame, *, dose: str, other_dose: str | None = None,
+) -> dict[str, Any]:
+    """Continuous-exposure (dose-response) effect of a roster change on the focal BB-Rating change.
+
+    Informational estimand that runs alongside the binary treated/control arms: the
+    outcome is ``outcome - baseline_bb_rating`` regressed on the dose with baseline
+    covariates, the competing dose, role and season effects. The effect is reported
+    per +0.10 dose (e.g. a rotation player with 20% of rotation minutes and BB-Rating 50).
+    It is not a gate and not a player-specific effect.
+    """
+    needed = {"global_id", "outcome", "baseline_bb_rating", "team_pre_id", "transition_season", dose}
+    if not isinstance(panel, pd.DataFrame) or panel.empty or not needed.issubset(panel.columns):
+        return {"available": False, "reason": "dose_panel_missing_columns", "rows": 0}
+    frame = panel.copy()
+    for column in ("outcome", "baseline_bb_rating", dose):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.dropna(subset=["outcome", "baseline_bb_rating", dose, "team_pre_id"])
+    frame = frame.drop_duplicates(["global_id", "transition_season"], keep="last").reset_index(drop=True)
+    rows = int(len(frame))
+    values = frame[dose].to_numpy(dtype=float)
+    positive = int((values > 0).sum())
+    dose_sd = float(np.std(values)) if rows else 0.0
+    reasons = []
+    if rows < DOSE_RESPONSE_MIN_ROWS:
+        reasons.append("rows_below_%d" % DOSE_RESPONSE_MIN_ROWS)
+    if positive < DOSE_RESPONSE_MIN_POSITIVE:
+        reasons.append("positive_dose_rows_below_%d" % DOSE_RESPONSE_MIN_POSITIVE)
+    if dose_sd < DOSE_RESPONSE_MIN_DOSE_SD:
+        reasons.append("dose_variation_below_%.2f" % DOSE_RESPONSE_MIN_DOSE_SD)
+    teams = frame["team_pre_id"].astype(str).to_numpy() if rows else np.array([])
+    team_count = int(len(set(teams))) if rows else 0
+    if team_count < MINIMUM_TEAM_CLUSTERS:
+        reasons.append("team_clusters_below_%d" % MINIMUM_TEAM_CLUSTERS)
+    base = {"rows": rows, "positive_dose_rows": positive, "team_clusters": team_count,
+            "dose_sd": round(dose_sd, 4), "unit_dose_increase": DOSE_RESPONSE_UNIT}
+    if reasons:
+        return {"available": False, "reason": ",".join(reasons), **base}
+
+    columns: list[np.ndarray] = [np.ones(rows), values]
+    if other_dose and other_dose in frame.columns:
+        columns.append(pd.to_numeric(frame[other_dose], errors="coerce").fillna(0.0).to_numpy(dtype=float))
+    for name in _DOSE_COVARIATES:
+        if name not in frame.columns:
+            continue
+        col = pd.to_numeric(frame[name], errors="coerce")
+        fill = float(col.median()) if col.notna().any() else 0.0
+        col = col.fillna(fill).to_numpy(dtype=float)
+        std = float(np.std(col))
+        if std > 1e-9:
+            columns.append((col - float(np.mean(col))) / std)
+    if "pretrend_delta_bb_rating" in frame.columns:
+        pre = pd.to_numeric(frame["pretrend_delta_bb_rating"], errors="coerce")
+        missing = pre.isna().to_numpy(dtype=float)
+        pre_filled = pre.fillna(0.0).to_numpy(dtype=float)
+        std = float(np.std(pre_filled))
+        if std > 1e-9:
+            columns.append(pre_filled / std)
+        if 0 < missing.sum() < rows:
+            columns.append(missing)
+    for column_name, prefix in (("role_pre", "role"), ("transition_season", "season")):
+        if column_name not in frame.columns:
+            continue
+        dummies = pd.get_dummies(frame[column_name].astype(str), prefix=prefix, drop_first=True, dtype=float)
+        for dummy in dummies.columns:
+            if float(dummies[dummy].std()) > 0:
+                columns.append(dummies[dummy].to_numpy(dtype=float))
+    design = np.column_stack(columns)
+    y = frame["outcome"].to_numpy(dtype=float) - frame["baseline_bb_rating"].to_numpy(dtype=float)
+    players = frame["global_id"].astype(str).to_numpy()
+    fit = _cluster_ols_dose(design, y, 1, teams, players)
+    if not math.isfinite(fit["se"]):
+        return {"available": False, "reason": "dose_standard_error_unavailable", **base}
+    unit = DOSE_RESPONSE_UNIT
+    effect = unit * fit["beta"]
+    half = 1.96 * unit * fit["se"]
+
+    # Linearity check: does a quadratic term add anything (cluster-robust t)?
+    centred = values - float(np.mean(values))
+    quad = _cluster_ols_dose(np.column_stack([design, centred ** 2]), y, design.shape[1], teams, players)
+    quad_t = quad["beta"] / quad["se"] if math.isfinite(quad["se"]) and quad["se"] > 0 else None
+
+    positives = values[values > 0]
+    cut = float(np.median(positives))
+    change = y
+    groups = [
+        ("zero", values <= 0), ("low", (values > 0) & (values <= cut)), ("high", values > cut),
+    ]
+    descriptive = [{
+        "group": name, "rows": int(mask.sum()),
+        "mean_bb_rating_change": round(float(change[mask].mean()), 3) if mask.any() else None,
+        "mean_dose": round(float(values[mask].mean()), 4) if mask.any() else None,
+    } for name, mask in groups]
+    return {
+        "available": True, "reason": None, **base,
+        "effect_per_0_10_dose_bb_rating_points": round(float(effect), 4),
+        "confidence_interval_95": [round(float(effect - half), 4), round(float(effect + half), 4)],
+        "ci_excludes_zero": bool(effect - half > 0 or effect + half < 0),
+        "standard_error_method": fit["method"],
+        "dose_quantiles": {
+            f"p{int(q * 100)}": round(float(np.quantile(values, q)), 4) for q in (0.5, 0.75, 0.9, 1.0)
+        },
+        "quadratic_term_t": None if quad_t is None else round(float(quad_t), 3),
+        "linearity_flag": bool(quad_t is not None and abs(quad_t) > 2.0),
+        "descriptive_groups": descriptive,
+    }
+
+
+def summarise_dose_response(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Inverse-variance summary of per-context dose-response estimates (nuisance models not pooled)."""
+    usable = [
+        r for r in results
+        if r.get("available") and r.get("confidence_interval_95")
+    ]
+    if not usable:
+        return {"available": False, "contexts": 0}
+    effects = np.array([r["effect_per_0_10_dose_bb_rating_points"] for r in usable], dtype=float)
+    ses = np.array([(r["confidence_interval_95"][1] - r["confidence_interval_95"][0]) / (2 * 1.96) for r in usable])
+    ses = np.where(ses > 1e-9, ses, 1e-9)
+    weights = 1.0 / ses ** 2
+    pooled = float(np.sum(weights * effects) / weights.sum())
+    pooled_se = float(math.sqrt(1.0 / weights.sum()))
+    q = float(np.sum(weights * (effects - pooled) ** 2))
+    k = len(usable)
+    i2 = max(0.0, (q - (k - 1)) / q) if q > 0 and k > 1 else 0.0
+    return {
+        "available": True, "contexts": k,
+        "effect_per_0_10_dose_bb_rating_points": round(pooled, 4),
+        "confidence_interval_95": [round(pooled - 1.96 * pooled_se, 4), round(pooled + 1.96 * pooled_se, 4)],
+        "heterogeneity_i2": round(float(i2), 3),
+        "negative_contexts": int((effects < 0).sum()), "positive_contexts": int((effects > 0).sum()),
+    }
+
+
 def estimate_roster_context_upgrade_att(
     panel: pd.DataFrame,
     *,

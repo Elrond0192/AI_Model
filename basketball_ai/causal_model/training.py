@@ -22,8 +22,10 @@ from basketball_ai.scenarios.causal_attribution import (
     classify_exit_transitions,
     estimate_team_switch_att,
     estimate_teammate_exposure_att,
+    estimate_roster_dose_response,
     estimate_teammate_exit_att,
     roster_change_thresholds,
+    summarise_dose_response,
 )
 from .protocol import FEATURE_VERSION, MODEL_ARTIFACT_NAME, MODEL_VERSION, default_model_spec
 
@@ -397,6 +399,7 @@ def _validate_teammate_exit_exposure(
             "builder_diagnostics": builder_diagnostics or {},
         })
 
+    dose_response_by_context: dict[tuple[int, str], dict[str, Any]] = {}
     for context in contexts:
         _check(cancel_check)
         league_id = context["league_id"]
@@ -443,6 +446,23 @@ def _validate_teammate_exit_exposure(
                     builder_diagnostics=builder_diagnostics,
                 )
                 continue
+
+            if "exit_dose" in panel.columns and "arrival_dose" in panel.columns:
+                dose_panel = panel[panel["focal_team_changed"].map(
+                    lambda value: value is False
+                    or str(value).strip().casefold() in {"false", "0", "no"}
+                )]
+                dose_key = (int(league_id), competition)
+                dose_response_by_context[dose_key] = {
+                    "league_id": int(league_id),
+                    "league_key": str(context.get("league_key") or league_id),
+                    "competition": competition,
+                    "validation_cutoff_season": int(cutoff),
+                    "exit_dose": estimate_roster_dose_response(
+                        dose_panel, dose="exit_dose", other_dose="arrival_dose"),
+                    "arrival_dose": estimate_roster_dose_response(
+                        dose_panel, dose="arrival_dose", other_dose="exit_dose"),
+                }
 
             departures = pd.to_numeric(panel["roster_departed_teammates"], errors="coerce")
             arrivals = pd.to_numeric(panel["roster_new_teammates"], errors="coerce")
@@ -598,6 +618,38 @@ def _validate_teammate_exit_exposure(
         "context_results": context_results,
         "diagnostic_reason_counts": dict(sorted(reason_counts.items())),
         "builder_diagnostic_totals": _builder_diagnostic_totals(context_results),
+        "dose_response": _dose_response_report(dose_response_by_context, context_results),
+    }
+
+
+def _dose_response_report(
+    by_context: dict[tuple[int, str], dict[str, Any]], context_results: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Informational continuous-exposure report; never feeds the promotion gates."""
+    contexts = sorted(by_context.values(), key=lambda r: (str(r["league_key"]), r["competition"]))
+    binary = {
+        (int(r["league_id"]), r["competition"]): r.get("nominal_effect_bb_rating_points")
+        for r in context_results
+        if r.get("nominal_available")
+    }
+    for row in contexts:
+        exit_est = row["exit_dose"]
+        reference = binary.get((row["league_id"], row["competition"]))
+        if exit_est.get("available") and reference is not None:
+            # Departures lower the outcome when the dose effect and ATT share a sign.
+            row["sign_matches_binary_exit_att"] = bool(
+                float(exit_est["effect_per_0_10_dose_bb_rating_points"]) * float(reference) >= 0
+            )
+    return {
+        "role": "informational_not_a_gate",
+        "dose_definition": (
+            "sum over rotation players who left (exit) or joined (arrival) of "
+            "minutes share of the rotation x BB-Rating(t-1)/100"
+        ),
+        "outcome": "BB-Rating(t+1) minus BB-Rating(t-1) of the stable-team focal player",
+        "contexts": contexts,
+        "summary_exit": summarise_dose_response([c["exit_dose"] for c in contexts]),
+        "summary_arrival": summarise_dose_response([c["arrival_dose"] for c in contexts]),
     }
 
 
@@ -1138,6 +1190,7 @@ def train_causal_attribution_candidate(
 
     validation = {
         "data_funnel": data_funnel,
+        "roster_dose_response": exit_validation.get("dose_response"),
         "method": "historical_transition_cohort_temporal_validation",
         "temporal_folds": int(temporal_folds),
         "validation_cutoffs": int(temporal_folds),
