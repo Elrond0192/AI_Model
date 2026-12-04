@@ -1,0 +1,417 @@
+"""Scouting report layer: how a professional scout would read the data we have.
+
+Everything here is derived from observed statistics, listed anatomy/age and the
+BB-Rating history. Nothing assumes data we do not hold (salaries, injuries,
+contracts, availability). Grades follow the 20-80 scouting scale, expressed as
+league-relative percentiles of the same season and competition.
+"""
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+import numpy as np
+import pandas as pd
+
+from basketball_ai.data.loader import _to_int
+from basketball_ai.scenarios.chat_common import _finite, _year
+from basketball_ai.utils.competitions import normalize_competition
+
+#: Skill pillars and the metrics behind them. Negative weights reward low values.
+PILLARS: dict[str, dict[str, float]] = {
+    "scoring": {"points": 0.40, "ts_pct": 0.35, "usg_pct": 0.25},
+    "shooting": {"three_point_pct": 0.40, "three_point_attempts": 0.30, "ft_pct": 0.30},
+    "playmaking": {"assists": 0.35, "ast_pct": 0.40, "tov_pct": -0.25},
+    "rebounding": {"rebounds": 0.50, "oreb": 0.25, "dreb": 0.25},
+    "defense": {"dbpm": 0.35, "steals": 0.25, "blocks": 0.25, "fouls": -0.15},
+    "impact": {"bpm": 0.50, "net_rtg_diff": 0.25, "rating": 0.25},
+}
+PILLAR_LABELS = {
+    "scoring": "realizzazione", "shooting": "tiro", "playmaking": "creazione di gioco",
+    "rebounding": "rimbalzi", "defense": "difesa", "impact": "impatto",
+}
+
+#: Typical listed height (cm) by primary position, used only to say whether a
+#: player is small, average or big *for the position*.
+POSITION_HEIGHT_CM = {"PG": 188.0, "SG": 195.0, "SF": 202.0, "PF": 207.0, "C": 211.0}
+HEIGHT_TOLERANCE_CM = 5.0
+
+MAJOR_FLAGS = {
+    "campione_ridotto", "minutaggio_basso", "una_sola_stagione", "possibile_regressione",
+}
+FLAG_TEXT = {
+    "campione_ridotto": "poche partite giocate: le statistiche sono poco stabili",
+    "minutaggio_basso": "minutaggio basso: rendimento da verificare su carichi maggiori",
+    "una_sola_stagione": "una sola stagione osservata: nessuna conferma nel tempo",
+    "possibile_regressione": "stagione molto sopra la sua media storica: rischio di ritorno verso la media",
+    "efficienza_bassa_con_alto_usage": "usage alto con efficienza sotto la media: volume non efficiente",
+    "eta_non_disponibile": "età non disponibile: non è possibile valutare il potenziale",
+}
+
+
+def grade_20_80(percentile: float | None) -> int | None:
+    """Map a 0-1 percentile onto the 20-80 scale, in steps of 5."""
+    if percentile is None or not np.isfinite(percentile):
+        return None
+    raw = 20.0 + 60.0 * float(np.clip(percentile, 0.0, 1.0))
+    return int(round(raw / 5.0) * 5)
+
+
+def percentile_in(sorted_values: np.ndarray, value: Any) -> float | None:
+    """Mid-rank percentile of *value* inside a pre-sorted array."""
+    number = _finite(value, float("nan"))
+    if sorted_values is None or len(sorted_values) == 0 or not np.isfinite(number):
+        return None
+    left = int(np.searchsorted(sorted_values, number, side="left"))
+    right = int(np.searchsorted(sorted_values, number, side="right"))
+    return float((left + right) / 2.0 / len(sorted_values))
+
+
+def skill_grades(record: dict[str, Any], distributions: dict[str, np.ndarray]) -> dict[str, dict[str, Any]]:
+    """Grade each pillar from league-relative percentiles; missing metrics are skipped."""
+    grades: dict[str, dict[str, Any]] = {}
+    for pillar, metrics in PILLARS.items():
+        weighted = 0.0
+        total = 0.0
+        used = 0
+        for metric, weight in metrics.items():
+            pct = percentile_in(distributions.get(metric), record.get(metric))
+            if pct is None:
+                continue
+            if weight < 0:
+                pct = 1.0 - pct
+            weighted += pct * abs(weight)
+            total += abs(weight)
+            used += 1
+        if used == 0 or total <= 0:
+            continue
+        percentile = weighted / total
+        grades[pillar] = {
+            "grade": grade_20_80(percentile),
+            "percentile": round(percentile, 3),
+            "metrics_used": used,
+            "metrics_defined": len(metrics),
+        }
+    return grades
+
+
+def age_stage(age: int | None) -> str | None:
+    if age is None:
+        return None
+    if age <= 21:
+        return "prospect"
+    if age <= 24:
+        return "in_sviluppo"
+    if age <= 29:
+        return "prime"
+    if age <= 33:
+        return "veterano"
+    return "fine_carriera"
+
+
+def physical_profile(position: str | None, height_cm: Any, weight_kg: Any) -> dict[str, Any]:
+    tokens = [t.strip() for t in str(position or "").upper().replace("-", "/").split("/") if t.strip()]
+    primary = next((t for t in tokens if t in POSITION_HEIGHT_CM), None)
+    height = _finite(height_cm, float("nan"))
+    weight = _finite(weight_kg, float("nan"))
+    profile: dict[str, Any] = {
+        "height_cm": round(height, 0) if np.isfinite(height) and height > 0 else None,
+        "weight_kg": round(weight, 0) if np.isfinite(weight) and weight > 0 else None,
+        "size_for_position": None,
+        "height_vs_position_cm": None,
+    }
+    if primary and profile["height_cm"] is not None:
+        diff = float(profile["height_cm"]) - POSITION_HEIGHT_CM[primary]
+        profile["height_vs_position_cm"] = round(diff, 0)
+        profile["size_for_position"] = (
+            "piccolo_per_il_ruolo" if diff < -HEIGHT_TOLERANCE_CM
+            else "grande_per_il_ruolo" if diff > HEIGHT_TOLERANCE_CM
+            else "nella_media"
+        )
+    return profile
+
+
+def trajectory(history: Iterable[tuple[int, float]]) -> dict[str, Any]:
+    """Observed BB-Rating trend (points per season) from the available seasons."""
+    points = sorted({int(year): float(score) for year, score in history}.items())
+    out: dict[str, Any] = {
+        "seasons": [{"season": year, "bb_rating": round(score, 1)} for year, score in points],
+        "seasons_observed": len(points),
+        "slope_per_season": None,
+        "last_change": None,
+        "label": "non_valutabile",
+    }
+    if len(points) >= 2:
+        years = np.array([p[0] for p in points], dtype=float)
+        scores = np.array([p[1] for p in points], dtype=float)
+        out["slope_per_season"] = round(float(np.polyfit(years, scores, 1)[0]), 2)
+        out["last_change"] = round(float(scores[-1] - scores[-2]), 1)
+        slope = out["slope_per_season"]
+        out["label"] = "in_crescita" if slope >= 1.5 else "in_calo" if slope <= -1.5 else "stabile"
+    return out
+
+
+def reliability_flags(
+    *, games: float, minutes: float, history_scores: list[float],
+    age: int | None, usage_percentile: float | None, ts_percentile: float | None,
+) -> list[str]:
+    flags: list[str] = []
+    if games < 15:
+        flags.append("campione_ridotto")
+    if minutes < 15:
+        flags.append("minutaggio_basso")
+    if len(history_scores) < 2:
+        flags.append("una_sola_stagione")
+    else:
+        prior = float(np.mean(history_scores[:-1]))
+        if history_scores[-1] - prior >= 8.0:
+            flags.append("possibile_regressione")
+    if (
+        usage_percentile is not None and ts_percentile is not None
+        and usage_percentile >= 0.80 and ts_percentile < 0.50
+    ):
+        flags.append("efficienza_bassa_con_alto_usage")
+    if age is None:
+        flags.append("eta_non_disponibile")
+    return flags
+
+
+def recommendation_tier(score: float, flags: list[str]) -> str:
+    """Transparent tiering: score bands, one step down if a major flag applies."""
+    levels = ["A_obiettivo", "B_opzione_forte", "C_da_monitorare", "D_profondita"]
+    index = 0 if score >= 75 else 1 if score >= 65 else 2 if score >= 55 else 3
+    if any(flag in MAJOR_FLAGS for flag in flags):
+        index = min(index + 1, len(levels) - 1)
+    return levels[index]
+
+
+def projected_role(translated_rating: float | None, rotation: list[float]) -> dict[str, Any]:
+    """Where the player would sit in the target team's observed rotation."""
+    if translated_rating is None or not rotation:
+        return {"status": "non_disponibile", "role": None}
+    top = sorted(rotation, reverse=True)[:8]
+    rank = 1 + sum(1 for value in top if value > translated_rating)
+    role = "starter_level" if rank <= 5 else "rotazione" if rank <= 8 else "profondita"
+    return {
+        "status": "stimato",
+        "role": role,
+        "rotation_rank": int(rank),
+        "rotation_players_considered": len(top),
+        "enters_top_8_rotation": bool(rank <= 8),
+    }
+
+
+ROLE_OPPORTUNITY = {"starter_level": 100.0, "rotazione": 70.0, "profondita": 35.0}
+
+
+def need_alignment(archetype_scores: dict[str, float], needs: list[dict[str, Any]]) -> float | None:
+    """Candidate strength on the archetypes the roster lacks, weighted by need."""
+    weighted = 0.0
+    total = 0.0
+    for need in needs:
+        score = archetype_scores.get(str(need.get("archetype")))
+        weight = _finite(need.get("need_score"), 0.0)
+        if score is None or weight <= 0:
+            continue
+        weighted += weight * float(score)
+        total += weight
+    return None if total <= 0 else weighted / total
+
+
+def summary_it(
+    *, name: str, grades: dict[str, dict[str, Any]], stage: str | None, trend: dict[str, Any],
+    flags: list[str], tier: str, role: dict[str, Any] | None,
+) -> list[str]:
+    lines: list[str] = []
+    ranked = sorted(
+        ((pillar, data["grade"]) for pillar, data in grades.items() if data.get("grade") is not None),
+        key=lambda item: item[1], reverse=True,
+    )
+    strengths = [f"{PILLAR_LABELS[p]} ({g})" for p, g in ranked if g >= 60][:3]
+    weaknesses = [f"{PILLAR_LABELS[p]} ({g})" for p, g in reversed(ranked) if g <= 40][:2]
+    if strengths:
+        lines.append("Punti di forza: " + ", ".join(strengths) + " (scala 20-80, relativa alla lega).")
+    if weaknesses:
+        lines.append("Punti deboli: " + ", ".join(weaknesses) + ".")
+    if stage:
+        label = {
+            "prospect": "prospect (≤21 anni)", "in_sviluppo": "in sviluppo (22-24)",
+            "prime": "nel pieno della carriera (25-29)", "veterano": "veterano (30-33)",
+            "fine_carriera": "a fine carriera (34+)",
+        }[stage]
+        trend_text = {"in_crescita": "in crescita", "in_calo": "in calo", "stabile": "stabile"}.get(trend.get("label"))
+        lines.append(f"Fase: {label}" + (f", rendimento osservato {trend_text}." if trend_text else "."))
+    if role and role.get("role"):
+        role_text = {
+            "starter_level": "da quintetto base", "rotazione": "da rotazione", "profondita": "da fondo rotazione",
+        }[role["role"]]
+        lines.append(f"Nella squadra target: livello {role_text} (stima su rendimento tradotto).")
+    for flag in flags:
+        lines.append("Attenzione: " + FLAG_TEXT[flag] + ".")
+    lines.append(f"Valutazione: {tier.replace('_', ' ')}.")
+    return lines
+
+
+class ScoutingReportMixin:
+    """Enrich scouting candidates with a scout-style report (used by ChatScenarioEngine)."""
+
+    _SCOUTING_DISTRIBUTION_METRICS = sorted({m for metrics in PILLARS.values() for m in metrics})
+
+    def _scouting_distributions(
+        self, league_id: int, competition: str, season: int, min_games: int = 5
+    ) -> dict[str, np.ndarray]:
+        cache = self.__dict__.setdefault("_scouting_dist_cache", {})
+        key = (_to_int(league_id), normalize_competition(competition), int(season), int(min_games))
+        if key in cache:
+            return cache[key]
+        stats = self.data.get("player_stats", pd.DataFrame())
+        result: dict[str, np.ndarray] = {}
+        if isinstance(stats, pd.DataFrame) and not stats.empty and {
+            "league_id", "season", "competition", "player_id"
+        }.issubset(stats.columns):
+            pool = stats[
+                (stats["league_id"].map(_to_int) == key[0])
+                & (stats["competition"].map(normalize_competition) == key[1])
+                & (stats["season"].map(_year) == key[2])
+            ]
+            if "games_played" in pool.columns:
+                pool = pool[pd.to_numeric(pool["games_played"], errors="coerce").fillna(0) >= min_games]
+            pool = pool.drop_duplicates("player_id")
+            for metric in self._SCOUTING_DISTRIBUTION_METRICS:
+                if metric in pool.columns:
+                    values = pd.to_numeric(pool[metric], errors="coerce").dropna().to_numpy(dtype=float)
+                    if len(values) >= 10:
+                        result[metric] = np.sort(values)
+        cache[key] = result
+        return result
+
+    def _scouting_translation(
+        self, candidate_league: int, team_league: int, competition: str, season: int, rating: float
+    ) -> tuple[float, dict[str, Any]]:
+        """Translate a source-league rating into the target league (internal 0-10 scale)."""
+        if _to_int(candidate_league) == _to_int(team_league):
+            return rating, {"status": "same_league", "direction": "neutral", "samples": 0}
+        samples = self._transfer_samples(candidate_league, team_league, competition, competition, season)
+        prior = self._league_quality_fallback(candidate_league, team_league)
+        if samples:
+            empirical = float(np.median(np.asarray(samples, dtype=float)))
+            weight = len(samples) / (len(samples) + 8.0)
+            delta = empirical * weight + prior * (1.0 - weight)
+            method = "empirical_cross_league_transition"
+        else:
+            delta = prior
+            method = "league_quality_prior"
+        direction = "downgrade" if delta < -0.15 else "upgrade" if delta > 0.15 else "neutral"
+        return float(np.clip(rating + delta, 0.0, 10.0)), {
+            "status": "translated", "method": method, "direction": direction, "samples": len(samples),
+            "confidence": "media" if len(samples) >= 10 else "bassa",
+        }
+
+    def _scouting_enrich(
+        self,
+        candidates: list[dict[str, Any]],
+        *,
+        competition: str,
+        season: int,
+        team_id: int | None = None,
+        team_league: int | None = None,
+        roster_needs: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Attach ``scouting_report`` to every candidate row in place and drop private ids."""
+        competition = normalize_competition(competition)
+        rotation: list[float] = []
+        if team_id is not None and team_league is not None:
+            rotation = [r for _, r in self._rotation_ratings(team_id, team_league, competition, season)]
+        for row in candidates:
+            pid = row.pop("_player_id", None)
+            league_id = row.pop("_league_id", None)
+            if pid is None or league_id is None:
+                continue
+            meta = (self.data.get("player_dict", {}) or {}).get(_to_int(pid), {}) or {}
+            distributions = self._scouting_distributions(league_id, competition, season)
+            stats_rows = self._player_rows(pid, league_id, competition, season)
+            latest = stats_rows.iloc[-1].to_dict() if not stats_rows.empty else {}
+            grades = skill_grades(latest, distributions) if latest else {}
+
+            global_id = str(meta.get("global_id") or "").strip()
+            history: list[tuple[int, float]] = []
+            if global_id and not stats_rows.empty:
+                for year in sorted({int(y) for y in stats_rows["_year"].dropna()})[-4:]:
+                    value = self._bb_rating_outcome_for_season(global_id, league_id, year, competition)
+                    if value is not None:
+                        history.append((year, value))
+            trend = trajectory(history)
+            age = row.get("age")
+            usage_pct = percentile_in(distributions.get("usg_pct"), latest.get("usg_pct")) if latest else None
+            ts_pct = percentile_in(distributions.get("ts_pct"), latest.get("ts_pct")) if latest else None
+            flags = reliability_flags(
+                games=_finite(row.get("games_played"), 0.0), minutes=_finite(row.get("minutes_per_game"), 0.0),
+                history_scores=[score for _, score in history], age=age,
+                usage_percentile=usage_pct, ts_percentile=ts_pct,
+            )
+            stage = age_stage(age)
+            upside = None
+            if age is not None and age <= 24 and trend.get("slope_per_season") is not None:
+                upside = "alto" if trend["slope_per_season"] >= 1.5 else "medio" if trend["slope_per_season"] >= 0 else "limitato"
+
+            report: dict[str, Any] = {
+                "skill_grades_20_80": grades,
+                "age_stage": stage,
+                "development_upside": upside,
+                "physical": physical_profile(row.get("position"), meta.get("height_cm"), meta.get("weight_kg")),
+                "trajectory": trend,
+                "floor_ceiling": (
+                    {
+                        "floor_bb_rating": round(min(score for _, score in history[-3:]), 1),
+                        "ceiling_bb_rating": round(max(
+                            [score for _, score in history[-3:]]
+                            + ([row["bb_prediction_next_season"]] if row.get("bb_prediction_next_season") else [])
+                        ), 1),
+                        "basis": "minimo e massimo delle ultime 3 stagioni osservate e del BB previsto",
+                    } if history else None
+                ),
+                "reliability_flags": flags,
+            }
+
+            role = None
+            if team_id is not None and team_league is not None:
+                rating_now = _finite(latest.get("rating"), float("nan")) if latest else float("nan")
+                translated, translation = (
+                    self._scouting_translation(league_id, team_league, competition, season, rating_now)
+                    if np.isfinite(rating_now) else (None, {"status": "non_disponibile"})
+                )
+                role = projected_role(translated, rotation)
+                team_block: dict[str, Any] = {"translation": translation, "projected_role": role}
+                archetype_scores = {
+                    item["archetype"]: float(item["score"]) for item in row.get("archetype_profiles", [])
+                }
+                if roster_needs and row.get("team_fit_score") is None:
+                    alignment = need_alignment(archetype_scores, roster_needs)
+                    team_block["need_alignment"] = (
+                        {"score": round(alignment, 1), "status": "indicativo_senza_complementarita"}
+                        if alignment is not None else None
+                    )
+                alignment_value = (
+                    row.get("team_fit_score")
+                    if row.get("team_fit_score") is not None
+                    else (team_block.get("need_alignment") or {}).get("score")
+                )
+                base_score = _finite(row.get("ranking_score"), _finite(row.get("fit_score"), 50.0))
+                opportunity = ROLE_OPPORTUNITY.get((role or {}).get("role"), 50.0)
+                parts = [(0.5, base_score), (0.2, opportunity)]
+                if alignment_value is not None:
+                    parts.append((0.3, float(alignment_value)))
+                team_block["team_ranking_score"] = round(
+                    sum(w * v for w, v in parts) / sum(w for w, _ in parts), 1
+                )
+                report["for_team"] = team_block
+            score_for_tier = (
+                report.get("for_team", {}).get("team_ranking_score")
+                if "for_team" in report else _finite(row.get("ranking_score"), _finite(row.get("fit_score"), 50.0))
+            )
+            tier = recommendation_tier(_finite(score_for_tier, 50.0), flags)
+            report["tier"] = tier
+            report["summary"] = summary_it(
+                name=str(row.get("player", "")), grades=grades, stage=stage, trend=trend,
+                flags=flags, tier=tier, role=role,
+            )
+            row["scouting_report"] = report

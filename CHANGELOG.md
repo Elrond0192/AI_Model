@@ -6,6 +6,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ---
 
 ## [Unreleased]
+### Added
+- Complete player scouting tool (`docs/PLAYER_SCOUTING.md`): every candidate carries a `scouting_report` with 20–80 skill grades (scoring, shooting, playmaking, rebounding, defense, impact), age stage and development upside, physical profile versus position, BB-Rating trajectory, floor/ceiling, reliability flags, recommendation tier and an Italian summary. With a team and `all_leagues`/`leagues`, candidates from other leagues are translated into the team's league using historical cross-league transitions, placed in the team's observed rotation and ranked together with same-league candidates by `team_ranking_score`. No salary, contract or injury data is used or estimated.
+
 ### Removed
 - Remove the native Prediction Model (XGBoost ensemble 2.6.0): `basketball_ai/models/`, the legacy `features/` package, `scenarios/engine.py`, the `train`/`backtest`/`promote`/`rollback`/`publish-batch` CLI modes, the batch forecast publisher, the admin training/backtest/registry routes and UI code, and the corresponding tests. Chat what-if scenarios that depended on it (`player_team`, `style_change`, `player_role_change`, `role_minutes_projection`, `age_trajectory`) now return a structured "non disponibile" result; cross-league `player_team`/`style_change` keep using the empirical league-transfer estimate. `/health/ready` depends only on canonical data plus BB-Rating, BB Prediction or Future Performance. Shared helpers (`normalize_competition`, `forecast_competitions`, `resolve_league_id`, `season_year`, `_numeric_seasons`, XGBoost device selection and source-value canonicalisation) moved to `basketball_ai/utils/`. The positional peak-age prior is now always static.
 
