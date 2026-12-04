@@ -32,6 +32,13 @@ from basketball_ai.scenarios.chat_common import (  # noqa: F401
 )
 
 
+#: A teammate counts toward exit/arrival exposure only if part of the rotation:
+#: at least this many games and minutes per game, and among the top N by minutes.
+TEAMMATE_EXIT_ROTATION_SIZE = 9
+TEAMMATE_EXIT_ROTATION_MIN_GAMES = 10
+TEAMMATE_EXIT_ROTATION_MIN_MINUTES = 12.0
+
+
 class CausalPanelBuilderMixin:
     """Causal cohort-panel builders and refreshers used by ChatScenarioEngine."""
 
@@ -1165,7 +1172,28 @@ class CausalPanelBuilderMixin:
                 "role_coverage": float(np.clip(entropy / math.log(3.0), 0.0, 1.0)),
             }
 
+        rotation_cache: dict[tuple[str, int], frozenset[str]] = {}
+
+        def rotation_members(team_key: str, year: int, focal_id: str) -> set[str]:
+            """Top rotation players (games and minutes thresholds) of a team-season."""
+            cache_key = (str(team_key), int(year))
+            if cache_key not in rotation_cache:
+                ranked = []
+                for member in roster_by_team_year.get(cache_key, set()):
+                    stat_row = player_rows_by_global_year.get((str(member), int(year)), {})
+                    games = _finite(stat_row.get("games_played"), 0.0)
+                    minutes = _finite(stat_row.get("minutes_per_game"), 0.0)
+                    if games >= TEAMMATE_EXIT_ROTATION_MIN_GAMES and minutes >= TEAMMATE_EXIT_ROTATION_MIN_MINUTES:
+                        ranked.append((minutes, str(member)))
+                ranked.sort(reverse=True)
+                rotation_cache[cache_key] = frozenset(m for _, m in ranked[:TEAMMATE_EXIT_ROTATION_SIZE])
+            return set(rotation_cache[cache_key]) - {str(focal_id)}
+
         diagnostics = {
+            "rotation_rule": (
+                f"top {TEAMMATE_EXIT_ROTATION_SIZE} by minutes, at least {TEAMMATE_EXIT_ROTATION_MIN_GAMES} games "
+                f"and {TEAMMATE_EXIT_ROTATION_MIN_MINUTES:g} mpg"
+            ),
             "base_panel_rows": int(len(base_panel)),
             "focal_team_changed_rows": 0,
             "team_stability_unknown_rows": 0,
@@ -1206,20 +1234,28 @@ class CausalPanelBuilderMixin:
             if members_before is None or members_after is None:
                 diagnostics["missing_roster_membership_rows"] += 1
                 continue
+            # Turnover is judged on the *rotation*, not on every listed player:
+            # a roster always loses and gains marginal players each season, which
+            # made every row "mixed" and left no clean cohort. A rotation player
+            # who left the team is an exit; a rotation player new to the team is
+            # an arrival. A bench player promoted into the rotation is neither.
             before_members = set(members_before) - {focal_id}
             after_members = set(members_after) - {focal_id}
-            departed = before_members - after_members
-            arrived = after_members - before_members
+            departed = rotation_members(team_before, exposure_year, focal_id) - after_members
+            arrived = rotation_members(team_after, int(transition_year), focal_id) - before_members
             if departed and arrived:
                 diagnostics["mixed_join_exit_rows"] += 1
-                continue
-            if not departed and arrived:
+                # Validation cohorts (expanded_support) keep these rows: the
+                # protocol thresholds (treated >= N departures, control <= M,
+                # at most K concurrent arrivals) are applied afterwards by
+                # classify_exit_transitions. The legacy strict panel drops them.
+                if not expanded_support:
+                    continue
+            elif arrived:
                 diagnostics["arrival_only_rows"] += 1
-                continue
-            if not departed and not arrived:
-                treatment = 0
-            else:
-                treatment = 1
+                if not expanded_support:
+                    continue
+            treatment = 1 if departed else 0
 
             baseline_metrics = baseline_roster_metrics(
                 baseline_team, baseline_year, focal_id

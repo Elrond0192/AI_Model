@@ -321,6 +321,15 @@ changed instead:
   RS and TOT is the aggregate over competitions: they contain the same players
   and transitions as RS, so they are excluded from independent validation and
   listed under `cohort_design.excluded_descriptive_split_contexts`.
+- **Rotation-based turnover (exits).** A teammate counts as a departure or an
+  arrival only if part of the rotation: top 9 by minutes with at least 10 games
+  and 12 minutes per game. A rotation player who left the team is a departure; a
+  rotation player new to the team is an arrival; a bench player promoted into the
+  rotation is neither. Counting every listed player made nearly every stable team
+  "mixed" (production run: 4,859 of 6,341 rows mixed, no treated or control rows).
+  With `expanded_support` the builder keeps rows with concurrent arrivals and the
+  protocol thresholds decide eligibility (`classify_exit_transitions`); the strict
+  legacy panel still drops them.
 
 Serving (chat-time) and persisted cohort refreshes use the same expanded panels
 as validation (`expanded_support=True` is the builder default; `False` restores
