@@ -581,7 +581,8 @@ async function renderModelReleases(){
         diagnosticReasons('Nuovi compagni',teammate.diagnostic_reason_counts)+
         diagnosticReasons('Contesto squadra',contextDecline.diagnostic_reason_counts)+
         diagnosticReasons('Uscita compagni',teammateExit.diagnostic_reason_counts)+
-        diagnosticReasons('Builder uscite',teammateExit.builder_diagnostic_totals&&Object.fromEntries(Object.entries(teammateExit.builder_diagnostic_totals).map(([k,v])=>[k,typeof v==='object'?JSON.stringify(v):v])));
+        diagnosticReasons('Builder uscite',teammateExit.builder_diagnostic_totals&&Object.fromEntries(Object.entries(teammateExit.builder_diagnostic_totals).map(([k,v])=>[k,typeof v==='object'?JSON.stringify(v):v])))+
+        dataFunnelMarkup(validation.data_funnel);
     }
     if(causalModelTrainButton){
       causalModelTrainButton.disabled=active||onboardingActive;
@@ -1230,6 +1231,12 @@ async function scRunPreview(){
 }
 function scDrawAll(){scDrawMeta();scDrawScope();scDrawParams();scDrawHistory();scDrawCalibForm();scDrawCalib();scDrawPreviewForm();}
 function scReset(){SC.draft={global:scClone(SC.ov.config.global),overrides:scClone(SC.ov.config.overrides)};if(SC.scope!=='global'&&!SC.draft.overrides[SC.scope])SC.scope='global';scDrawAll();scPollCalibration();}
+function dataFunnelMarkup(funnels){
+  if(!Array.isArray(funnels)||!funnels.length)return '';
+  const cols=[['player_season_rows','Righe giocatore-stagione'],['with_canonical_identity','Con identità'],['with_at_least_10_games','≥10 partite'],['with_usable_bb_rating','Con BB-Rating'],['rated_in_two_consecutive_seasons','2 stagioni consecutive'],['rated_in_three_consecutive_seasons','3 consecutive'],['rated_in_four_consecutive_seasons','4 consecutive'],['team_switch_transitions','Cambi squadra'],['stable_team_transitions','Squadra stabile']];
+  const value=(f,key)=>{const st=(f.stages||[]).find(x=>x.stage===key);return st?(st.rows??'—'):'—';};
+  return '<div class="job-message"><strong>Imbuto dati per lega e competizione</strong> (dove si perdono le righe prima dei gate)</div><div class="table-shell"><table><thead><tr><th>Lega · competizione</th>'+cols.map(c=>'<th>'+esc(c[1])+'</th>').join('')+'<th>Squadre di partenza/arrivo (cambi)</th></tr></thead><tbody>'+funnels.map(f=>'<tr><td>'+esc((f.league_key||'')+' · '+(f.competition||''))+'</td>'+cols.map(c=>'<td>'+esc(value(f,c[0]))+'</td>').join('')+'<td>'+esc((f.switch_distinct_source_teams??'—')+' / '+(f.switch_distinct_destination_teams??'—'))+'</td></tr>').join('')+'</tbody></table></div>';
+}
 async function renderScouting(){
   SC.ov=await api('/admin-api/scouting/config');SC.scope='global';
   SC.ov.report=SC.ov.report||null;

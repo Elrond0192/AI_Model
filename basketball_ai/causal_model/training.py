@@ -1118,7 +1118,26 @@ def train_causal_attribution_candidate(
 
     _check(cancel_check)
     now = datetime.now(timezone.utc)
+    _check(cancel_check)
+    if progress:
+        progress(94, "Imbuto dei dati per lega e competizione")
+    data_funnel = []
+    funnel_builder = getattr(engine, "_causal_data_funnel", None)
+    for context in contexts if callable(funnel_builder) else []:
+        _check(cancel_check)
+        context_competition = normalize_competition(context["competition"])
+        context_years = years_by_context.get((context["league_id"], context_competition)) or []
+        if not context_years:
+            continue
+        try:
+            funnel = funnel_builder(context["league_id"], context_competition, max(context_years))
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+            funnel = {"league_key": str(context.get("league_key") or context["league_id"]),
+                      "competition": context_competition, "error": str(exc)[:160], "stages": []}
+        data_funnel.append(funnel)
+
     validation = {
+        "data_funnel": data_funnel,
         "method": "historical_transition_cohort_temporal_validation",
         "temporal_folds": int(temporal_folds),
         "validation_cutoffs": int(temporal_folds),

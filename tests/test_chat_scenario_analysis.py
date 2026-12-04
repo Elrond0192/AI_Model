@@ -2637,3 +2637,16 @@ def test_teammate_exit_panel_judges_turnover_on_the_rotation_not_the_whole_roste
         pd.Series(True, index=expanded.index), thresholds,
     )
     assert bool(eligible[mixed.index[0]]) and int(treatment[mixed.index[0]]) == 1
+
+    funnel = engine._causal_data_funnel(10, "RS", 2022)
+    by_stage = {item["stage"]: item for item in funnel["stages"]}
+    assert funnel["league_key"] == "EL" and funnel["competition"] == "RS"
+    ordered = [by_stage[name]["rows"] for name in (
+        "player_season_rows", "with_canonical_identity", "with_team", "with_at_least_10_games", "with_usable_bb_rating",
+    )]
+    assert ordered == sorted(ordered, reverse=True)
+    assert by_stage["with_at_least_10_games"]["rows"] < by_stage["with_team"]["rows"]  # bench rows dropped
+    assert by_stage["rated_in_two_consecutive_seasons"]["rows"] >= by_stage["rated_in_three_consecutive_seasons"]["rows"]
+    assert by_stage["team_switch_transitions"]["rows"] == 0
+    assert by_stage["stable_team_transitions"]["rows"] > 0
+    assert funnel["distinct_teams"] == 3 and funnel["rated_seasons"] == [2019, 2020, 2021, 2022]

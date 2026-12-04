@@ -42,6 +42,114 @@ TEAMMATE_EXIT_ROTATION_MIN_MINUTES = 12.0
 class CausalPanelBuilderMixin:
     """Causal cohort-panel builders and refreshers used by ChatScenarioEngine."""
 
+    def _causal_data_funnel(self, source_league, competition, through_season: int) -> dict[str, Any]:
+        """Where rows are lost before any causal gate: identity, rating, history, teams.
+
+        Counts are player-seasons (``*_rows``) or distinct players/teams, in the
+        order a cohort needs them. The numbers explain *why* a league/competition
+        cannot reach the support gates, without changing any gate.
+        """
+        frame = self.data.get("player_stats", pd.DataFrame())
+        players_frame = self.data.get("players", pd.DataFrame())
+        league_id = _nullable_int(source_league)
+        competition_key = normalize_competition(competition)
+        funnel: dict[str, Any] = {
+            "league_key": str(self._league_key(source_league) or "").strip().upper(),
+            "competition": competition_key,
+            "through_season": int(through_season),
+        }
+        stages: list[dict[str, Any]] = []
+
+        def stage(name: str, rows: int | None = None, players: int | None = None, note: str | None = None) -> None:
+            item: dict[str, Any] = {"stage": name}
+            if rows is not None:
+                item["rows"] = int(rows)
+            if players is not None:
+                item["players"] = int(players)
+            if note:
+                item["note"] = note
+            stages.append(item)
+
+        funnel["stages"] = stages
+        required = {"player_id", "season", "league_id", "competition", "team_id"}
+        if not isinstance(frame, pd.DataFrame) or frame.empty or not required.issubset(frame.columns):
+            stage("player_stats_unavailable", rows=0)
+            return funnel
+        work = frame[
+            (frame["league_id"].map(_nullable_int) == league_id)
+            & (frame["competition"].map(normalize_competition) == competition_key)
+        ].copy()
+        work["_year"] = work["season"].map(_nullable_year)
+        work = work[work["_year"].notna() & (work["_year"] <= int(through_season))].copy()
+        work["_year"] = work["_year"].astype(int)
+        stage("player_season_rows", rows=len(work), players=work["player_id"].nunique())
+        if work.empty:
+            return funnel
+
+        id_to_global: dict[int, str] = {}
+        if isinstance(players_frame, pd.DataFrame) and {"id", "global_id"}.issubset(players_frame.columns):
+            for record in players_frame[["id", "global_id"]].to_dict("records"):
+                local = _nullable_int(record.get("id"))
+                canonical = str(record.get("global_id") or "").strip()
+                if local is not None and canonical and canonical.lower() not in {"nan", "none", "null"}:
+                    id_to_global[local] = canonical
+        work["_global"] = work["player_id"].map(_nullable_int).map(id_to_global)
+        if "global_id" in work.columns:
+            work["_global"] = work["_global"].fillna(work["global_id"].fillna("").astype(str).str.strip())
+        work["_global"] = work["_global"].fillna("").astype(str).str.strip()
+        work = work[work["_global"].ne("")]
+        stage("with_canonical_identity", rows=len(work), players=work["_global"].nunique())
+        work["_team"] = work["team_id"].map(_nullable_int)
+        work = work[work["_team"].notna()]
+        stage("with_team", rows=len(work), players=work["_global"].nunique())
+        if "games_played" in work.columns:
+            games = pd.to_numeric(work["games_played"], errors="coerce").fillna(0)
+            work = work[games >= 10]
+            stage("with_at_least_10_games", rows=len(work), players=work["_global"].nunique())
+        work = work.sort_values(["_global", "_year"]).drop_duplicates(["_global", "_year"], keep="last")
+
+        ratings: dict[tuple[str, int], bool] = {}
+
+        def rated(global_id: str, year: int) -> bool:
+            key = (global_id, year)
+            if key not in ratings:
+                try:
+                    ratings[key] = self._bb_rating_outcome_for_season(global_id, source_league, year, competition_key) is not None
+                except (ValueError, KeyError, TypeError, RuntimeError):
+                    ratings[key] = False
+            return ratings[key]
+
+        work["_rated"] = [rated(g, y) for g, y in zip(work["_global"], work["_year"])]
+        rated_rows = work[work["_rated"]]
+        stage("with_usable_bb_rating", rows=len(rated_rows), players=rated_rows["_global"].nunique(),
+              note="BB-Rating mancante o di qualità insufficiente esclude la stagione")
+
+        lookup = {(g, y): (t, True) for g, y, t in zip(rated_rows["_global"], rated_rows["_year"], rated_rows["_team"])}
+        pair_rows, switch_rows, stay_rows = [], [], []
+        triples = quads = 0
+        for (g, y), (team, _) in lookup.items():
+            nxt = lookup.get((g, y + 1))
+            if nxt is None:
+                continue
+            pair_rows.append((g, y + 1))
+            (switch_rows if nxt[0] != team else stay_rows).append((g, y + 1, team, nxt[0]))
+            if (g, y - 1) in lookup:
+                triples += 1
+                if (g, y - 2) in lookup:
+                    quads += 1
+        stage("rated_in_two_consecutive_seasons", rows=len(pair_rows), players=len({g for g, _ in pair_rows}),
+              note="transizioni candidate t-1 → t")
+        stage("rated_in_three_consecutive_seasons", rows=triples, note="serve per il placebo pre-trend (t-2 → t-1)")
+        stage("rated_in_four_consecutive_seasons", rows=quads, note="serve per la covariata pre-trend (t-3 → t-2)")
+        stage("team_switch_transitions", rows=len(switch_rows), players=len({r[0] for r in switch_rows}))
+        stage("stable_team_transitions", rows=len(stay_rows), players=len({r[0] for r in stay_rows}))
+        funnel["switch_distinct_source_teams"] = len({r[2] for r in switch_rows})
+        funnel["switch_distinct_destination_teams"] = len({r[3] for r in switch_rows})
+        funnel["switch_transition_seasons"] = sorted({int(r[1]) for r in switch_rows})
+        funnel["distinct_teams"] = int(work["_team"].nunique())
+        funnel["rated_seasons"] = sorted({int(y) for y in rated_rows["_year"]})
+        return funnel
+
     def _build_team_switch_causal_panel(
         self, source_league, competition, through_season, *,
         include_in_progress_outcome: bool = False,

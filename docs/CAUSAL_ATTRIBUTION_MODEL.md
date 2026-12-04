@@ -73,7 +73,8 @@ Each cohort must pass the existing strict support and identification checks:
 minimum 60 rows, at least 20 treated and 20 controls, propensity overlap
 [0.05, 0.95], at least 80% treated in common support, control effective sample
 size at least 20, weighted maximum absolute standardized mean difference no
-greater than 0.25, at least 10 team clusters, and a pre-treatment placebo with
+greater than 0.25, at least 10 team clusters (6 from protocol 1.5.0 with the wild-bootstrap
+inference below), and a pre-treatment placebo with
 the required support, balance and 95% confidence interval within +/-2
 BB-Rating points.
 
@@ -361,3 +362,33 @@ context's latest cutoff the nominal team-switch ATT is re-estimated with a
 BB-Rating re-weighted without those components, with `same_sign` against the full
 outcome. A large drop or sign flip means the estimate is partly driven by
 team-context metrics rather than individual production.
+
+
+## Few-cluster inference and data funnel (protocol 1.5.0)
+
+**Why.** Production validation showed that many leagues have fewer than 10 distinct
+source or destination teams among the transitions of one league/competition, so
+`team_cluster_support_insufficient` blocked cohorts that otherwise have enough rows.
+
+**Rule.** Team-clustered inference now depends on the number of clusters G (the smaller of
+source and destination teams):
+
+| G | Standard error / interval |
+|---|---|
+| 10 or more | unchanged: two-way (or one-way) cluster-robust influence-function SE |
+| 6 to 9 | Webb 6-point wild cluster **score bootstrap-t**: the CR1 SE is widened so that `estimate ± 1.96·SE` equals the bootstrap-t interval, never narrower than the t(G-1) interval. Two-way clustering falls back to the more conservative of the two one-way SEs. 4,999 draws, fixed seed. |
+| below 6 | no estimate (`team_cluster_support_insufficient`) |
+
+The same rule applies to the pre-trend placebo. The method is reported in
+`uncertainty_method` (`wild_cluster_bootstrap_t_few_clusters`). The other gates (rows, arms,
+overlap, balance, effective sample size, placebo equivalence margin) are unchanged. The spec
+records `minimum_team_clusters: 6`, `asymptotic_team_clusters: 10` and `few_cluster_inference`.
+A Monte Carlo test checks that with 7 clusters the false-positive rate stays within 6.5%,
+where the plain 1.96 rule rejects far more often.
+
+**Data funnel.** `validation.data_funnel` lists, for each league and competition, the player-season
+rows that survive each step a cohort needs: canonical identity, team, at least 10 games, usable
+BB-Rating, two / three / four consecutive rated seasons (transition, placebo and pre-trend
+covariate), team switches, stable-team transitions and distinct source/destination teams. It
+explains where a context loses support; it never changes a gate. The admin job panel shows it
+under the diagnostics.

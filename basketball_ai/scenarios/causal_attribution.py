@@ -108,6 +108,55 @@ def _weighted_smd(x_t: np.ndarray, x_c: np.ndarray, w_t: np.ndarray, w_c: np.nda
     return delta / pooled if pooled > 1e-9 else (0.0 if delta < 1e-9 else 999.0)
 
 
+#: Team-clustered inference. With at least ASYMPTOTIC_TEAM_CLUSTERS clusters the
+#: cluster-robust influence-function SE is used as before. With MINIMUM_TEAM_CLUSTERS
+#: to ASYMPTOTIC-1 clusters the SE is widened by a Webb wild cluster score-bootstrap-t
+#: critical value (never below the t(G-1) value); below the minimum no estimate is made.
+ASYMPTOTIC_TEAM_CLUSTERS = 10
+MINIMUM_TEAM_CLUSTERS = 6
+WILD_BOOTSTRAP_DRAWS = 4999
+WILD_BOOTSTRAP_SEED = 20240607
+_WEBB_WEIGHTS = np.array([-math.sqrt(1.5), -1.0, -math.sqrt(0.5), math.sqrt(0.5), 1.0, math.sqrt(1.5)])
+
+
+def few_cluster_critical_value(cluster_scores: np.ndarray, level: float = 0.95) -> float:
+    """Two-sided critical value for a mean of a few clusters' influence scores.
+
+    Score bootstrap-t (Webb 6-point weights, CR1 studentisation) combined with the
+    t(G-1) quantile by taking the larger: conservative for small G, converging to
+    the normal value as G grows.
+    """
+    from scipy import stats as scipy_stats
+
+    scores = np.asarray(cluster_scores, dtype=float)
+    groups = int(len(scores))
+    if groups < 2:
+        return math.inf
+    rng = np.random.default_rng(WILD_BOOTSTRAP_SEED)
+    weights = rng.choice(_WEBB_WEIGHTS, size=(WILD_BOOTSTRAP_DRAWS, groups))
+    perturbed = weights * scores[None, :]
+    numerator = perturbed.sum(axis=1)
+    # Studentise around the bootstrap estimate (re-centred scores), exactly as the
+    # CR1 standard error is computed around the point estimate.
+    centred = perturbed - perturbed.mean(axis=1, keepdims=True)
+    denominator = np.sqrt(groups / (groups - 1.0) * np.square(centred).sum(axis=1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_stat = np.where(denominator > 1e-12, np.abs(numerator) / denominator, 0.0)
+    bootstrap_value = float(np.quantile(t_stat, level))
+    t_value = float(scipy_stats.t.ppf(0.5 + level / 2.0, df=groups - 1))
+    return max(bootstrap_value, t_value)
+
+
+def _few_cluster_se(cluster_frame: pd.DataFrame, keys: list[str], n: int) -> tuple[float, int]:
+    """CR1 SE widened to the bootstrap-t critical value, expressed as an equivalent SE."""
+    grouped = cluster_frame.groupby(keys, sort=False, dropna=False)["influence"].sum().to_numpy(dtype=float)
+    groups = int(len(grouped))
+    if groups < 2:
+        return math.inf, groups
+    cr1 = math.sqrt(groups / (groups - 1.0) * float(np.square(grouped).sum())) / n
+    return cr1 * few_cluster_critical_value(grouped) / 1.96, groups
+
+
 def _att_influence_standard_error(
     outcome: np.ndarray,
     outcome_model: np.ndarray,
@@ -160,16 +209,26 @@ def _att_influence_standard_error(
             var_post, n_post = cluster_variance(["team_post"])
             var_intersection, n_intersection = cluster_variance(["team_pre", "team_post"])
             cluster_count = min(n_pre, n_post)
-            if cluster_count >= 10:
+            if cluster_count >= ASYMPTOTIC_TEAM_CLUSTERS:
                 variance = max(var_pre + var_post - var_intersection, 0.0)
                 return (
                     math.sqrt(variance),
                     "two_way_team_cluster_robust_influence_function",
                     cluster_count,
                 )
+            if cluster_count >= MINIMUM_TEAM_CLUSTERS:
+                # Two-way sandwiches are unreliable with few clusters: take the
+                # more conservative of the two one-way wild-bootstrap SEs.
+                se_pre, _ = _few_cluster_se(cluster_frame, ["team_pre"], n)
+                se_post, _ = _few_cluster_se(cluster_frame, ["team_post"], n)
+                return (
+                    max(se_pre, se_post),
+                    "wild_cluster_bootstrap_t_few_clusters_max_of_one_way",
+                    cluster_count,
+                )
             return (
                 math.sqrt(max(float(np.var(influence, ddof=1)) / n, 0.0)),
-                "influence_function_iid_fallback_fewer_than_10_clusters",
+                f"influence_function_iid_fallback_fewer_than_{MINIMUM_TEAM_CLUSTERS}_clusters",
                 cluster_count,
             )
 
@@ -182,16 +241,20 @@ def _att_influence_standard_error(
             "influence": influence,
         }).groupby("cluster", sort=False)["influence"].sum()
         cluster_count = int(len(grouped))
-        if cluster_count >= 10:
+        if cluster_count >= ASYMPTOTIC_TEAM_CLUSTERS:
             variance = (
                 cluster_count / (cluster_count - 1)
                 * float(np.square(grouped.to_numpy(dtype=float)).sum())
                 / (n * n)
             )
             return math.sqrt(max(variance, 0.0)), "team_cluster_robust_influence_function", cluster_count
+        if cluster_count >= MINIMUM_TEAM_CLUSTERS:
+            few_frame = pd.DataFrame({"cluster": cluster_values.astype(str), "influence": influence})
+            se_few, _ = _few_cluster_se(few_frame, ["cluster"], n)
+            return se_few, "wild_cluster_bootstrap_t_few_clusters", cluster_count
         return (
             math.sqrt(max(float(np.var(influence, ddof=1)) / n, 0.0)),
-            "influence_function_iid_fallback_fewer_than_10_clusters",
+            f"influence_function_iid_fallback_fewer_than_{MINIMUM_TEAM_CLUSTERS}_clusters",
             cluster_count,
         )
     return (
@@ -360,7 +423,7 @@ def _estimate_team_switch_att_impl(
             return _unavailable("team_cluster_ids_unavailable_for_strict_causal_estimate", rows=len(frame))
         if frame["team_pre_id"].isna().any() or frame["team_post_id"].isna().any():
             return _unavailable("team_cluster_ids_incomplete_for_strict_causal_estimate", rows=len(frame))
-        if frame["team_pre_id"].nunique() < 10 or frame["team_post_id"].nunique() < 10:
+        if frame["team_pre_id"].nunique() < MINIMUM_TEAM_CLUSTERS or frame["team_post_id"].nunique() < MINIMUM_TEAM_CLUSTERS:
             return _unavailable("team_cluster_support_insufficient", rows=len(frame))
 
         base_numeric_covariates = [
@@ -572,7 +635,7 @@ def _estimate_team_switch_att_impl(
             y, mu0, t, propensity, effect, frame["global_id"].to_numpy(),
         )
         ci = [round(effect - 1.96 * se, 3), round(effect + 1.96 * se, 3)]
-        if require_pretrend_validation and team_cluster_count < 10:
+        if require_pretrend_validation and team_cluster_count < MINIMUM_TEAM_CLUSTERS:
             return _unavailable(
                 "team_cluster_support_insufficient_after_overlap",
                 rows=len(frame), treated=nt, control=nc,
@@ -681,9 +744,9 @@ def _estimate_team_switch_att_impl(
                 "cluster_count": pre_cluster_count,
                 "uncertainty_method": pre_uncertainty_method,
             }
-            if pre_cluster_count < 10:
+            if pre_cluster_count < MINIMUM_TEAM_CLUSTERS:
                 pretrend_payload["status"] = "failed"
-                pretrend_payload["reason"] = "pretrend_team_cluster_support_below_10"
+                pretrend_payload["reason"] = f"pretrend_team_cluster_support_below_{MINIMUM_TEAM_CLUSTERS}"
             elif pre_control_ess < 20:
                 pretrend_payload["status"] = "failed"
                 pretrend_payload["reason"] = "pretrend_control_effective_sample_size_below_20"
