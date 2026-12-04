@@ -73,7 +73,8 @@ Each cohort must pass the existing strict support and identification checks:
 minimum 60 rows, at least 20 treated and 20 controls, propensity overlap
 [0.05, 0.95], at least 80% treated in common support, control effective sample
 size at least 20, weighted maximum absolute standardized mean difference no
-greater than 0.25, at least 10 team clusters, and a pre-treatment placebo with
+greater than 0.25, at least 10 team clusters (6 from protocol 1.5.0 with the wild-bootstrap
+inference below), and a pre-treatment placebo with
 the required support, balance and 95% confidence interval within +/-2
 BB-Rating points.
 
@@ -321,6 +322,15 @@ changed instead:
   RS and TOT is the aggregate over competitions: they contain the same players
   and transitions as RS, so they are excluded from independent validation and
   listed under `cohort_design.excluded_descriptive_split_contexts`.
+- **Rotation-based turnover (exits).** A teammate counts as a departure or an
+  arrival only if part of the rotation: top 9 by minutes with at least 10 games
+  and 12 minutes per game. A rotation player who left the team is a departure; a
+  rotation player new to the team is an arrival; a bench player promoted into the
+  rotation is neither. Counting every listed player made nearly every stable team
+  "mixed" (production run: 4,859 of 6,341 rows mixed, no treated or control rows).
+  With `expanded_support` the builder keeps rows with concurrent arrivals and the
+  protocol thresholds decide eligibility (`classify_exit_transitions`); the strict
+  legacy panel still drops them.
 
 Serving (chat-time) and persisted cohort refreshes use the same expanded panels
 as validation (`expanded_support=True` is the builder default; `False` restores
@@ -352,3 +362,43 @@ context's latest cutoff the nominal team-switch ATT is re-estimated with a
 BB-Rating re-weighted without those components, with `same_sign` against the full
 outcome. A large drop or sign flip means the estimate is partly driven by
 team-context metrics rather than individual production.
+
+
+## Few-cluster inference and data funnel (protocol 1.5.0)
+
+**Why.** Production validation showed that many leagues have fewer than 10 distinct
+source or destination teams among the transitions of one league/competition, so
+`team_cluster_support_insufficient` blocked cohorts that otherwise have enough rows.
+
+**Rule.** Team-clustered inference now depends on the number of clusters G (the smaller of
+source and destination teams):
+
+| G | Standard error / interval |
+|---|---|
+| 10 or more | unchanged: two-way (or one-way) cluster-robust influence-function SE |
+| 6 to 9 | Webb 6-point wild cluster **score bootstrap-t**: the CR1 SE is widened so that `estimate ± 1.96·SE` equals the bootstrap-t interval, never narrower than the t(G-1) interval. Two-way clustering falls back to the more conservative of the two one-way SEs. 4,999 draws, fixed seed. |
+| below 6 | no estimate (`team_cluster_support_insufficient`) |
+
+The same rule applies to the pre-trend placebo. The method is reported in
+`uncertainty_method` (`wild_cluster_bootstrap_t_few_clusters`). The other gates (rows, arms,
+overlap, balance, effective sample size, placebo equivalence margin) are unchanged. The spec
+records `minimum_team_clusters: 6`, `asymptotic_team_clusters: 10` and `few_cluster_inference`.
+A Monte Carlo test checks that with 7 clusters the false-positive rate stays within 6.5%,
+where the plain 1.96 rule rejects far more often.
+
+**Data funnel.** `validation.data_funnel` lists, for each league and competition, the player-season
+rows that survive each step a cohort needs: canonical identity, team, at least 10 games, usable
+BB-Rating, two / three / four consecutive rated seasons (transition, placebo and pre-trend
+covariate), team switches, stable-team transitions and distinct source/destination teams. It
+explains where a context loses support; it never changes a gate. The admin job panel shows it
+under the diagnostics.
+
+## Dose-response estimand for teammate exits and arrivals (informational)
+
+The binary exit arms discard how large a roster change is. In parallel, validation estimates a continuous-exposure effect that uses every stable-team transition:
+
+- **Dose.** `exit_dose` is the sum, over rotation players who left the focal player's team, of their share of the rotation minutes (focal player excluded, season t-1) multiplied by their BB-Rating at t-1 divided by 100. `arrival_dose` is the analogue for rotation players new to the team in season t, valued with their t-1 BB-Rating in the same league and competition. The share of dose that could not be rated is stored (`*_dose_unrated_share`).
+- **Model.** Per league and competition, at the latest validation cutoff: OLS of BB-Rating(t+1) minus BB-Rating(t-1) on the dose, the competing dose, baseline covariates (baseline rating, minutes, usage, age, team strength, roster quality and complementarity, pre-trend with a missing flag), role and season effects. The reported effect is per +0.10 dose.
+- **Inference.** Team-clustered CR1 standard errors, widened with the wild bootstrap-t used elsewhere when there are 6 to 9 teams, and never narrower than the player-clustered standard error. Not evaluated below 60 rows, 20 positive-dose rows, 6 teams or a dose standard deviation of 0.02.
+- **Checks.** A quadratic term flags non-linearity; descriptive means for zero, low and high dose; sign agreement with the binary exit ATT; inverse-variance summary across contexts with heterogeneity I². Nuisance models are not pooled.
+- **Status.** `role: informational_not_a_gate`. It never changes `gate_failures` or promotion. Whether it should replace the binary arms for exits and arrivals is a decision for a later protocol version, after comparison on real data.

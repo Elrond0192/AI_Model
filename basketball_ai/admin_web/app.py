@@ -12,6 +12,7 @@ from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from zoneinfo import ZoneInfo
 import json
 import math
+import logging
 import os
 import re
 import shutil
@@ -53,6 +54,7 @@ from basketball_ai.data.training_snapshots import (
     list_training_snapshots,
     load_training_snapshot,
 )
+from basketball_ai.utils.competitions import normalize_competition
 from basketball_ai.utils.seasons import _numeric_seasons
 from basketball_ai.admin_web.model_lifecycle import (
     cleanup_incomplete_candidates,
@@ -63,7 +65,15 @@ from basketball_ai.admin_web.model_lifecycle import (
 from basketball_ai.bb_rating.engine import BBRatingEngine
 from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
 from basketball_ai.scenarios.causal_attribution import estimate_teammate_exposure_att
+from basketball_ai.scenarios.scouting_config import (
+    ScoutingConfig,
+    ScoutingConfigConflict,
+    ScoutingConfigStore,
+    apply_suggestion,
+    specs_for_ui,
+)
 
+logger = logging.getLogger(__name__)
 MODEL_ROOT = Path(os.getenv("MODEL_DIR", "models_saved"))
 STATIC_ROOT = Path(__file__).with_name("static")
 API_BASE_URL = os.getenv("ADMIN_API_BASE_URL", "http://api:8000").rstrip("/")
@@ -84,6 +94,8 @@ class AdminState:
     snapshot: dict[str, Any] | None = None
     bb_rating_prediction_job: dict[str, Any] = field(default_factory=lambda: {"status": "idle", "stage": "Ready", "progress": 0, "message": "No BB Prediction Model run in progress.", "error": None, "started_at": None, "finished_at": None, "output": None})
     bb_rating_prediction_job_executor: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-admin-bb-rating-prediction"))
+    scouting_calibration_job: dict[str, Any] = field(default_factory=lambda: {"status": "idle", "stage": "Ready", "progress": 0, "message": "Nessuna calibrazione scouting in corso.", "error": None, "started_at": None, "finished_at": None, "request": None, "report": None})
+    scouting_executor: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-admin-scouting"))
     bb_rating: dict[str, Any] = field(
         default_factory=lambda: {
             "status": "idle",
@@ -448,6 +460,17 @@ def _operator(user: dict[str, str] = Depends(_user_from_request)) -> dict[str, s
 def _admin(user: dict[str, str] = Depends(_user_from_request)) -> dict[str, str]:
     if user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Administrator role required")
+    return user
+
+
+def _admin_csrf(
+    request: Request,
+    x_csrf_token: str = Header(default=""),
+    user: dict[str, str] = Depends(_admin),
+) -> dict[str, str]:
+    cookie = request.cookies.get(CSRF_COOKIE, "")
+    if not cookie or not x_csrf_token or not secrets.compare_digest(cookie, x_csrf_token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
     return user
 
 
@@ -2126,6 +2149,282 @@ def start_bb_rating_prediction(user: dict[str, str] = Depends(_csrf)) -> dict[st
     with STATE.lock:
         current = dict(STATE.bb_rating_prediction_job)
     return {"ok": True, "profile": active_profile, "job": current}
+
+
+# ---------------------------------------------------------------------------
+# Scouting configuration (administrator only)
+# ---------------------------------------------------------------------------
+
+def _scouting_store() -> ScoutingConfigStore:
+    return ScoutingConfigStore(MODEL_ROOT)
+
+
+def _scouting_catalog() -> dict[str, Any]:
+    """Leagues and competitions of the loaded dataset, to build override scopes."""
+    with STATE.lock:
+        data = STATE.data
+    if not isinstance(data, dict) or data.get("player_stats") is None:
+        return {"leagues": [], "competitions": [], "data_loaded": False}
+    stats = data["player_stats"]
+    league_dict = data.get("league_dict", {}) or {}
+    league_ids = sorted({int(v) for v in stats["league_id"].dropna().unique()}) if "league_id" in stats.columns else []
+    leagues = []
+    for lid in league_ids:
+        row = league_dict.get(lid, {}) or {}
+        key = str(row.get("league_key", row.get("code", row.get("name", lid)))).strip().upper()
+        leagues.append({"league_key": key, "name": str(row.get("name", key))})
+    competitions = sorted({str(v).strip().upper() for v in stats["competition"].dropna().unique()}) if "competition" in stats.columns else []
+    return {"leagues": leagues, "competitions": competitions, "data_loaded": True}
+
+
+def _scouting_overview() -> dict[str, Any]:
+    store = _scouting_store()
+    config = store.load()
+    with STATE.lock:
+        job = {k: v for k, v in STATE.scouting_calibration_job.items() if k != "report"}
+        report = STATE.scouting_calibration_job.get("report")
+    return {
+        "specs": specs_for_ui(),
+        "config": config.to_dict(),
+        "status": config.status,
+        "history": store.history(),
+        "catalog": _scouting_catalog(),
+        "job": job,
+        "report": report,
+    }
+
+
+class ScoutingConfigPayload(BaseModel):
+    global_values: dict[str, Any] = Field(default_factory=dict, alias="global")
+    overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    note: str = Field(default="", max_length=300)
+    base_version: int | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class ScoutingRollbackPayload(BaseModel):
+    version: int = Field(ge=1)
+
+
+class ScoutingCalibratePayload(BaseModel):
+    league_key: str | None = Field(default=None, max_length=32, pattern=r"^[A-Za-z0-9_]*$")
+    competition: str = Field(default="RS", min_length=1, max_length=16, pattern=r"^[A-Za-z0-9_]+$")
+    min_season: int = Field(ge=2000, le=2100)
+    max_season: int = Field(ge=2000, le=2100)
+    max_players_per_league: int = Field(default=150, ge=30, le=500)
+
+
+class ScoutingApplyPayload(BaseModel):
+    scope: str = Field(min_length=1, max_length=70, pattern=r"^[A-Za-z0-9_:]+$")
+    note: str = Field(default="", max_length=300)
+    base_version: int | None = None
+
+
+class ScoutingPreviewPayload(BaseModel):
+    league_key: str | None = Field(default=None, max_length=32, pattern=r"^[A-Za-z0-9_]*$")
+    season: int = Field(ge=2000, le=2100)
+    competition: str = Field(default="RS", min_length=1, max_length=16, pattern=r"^[A-Za-z0-9_]+$")
+    archetype: str | None = Field(default=None, max_length=64)
+    nationality: str | None = Field(default=None, max_length=32)
+    max_age: int | None = Field(default=None, ge=15, le=50)
+    top_n: int = Field(default=8, ge=1, le=20)
+    global_values: dict[str, Any] = Field(default_factory=dict, alias="global")
+    overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    model_config = {"populate_by_name": True}
+
+
+def _scouting_error(exc: ValueError) -> HTTPException:
+    return HTTPException(status_code=409 if isinstance(exc, ScoutingConfigConflict) else 400, detail=str(exc))
+
+
+@app.get("/admin-api/scouting/config")
+def scouting_config_status(user: dict[str, str] = Depends(_admin)) -> dict[str, Any]:
+    del user
+    return _scouting_overview()
+
+
+@app.put("/admin-api/scouting/config")
+def scouting_config_save(payload: ScoutingConfigPayload, user: dict[str, str] = Depends(_admin_csrf)) -> dict[str, Any]:
+    try:
+        config = _scouting_store().save(
+            payload.global_values, payload.overrides, actor=user["username"], note=payload.note,
+            base_version=payload.base_version,
+        )
+    except ValueError as exc:
+        raise _scouting_error(exc) from exc
+    _audit("scouting_config_saved", user["username"], "scouting", json.dumps(
+        {"version": config.version, "scopes": sorted(config.overrides), "note": config.note}, ensure_ascii=False))
+    return _scouting_overview()
+
+
+@app.post("/admin-api/scouting/config/rollback")
+def scouting_config_rollback(payload: ScoutingRollbackPayload, user: dict[str, str] = Depends(_admin_csrf)) -> dict[str, Any]:
+    try:
+        config = _scouting_store().rollback(payload.version, actor=user["username"])
+    except ValueError as exc:
+        raise _scouting_error(exc) from exc
+    _audit("scouting_config_rolled_back", user["username"], "scouting", json.dumps(
+        {"restored_version": payload.version, "new_version": config.version}))
+    return _scouting_overview()
+
+
+def _scouting_data_or_error() -> dict[str, Any]:
+    with STATE.lock:
+        data = STATE.data
+    if not isinstance(data, dict) or data.get("player_stats") is None:
+        raise HTTPException(status_code=409, detail="Carica prima i dati canonici da PostgreSQL")
+    return data
+
+
+def _scouting_league_ids(data: dict[str, Any], league_key: str | None) -> list[int] | None:
+    if not league_key:
+        return None
+    wanted = league_key.strip().upper()
+    ids = []
+    for key, row in (data.get("league_dict", {}) or {}).items():
+        value = str(row.get("league_key", row.get("code", row.get("name", key)))).strip().upper()
+        if value == wanted:
+            ids.append(int(key))
+    if not ids:
+        raise HTTPException(status_code=400, detail=f"Lega non presente nel dataset caricato: {league_key}")
+    return ids
+
+
+def _scouting_calibration_worker(data: dict[str, Any], request: dict[str, Any], actor: str) -> None:
+    from basketball_ai.scenarios.scouting_calibration import calibrate_scouting
+
+    try:
+        with STATE.lock:
+            STATE.scouting_calibration_job.update(
+                status="running", stage="Backtest sulla stagione successiva", progress=20,
+                message="Calcolo del BB-Rating osservato e confronto con la stagione successiva…",
+                error=None, started_at=_utcnow(), finished_at=None, report=None,
+            )
+        rating = BBRatingEngine(data["player_stats"], data.get("players"), data.get("leagues"))
+        engine = ChatScenarioEngine(None, data, bb_rating_engine=rating)
+        report = calibrate_scouting(
+            engine, competition=request["competition"],
+            seasons=list(range(request["min_season"], request["max_season"] + 1)),
+            leagues=request["league_ids"], max_players_per_league=request["max_players_per_league"],
+        )
+        report["league_key"] = request["league_key"]
+        with STATE.lock:
+            STATE.scouting_calibration_job.update(
+                status="completed", stage="Completata", progress=100, finished_at=_utcnow(), report=report,
+                message=f"{report['samples']} giocatori valutati." if report.get("samples") else "Nessun campione utilizzabile.",
+            )
+        _audit("scouting_calibration_completed", actor, "scouting", json.dumps(
+            {"samples": report.get("samples"), "status": report.get("status")}))
+    except Exception as exc:  # the job result is the error message; never crash the executor
+        logger.exception("scouting calibration failed")
+        with STATE.lock:
+            STATE.scouting_calibration_job.update(
+                status="failed", stage="Errore", progress=100, finished_at=_utcnow(), error=_safe_error(exc),
+                message="Calibrazione scouting non riuscita.",
+            )
+
+
+@app.post("/admin-api/scouting/calibrate")
+def scouting_calibrate(payload: ScoutingCalibratePayload, user: dict[str, str] = Depends(_admin_csrf)) -> dict[str, Any]:
+    if payload.max_season < payload.min_season:
+        raise HTTPException(status_code=400, detail="La stagione finale deve essere uguale o successiva alla iniziale")
+    data = _scouting_data_or_error()
+    league_ids = _scouting_league_ids(data, payload.league_key)
+    with STATE.lock:
+        if STATE.scouting_calibration_job.get("status") in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="Una calibrazione scouting è già in corso")
+        request = {
+            "league_key": (payload.league_key or "").upper() or None, "league_ids": league_ids,
+            "competition": normalize_competition(payload.competition), "min_season": payload.min_season,
+            "max_season": payload.max_season, "max_players_per_league": payload.max_players_per_league,
+        }
+        STATE.scouting_calibration_job.update(
+            status="queued", stage="In coda", progress=5, message="Calibrazione scouting in coda.", error=None,
+            started_at=_utcnow(), finished_at=None, report=None,
+            request={k: v for k, v in request.items() if k != "league_ids"},
+        )
+    _audit("scouting_calibration_started", user["username"], "scouting", json.dumps(
+        {k: v for k, v in request.items() if k != "league_ids"}))
+    STATE.scouting_executor.submit(_scouting_calibration_worker, data, request, user["username"])
+    return _scouting_overview()
+
+
+@app.get("/admin-api/scouting/calibrate")
+def scouting_calibration_status(user: dict[str, str] = Depends(_admin)) -> dict[str, Any]:
+    del user
+    with STATE.lock:
+        return dict(STATE.scouting_calibration_job)
+
+
+@app.post("/admin-api/scouting/calibrate/apply")
+def scouting_calibration_apply(payload: ScoutingApplyPayload, user: dict[str, str] = Depends(_admin_csrf)) -> dict[str, Any]:
+    with STATE.lock:
+        job = dict(STATE.scouting_calibration_job)
+    report = job.get("report") if job.get("status") == "completed" else None
+    if not report:
+        raise HTTPException(status_code=409, detail="Nessun report di calibrazione completato da applicare")
+    try:
+        config = apply_suggestion(
+            _scouting_store(), report.get("suggested") or {}, payload.scope, actor=user["username"],
+            note=payload.note or f"Calibrazione {report.get('competition')} ({report.get('samples')} campioni)",
+            base_version=payload.base_version,
+        )
+    except ValueError as exc:
+        raise _scouting_error(exc) from exc
+    _audit("scouting_calibration_applied", user["username"], "scouting", json.dumps(
+        {"scope": payload.scope, "version": config.version, "suggested": report.get("suggested")}))
+    return _scouting_overview()
+
+
+def _scouting_preview(data: dict[str, Any], payload: ScoutingPreviewPayload) -> dict[str, Any]:
+    config = ScoutingConfig.build(payload.global_values, payload.overrides, version=-1)
+    rating = BBRatingEngine(data["player_stats"], data.get("players"), data.get("leagues"))
+    engine = ChatScenarioEngine(None, data, bb_rating_engine=rating, scouting_config=config)
+    league_ids = _scouting_league_ids(data, payload.league_key)
+    parameters: dict[str, Any] = {}
+    if payload.archetype:
+        parameters["archetype"] = payload.archetype
+    if payload.nationality:
+        parameters["nationality"] = payload.nationality
+    if payload.max_age:
+        parameters["max_age"] = payload.max_age
+    if not league_ids:
+        parameters["all_leagues"] = True
+    spec = {
+        "scenario": "player_scouting", "season": payload.season,
+        "competition": normalize_competition(payload.competition), "top_n": payload.top_n, "parameters": parameters,
+    }
+    league_id = league_ids[0] if league_ids else None
+    result = engine.evaluate(spec, [], [], league_id, None)
+    rows = []
+    for row in result["result"].get("candidates", []):
+        report = row.get("scouting_report", {})
+        rows.append({
+            "player": row.get("player"), "league": row.get("league"), "age": row.get("age"),
+            "position": row.get("position"), "ranking_score": row.get("ranking_score"),
+            "bb_rating": row.get("bb_rating"), "tier": report.get("tier"),
+            "comparables": [c["player"] for c in report.get("comparables", [])],
+            "flags": report.get("reliability_flags", []), "summary": report.get("summary", []),
+        })
+    return {"candidates": rows, "support": result.get("support", {}), "limitations": result.get("limitations", [])}
+
+
+@app.post("/admin-api/scouting/preview")
+async def scouting_preview(payload: ScoutingPreviewPayload, user: dict[str, str] = Depends(_admin_csrf)) -> dict[str, Any]:
+    """Run a scouting search with *unsaved* parameters, using the dataset loaded in the admin."""
+    del user
+    data = _scouting_data_or_error()
+    try:
+        return await asyncio.to_thread(_scouting_preview, data, payload)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=_safe_error(exc)) from exc
+
 
 
 class CausalPanelRefreshPayload(BaseModel):

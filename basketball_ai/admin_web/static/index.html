@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark"><meta name="theme-color" content="#07131f">
   <title>AI Model Control Center</title>
-  <link rel="stylesheet" href="/assets/app.css?v=2.7.5">
+  <link rel="stylesheet" href="/assets/app.css?v=2.7.8">
   <link rel="stylesheet" href="/assets/assets/phosphor/regular/style.css">
   <link rel="stylesheet" href="/assets/assets/phosphor/fill/style.css">
 </head>
@@ -45,6 +45,9 @@
         </div>
         <div class="nav-group"><div class="nav-group-label">VALIDATION</div>
           <button class="nav-item" data-page="model-releases"><span class="nav-icon"><i class="ph ph-git-branch"></i></span><span>Release modelli</span></button>
+        </div>
+        <div class="nav-group admin-only"><div class="nav-group-label">SCOUTING</div>
+          <button class="nav-item admin-only" data-page="scouting"><span class="nav-icon"><i class="ph ph-binoculars"></i></span><span>Configurazione scouting</span></button>
         </div>
         <div class="nav-group"><div class="nav-group-label">LAB</div>
           <button class="nav-item" data-page="scenarios"><span class="nav-icon"><i class="ph ph-flask"></i></span><span>Scenario Lab</span></button>
@@ -213,6 +216,44 @@
       <section class="panel"><div class="panel-heading"><h2>Storico pronto per il modello</h2><button id="refresh-snapshots" class="btn btn-small btn-secondary">Aggiorna</button></div><p class="microcopy">Uno snapshot è una copia immutabile dei dati core storici. Prepararlo non allena il modello e non legge play-by-play.</p><div id="snapshots-list" class="profile-list"></div></section>
       <section class="panel"><div class="panel-heading"><h2>Stato delle stagioni</h2><button id="refresh-lifecycle" class="btn btn-small btn-secondary">Aggiorna</button></div><p class="microcopy">Segna una stagione <strong>Completa</strong> solo quando AdvancedStats e risultati finali sono definitivi. Il training esclude automaticamente le stagioni <strong>In corso</strong>; resta bloccato solo in presenza di stagioni non classificate o <strong>Bloccate</strong>.</p><div id="season-lifecycle-list" class="profile-list"></div></section>
       <section class="panel contract-panel"><div class="panel-heading"><h2>Contratto dati canonical</h2></div><div class="contract-tags"><span>"AI_Source"."Leagues"</span><span>"AI_Source"."Teams"</span><span>"AI_Source"."Players"</span><span>player_competition_stats</span><span>team_competition_stats</span><span>immutable training snapshot</span><span>scenario_* serving</span></div></section>
+    </section>
+  </template>
+
+  <template id="page-scouting">
+    <section class="page scouting-page">
+      <div class="page-heading action-heading">
+        <div>
+          <h1>Configurazione scouting</h1>
+          <p>Parametri dello scouting globali o per lega e competizione. Il salvataggio crea una nuova versione che l'API usa dalla richiesta successiva, senza riavvio. Solo dati statistici: stipendi, contratti e infortuni non sono nei dati.</p>
+        </div>
+        <div class="button-row">
+          <button id="sc-discard" class="btn btn-secondary btn-small">Scarta modifiche</button>
+          <button id="sc-save" class="btn btn-primary btn-small">Salva configurazione</button>
+        </div>
+      </div>
+      <div id="sc-meta" class="kpi-grid four"></div>
+      <section class="panel">
+        <div class="panel-heading"><h2>Parametri</h2></div>
+        <div id="sc-scope" class="form-grid"></div>
+        <div id="sc-params"></div>
+        <label class="microcopy-label">Nota della versione<input id="sc-note" maxlength="300" placeholder="Es. soglie più severe per la LBA"></label>
+      </section>
+      <section class="panel">
+        <div class="panel-heading"><h2>Calibrazione da storico</h2><span class="muted-inline">pesi del ranking e soglie dei tier</span></div>
+        <p class="microcopy">Ogni stagione S viene valutata sul BB-Rating osservato in S+1 (stessa lega e competizione). Il risultato è una proposta: la applichi tu all'ambito che preferisci.</p>
+        <div id="sc-calib-form" class="form-grid"></div>
+        <div id="sc-calib-job"></div>
+        <div id="sc-calib-report"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-heading"><h2>Anteprima ricerca</h2><span class="muted-inline">usa i parametri non ancora salvati</span></div>
+        <div id="sc-preview-form" class="form-grid"></div>
+        <div id="sc-preview-result" class="table-shell"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-heading"><h2>Versioni</h2></div>
+        <div id="sc-history" class="table-shell"></div>
+      </section>
     </section>
   </template>
 
@@ -498,7 +539,7 @@
     </section>
   </template>
 
-  <script src="/assets/app.js?v=2.7.5" defer></script>
+  <script src="/assets/app.js?v=2.7.8" defer></script>
 </body>
 </html>
 

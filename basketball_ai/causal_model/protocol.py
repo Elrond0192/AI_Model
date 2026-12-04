@@ -17,7 +17,7 @@ from basketball_ai.causal_model.architecture import default_architecture, valida
 
 MODEL_SLUG = "causal_attribution"
 MODEL_ARTIFACT_NAME = "BBallstatCausalAttributionModel"
-MODEL_VERSION = "1.4.0"
+MODEL_VERSION = "1.5.0"
 FEATURE_VERSION = "causal-five-component-attribution-v4"
 LEGACY_FEATURE_VERSION = "causal-team-switch-pre-treatment-v1"
 PREVIOUS_FEATURE_VERSION = "causal-team-switch-pre-treatment-v2"
@@ -69,7 +69,9 @@ DEFAULT_SPEC: dict[str, Any] = {
         "minimum_treated_overlap_share": 0.80,
         "minimum_control_effective_sample_size": 20.0,
         "maximum_weighted_smd": 0.25,
-        "minimum_team_clusters": 10,
+        "minimum_team_clusters": 6,
+        "asymptotic_team_clusters": 10,
+        "few_cluster_inference": "webb_wild_cluster_score_bootstrap_t_with_t_quantile_floor_below_asymptotic_clusters",
         "minimum_pretrend_per_arm": 20,
         "minimum_pretrend_control_ess": 20.0,
         "maximum_pretrend_weighted_smd": 0.10,

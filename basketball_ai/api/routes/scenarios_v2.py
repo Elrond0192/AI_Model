@@ -211,6 +211,7 @@ async def evaluate_scenario(body: ScenarioRequestV2, request: Request):
             bb_rating_uncertainty=getattr(request.app.state, "bb_rating_uncertainty", None),
             bb_rating_prediction_model=getattr(request.app.state, "bb_rating_future_prediction_model", None),
             future_performance_model=getattr(request.app.state, "future_performance_model", None),
+            scouting_config=getattr(request.app.state, "scouting_config_store", None),
         )
         payload = engine.evaluate(
             body.model_dump(),

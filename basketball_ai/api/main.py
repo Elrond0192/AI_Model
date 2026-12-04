@@ -286,6 +286,11 @@ def _load_app_state() -> None:
         logger.error("[API] Direct BB-Rating future prediction model unavailable: %s", exc)
         app_state["bb_rating_future_prediction_model"] = None
 
+    from basketball_ai.scenarios.scouting_config import ScoutingConfigStore
+
+    # The admin writes MODEL_DIR/scouting/config.json; the store re-reads it only when it changes.
+    app_state["scouting_config_store"] = ScoutingConfigStore(model_dir)
+
     try:
         app_state["future_performance_model"] = _load_future_performance_model(model_dir)
     except Exception as exc:
@@ -365,6 +370,7 @@ async def lifespan(app: FastAPI):
     app.state.bb_rating_engine = app_state.get("bb_rating_engine")
     app.state.bb_rating_uncertainty = app_state.get("bb_rating_uncertainty")
     app.state.future_performance_model = app_state.get("future_performance_model")
+    app.state.scouting_config_store = app_state.get("scouting_config_store")
     app.state.bb_rating_future_prediction_model = app_state.get("bb_rating_future_prediction_model")
     app.state.model_metadata = _model_metadata(os.environ.get("MODEL_DIR", "models_saved"))
 

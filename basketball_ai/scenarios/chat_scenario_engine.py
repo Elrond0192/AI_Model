@@ -40,6 +40,7 @@ from basketball_ai.scenarios.causal_attribution import (
     estimate_roster_context_decline_att,
 )
 from basketball_ai.scenarios.causal_panels import CausalPanelBuilderMixin
+from basketball_ai.scenarios.scouting_report import ScoutingReportMixin
 from basketball_ai.scenarios.chat_common import (  # noqa: F401
     _PLAYER_METRICS,
     _TEAM_METRICS,
@@ -55,7 +56,7 @@ from basketball_ai.scenarios.chat_common import (  # noqa: F401
 )
 
 
-class ChatScenarioEngine(CausalPanelBuilderMixin):
+class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
     """Evaluate structured basketball questions for the conversational layer."""
 
     def __init__(
@@ -67,6 +68,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
         future_performance_model: Any | None = None,
         bb_rating_prediction_model: Any | None = None,
         outcome_exclude_metrics: Iterable[str] | None = None,
+        scouting_config: Any | None = None,
     ) -> None:
         # Kept only for call-site compatibility: the native Prediction Model was
         # removed, so ``ensemble`` is never used for inference.
@@ -77,6 +79,8 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
         self.bb_rating_uncertainty = bb_rating_uncertainty
         self.bb_rating_prediction_model = bb_rating_prediction_model
         self.future_performance_model = future_performance_model
+        # ScoutingConfig (fixed) or ScoutingConfigStore (re-read on change); None = defaults.
+        self.scouting_config = scouting_config
         # Metric keys removed from the BB-Rating used as causal outcome (a
         # sensitivity analysis dropping team-context-dependent components).
         self.outcome_exclude_metrics = frozenset(
@@ -3132,7 +3136,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
                 samples.append(delta)
         return samples
 
-    def _league_quality_fallback(self, source_league_id: int, target_league_id: int) -> float:
+    def _league_quality_fallback(self, source_league_id: int, target_league_id: int, step: float = 0.35) -> float:
         """Conservative native-rating prior for a league transition.
 
         Lower competition-tier numbers represent stronger leagues. If either
@@ -3145,7 +3149,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
             target_rank = int(float(target_tier))
         except (TypeError, ValueError):
             return 0.0
-        return float(np.clip((target_rank - source_rank) * 0.35, -1.5, 1.5))
+        return float(np.clip((target_rank - source_rank) * step, -1.5, 1.5))
 
     @staticmethod
     def _normalise_player_overrides(value: Any) -> dict[str, Any]:
@@ -5285,33 +5289,21 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
         results.sort(key=lambda row: row["rating"], reverse=True)
         return {"result": {"team": self._team_name(teams[0]), "competition": competition, "players": results[: int(spec.get("top_n", 5))]}, "evidence": [{"type": "players_evaluated", "count": len(results)}], "support": {"method": "strict_ensemble_rank", "samples": len(results), "confidence": _confidence(len(results))}, "limitations": []}
 
-    def _player_scouting(self, spec, players, teams, source_league, target_league):
-        """Scouting in one league, or across leagues when none is given.
-
-        Without a league (or with ``parameters.all_leagues`` / ``parameters.leagues``)
-        every league that has a pool for the season and competition is searched
-        independently, so percentiles stay league-relative, and the shortlists are
-        merged by ranking score. Team-aware scouting stays single-league.
-        """
+    def _scouting_league_ids(self, spec, season: int, competition: str) -> list[int]:
         parameters = spec.get("parameters", {}) or {}
-        league_id = target_league if target_league is not None else source_league
-        league_filter = parameters.get("leagues")
-        multi = league_id is None or bool(parameters.get("all_leagues")) or bool(league_filter)
-        if not multi:
-            return self._player_scouting_single_league(spec, players, teams, source_league, target_league)
-        if teams:
-            raise ValueError("team-aware scouting requires a single league")
-        season = int(spec["season"])
-        competition = normalize_competition(spec.get("target_competition") or spec["competition"])
         stats = self.data.get("player_stats", pd.DataFrame())
         if stats.empty or not {"league_id", "season", "competition"}.issubset(stats.columns):
             raise ValueError("Player competition statistics are unavailable")
         mask = (stats["season"].map(_year) == season) & (stats["competition"].map(normalize_competition) == competition)
         league_ids = sorted({lid for lid in stats.loc[mask, "league_id"].map(_to_int).dropna()})
+        league_filter = parameters.get("leagues")
         if league_filter:
             wanted = {str(item).strip().upper() for item in league_filter}
             league_ids = [lid for lid in league_ids if str(self._league_key(lid)).strip().upper() in wanted]
-        top_n = int(spec.get("top_n", 5))
+        return league_ids
+
+    def _scouting_search_leagues(self, spec, players, league_ids: list[int], top_n: int):
+        """Run team-less scouting in each league; percentiles stay league-relative."""
         merged: list[dict[str, Any]] = []
         base: dict[str, Any] | None = None
         searched: list[str] = []
@@ -5319,9 +5311,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
         evidence_counts = {"eligible_candidates": 0, "missing_identity_exclusions": 0}
         for lid in league_ids:
             try:
-                payload = self._player_scouting_single_league(
-                    {**spec, "top_n": top_n}, players, [], lid, lid
-                )
+                payload = self._player_scouting_single_league({**spec, "top_n": top_n}, players, [], lid, lid)
             except ValueError:
                 skipped += 1
                 continue
@@ -5331,20 +5321,124 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
             for item in payload.get("evidence", []):
                 if item.get("type") in evidence_counts:
                     evidence_counts[item["type"]] += int(item.get("count", 0))
+        return merged, base, searched, skipped, evidence_counts
+
+    def _player_scouting(self, spec, players, teams, source_league, target_league):
+        """Scout-style search: one league, all leagues, or all leagues for a target team.
+
+        * One league (default when a league is given): league-relative ranking.
+        * No league / ``all_leagues`` / ``leagues``: every league is searched
+          independently and the shortlists are merged.
+        * With a team and ``all_leagues``/``leagues``: the team's own league is
+          scored with the roster-aware Team Fit and the other leagues are searched
+          and *translated* into the team's league (empirical cross-league
+          transitions, league-quality prior as fallback), then ranked by how they
+          would fit the observed rotation and the archetypes the roster lacks.
+
+        Every candidate carries a ``scouting_report`` (20-80 skill grades, age stage,
+        physical profile, BB-Rating trajectory, floor/ceiling, reliability flags,
+        recommendation tier and an Italian summary). Salaries, injuries and
+        contracts are deliberately absent: the data do not contain them.
+        """
+        parameters = spec.get("parameters", {}) or {}
+        league_id = target_league if target_league is not None else source_league
+        multi = league_id is None or bool(parameters.get("all_leagues")) or bool(parameters.get("leagues"))
+        season = int(spec["season"])
+        competition = normalize_competition(spec.get("target_competition") or spec["competition"])
+        top_n = int(spec.get("top_n", 5))
+
+        if not multi:
+            payload = self._player_scouting_single_league(spec, players, teams, source_league, target_league)
+            team_id = _to_int(teams[0]) if teams else None
+            roster_needs = (payload["result"].get("team_fit") or {}).get("roster_needs") if teams else None
+            self._scouting_enrich(
+                payload["result"].get("candidates", []), competition=competition, season=season,
+                team_id=team_id, team_league=_to_int(league_id) if teams else None, roster_needs=roster_needs,
+            )
+            if teams:
+                payload["result"]["candidates"].sort(
+                    key=lambda r: (r.get("scouting_report", {}).get("for_team", {}).get("team_ranking_score") or 0.0),
+                    reverse=True,
+                )
+            payload.setdefault("support", {})["scouting_config"] = self._scouting_params(
+                league_id, competition).public()
+            return payload
+
+        league_ids = self._scouting_league_ids(spec, season, competition)
+        team_payload: dict[str, Any] | None = None
+        team_id = team_league = None
+        roster_needs = None
+        if teams:
+            team_id = _to_int(teams[0])
+            team_row = (self.data.get("team_dict", {}) or {}).get(team_id, {}) or {}
+            team_league = _to_int(team_row.get("league_id")) if team_row.get("league_id") is not None else (
+                _to_int(league_id) if league_id is not None else None
+            )
+            if team_league is None:
+                raise ValueError("league of the target team could not be resolved")
+            team_payload = self._player_scouting_single_league(
+                {**spec, "top_n": top_n}, players, teams, team_league, team_league
+            )
+            roster_needs = (team_payload["result"].get("team_fit") or {}).get("roster_needs")
+            league_ids = [lid for lid in league_ids if lid != team_league]
+
+        merged, base, searched, skipped, evidence_counts = self._scouting_search_leagues(
+            spec, players, league_ids, top_n
+        )
+        if team_payload is not None:
+            # Same-league candidates already carry the roster-aware Team Fit; the
+            # other leagues are enriched with translation and need alignment.
+            own = team_payload["result"].get("candidates", [])
+            self._scouting_enrich(own, competition=competition, season=season, team_id=team_id,
+                                  team_league=team_league, roster_needs=roster_needs)
+            self._scouting_enrich(merged, competition=competition, season=season, team_id=team_id,
+                                  team_league=team_league, roster_needs=roster_needs)
+            for row in own:
+                row["search_scope"] = "stessa_lega_della_squadra"
+            for row in merged:
+                row["search_scope"] = "altra_lega_tradotta"
+            merged = own + merged
+            base = base or team_payload
+            searched = [self._league_name(team_league)] + searched
+            merged.sort(
+                key=lambda r: (r.get("scouting_report", {}).get("for_team", {}).get("team_ranking_score") or 0.0),
+                reverse=True,
+            )
+        else:
+            if base is None:
+                raise ValueError("No candidates match the scouting filters in any league; verify role, nationality, age and minimum playing-time requirements")
+            self._scouting_enrich(merged, competition=competition, season=season)
+            merged.sort(key=lambda row: (row.get("ranking_score") or 0.0), reverse=True)
         if base is None:
             raise ValueError("No candidates match the scouting filters in any league; verify role, nationality, age and minimum playing-time requirements")
-        merged.sort(key=lambda row: (row.get("ranking_score") or 0.0), reverse=True)
+
         result = {**base["result"], "candidates": merged[:top_n], "leagues_searched": searched,
                   "leagues_without_matches": skipped}
+        if team_payload is not None:
+            result["team_fit"] = team_payload["result"].get("team_fit")
+            result["target_team"] = self._team_name(team_id)
         limitations = list(base.get("limitations", [])) + [
             "Ricerca multi-lega: i percentili sono relativi a ciascuna lega e il BB-Rating è contestuale alla lega; "
             "il confronto tra leghe di livello diverso non è normalizzato per livello competitivo.",
+            "Il report di scouting usa solo dati osservati (statistiche, età, misure, storico BB-Rating): "
+            "stipendi, contratti, infortuni e disponibilità non sono nei dati e non vengono stimati.",
         ]
+        if team_payload is not None:
+            limitations.append(
+                "Per i candidati di altre leghe la traduzione verso la lega della squadra usa transizioni storiche "
+                "osservate (o un prior di livello lega) e l'allineamento ai bisogni è indicativo: non include la "
+                "complementarità con i singoli compagni calcolata per i candidati della stessa lega."
+            )
         return {
             "result": result,
             "evidence": [{"type": key, "count": value} for key, value in evidence_counts.items()]
             + [{"type": "leagues_searched", "count": len(searched)}],
-            "support": {**base.get("support", {}), "method": "multi_league_transparent_scouting"},
+            "support": {
+                **base.get("support", {}),
+                "scouting_config": self._scouting_params(
+                    team_league if team_payload is not None else league_id, competition).public(),
+                "method": "multi_league_team_aware_scouting" if team_payload is not None else "multi_league_transparent_scouting",
+            },
             "limitations": limitations,
         }
 
@@ -6016,7 +6110,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
             components = pd.DataFrame({
                 "fit": candidates["_fit_score"], "bb": candidates["_bb_rating"], "pred": candidates["_bb_prediction"],
             })
-            weights = pd.Series({"fit": 0.4, "bb": 0.4, "pred": 0.2})
+            weights = pd.Series(self._scouting_params(league_id, competition).rank_weights)
             available = components.notna().mul(weights, axis=1)
             candidates["_rank_score"] = components.fillna(0.0).mul(weights, axis=1).sum(axis=1) / available.sum(axis=1)
             ranked = candidates.loc[ranked.index].sort_values(["_rank_score", "rating"], ascending=[False, False])
@@ -6210,6 +6304,8 @@ class ChatScenarioEngine(CausalPanelBuilderMixin):
             primary_archetypes = primary_archetypes[:3]
             results.append({
                 "player": row["_name"],
+                "_player_id": row.get("_pid"),
+                "_league_id": _to_int(league_id),
                 "fit_score": round(_finite(row.get("_fit_score"), individual_score), 1),
                 "ranking_score": round(_finite(row.get("_rank_score"), individual_score), 1),
                 "bb_rating": round(float(row["_bb_rating"]), 1) if pd.notna(row.get("_bb_rating")) else None,

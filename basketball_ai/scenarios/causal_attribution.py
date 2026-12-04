@@ -108,6 +108,55 @@ def _weighted_smd(x_t: np.ndarray, x_c: np.ndarray, w_t: np.ndarray, w_c: np.nda
     return delta / pooled if pooled > 1e-9 else (0.0 if delta < 1e-9 else 999.0)
 
 
+#: Team-clustered inference. With at least ASYMPTOTIC_TEAM_CLUSTERS clusters the
+#: cluster-robust influence-function SE is used as before. With MINIMUM_TEAM_CLUSTERS
+#: to ASYMPTOTIC-1 clusters the SE is widened by a Webb wild cluster score-bootstrap-t
+#: critical value (never below the t(G-1) value); below the minimum no estimate is made.
+ASYMPTOTIC_TEAM_CLUSTERS = 10
+MINIMUM_TEAM_CLUSTERS = 6
+WILD_BOOTSTRAP_DRAWS = 4999
+WILD_BOOTSTRAP_SEED = 20240607
+_WEBB_WEIGHTS = np.array([-math.sqrt(1.5), -1.0, -math.sqrt(0.5), math.sqrt(0.5), 1.0, math.sqrt(1.5)])
+
+
+def few_cluster_critical_value(cluster_scores: np.ndarray, level: float = 0.95) -> float:
+    """Two-sided critical value for a mean of a few clusters' influence scores.
+
+    Score bootstrap-t (Webb 6-point weights, CR1 studentisation) combined with the
+    t(G-1) quantile by taking the larger: conservative for small G, converging to
+    the normal value as G grows.
+    """
+    from scipy import stats as scipy_stats
+
+    scores = np.asarray(cluster_scores, dtype=float)
+    groups = int(len(scores))
+    if groups < 2:
+        return math.inf
+    rng = np.random.default_rng(WILD_BOOTSTRAP_SEED)
+    weights = rng.choice(_WEBB_WEIGHTS, size=(WILD_BOOTSTRAP_DRAWS, groups))
+    perturbed = weights * scores[None, :]
+    numerator = perturbed.sum(axis=1)
+    # Studentise around the bootstrap estimate (re-centred scores), exactly as the
+    # CR1 standard error is computed around the point estimate.
+    centred = perturbed - perturbed.mean(axis=1, keepdims=True)
+    denominator = np.sqrt(groups / (groups - 1.0) * np.square(centred).sum(axis=1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_stat = np.where(denominator > 1e-12, np.abs(numerator) / denominator, 0.0)
+    bootstrap_value = float(np.quantile(t_stat, level))
+    t_value = float(scipy_stats.t.ppf(0.5 + level / 2.0, df=groups - 1))
+    return max(bootstrap_value, t_value)
+
+
+def _few_cluster_se(cluster_frame: pd.DataFrame, keys: list[str], n: int) -> tuple[float, int]:
+    """CR1 SE widened to the bootstrap-t critical value, expressed as an equivalent SE."""
+    grouped = cluster_frame.groupby(keys, sort=False, dropna=False)["influence"].sum().to_numpy(dtype=float)
+    groups = int(len(grouped))
+    if groups < 2:
+        return math.inf, groups
+    cr1 = math.sqrt(groups / (groups - 1.0) * float(np.square(grouped).sum())) / n
+    return cr1 * few_cluster_critical_value(grouped) / 1.96, groups
+
+
 def _att_influence_standard_error(
     outcome: np.ndarray,
     outcome_model: np.ndarray,
@@ -160,16 +209,26 @@ def _att_influence_standard_error(
             var_post, n_post = cluster_variance(["team_post"])
             var_intersection, n_intersection = cluster_variance(["team_pre", "team_post"])
             cluster_count = min(n_pre, n_post)
-            if cluster_count >= 10:
+            if cluster_count >= ASYMPTOTIC_TEAM_CLUSTERS:
                 variance = max(var_pre + var_post - var_intersection, 0.0)
                 return (
                     math.sqrt(variance),
                     "two_way_team_cluster_robust_influence_function",
                     cluster_count,
                 )
+            if cluster_count >= MINIMUM_TEAM_CLUSTERS:
+                # Two-way sandwiches are unreliable with few clusters: take the
+                # more conservative of the two one-way wild-bootstrap SEs.
+                se_pre, _ = _few_cluster_se(cluster_frame, ["team_pre"], n)
+                se_post, _ = _few_cluster_se(cluster_frame, ["team_post"], n)
+                return (
+                    max(se_pre, se_post),
+                    "wild_cluster_bootstrap_t_few_clusters_max_of_one_way",
+                    cluster_count,
+                )
             return (
                 math.sqrt(max(float(np.var(influence, ddof=1)) / n, 0.0)),
-                "influence_function_iid_fallback_fewer_than_10_clusters",
+                f"influence_function_iid_fallback_fewer_than_{MINIMUM_TEAM_CLUSTERS}_clusters",
                 cluster_count,
             )
 
@@ -182,16 +241,20 @@ def _att_influence_standard_error(
             "influence": influence,
         }).groupby("cluster", sort=False)["influence"].sum()
         cluster_count = int(len(grouped))
-        if cluster_count >= 10:
+        if cluster_count >= ASYMPTOTIC_TEAM_CLUSTERS:
             variance = (
                 cluster_count / (cluster_count - 1)
                 * float(np.square(grouped.to_numpy(dtype=float)).sum())
                 / (n * n)
             )
             return math.sqrt(max(variance, 0.0)), "team_cluster_robust_influence_function", cluster_count
+        if cluster_count >= MINIMUM_TEAM_CLUSTERS:
+            few_frame = pd.DataFrame({"cluster": cluster_values.astype(str), "influence": influence})
+            se_few, _ = _few_cluster_se(few_frame, ["cluster"], n)
+            return se_few, "wild_cluster_bootstrap_t_few_clusters", cluster_count
         return (
             math.sqrt(max(float(np.var(influence, ddof=1)) / n, 0.0)),
-            "influence_function_iid_fallback_fewer_than_10_clusters",
+            f"influence_function_iid_fallback_fewer_than_{MINIMUM_TEAM_CLUSTERS}_clusters",
             cluster_count,
         )
     return (
@@ -360,7 +423,7 @@ def _estimate_team_switch_att_impl(
             return _unavailable("team_cluster_ids_unavailable_for_strict_causal_estimate", rows=len(frame))
         if frame["team_pre_id"].isna().any() or frame["team_post_id"].isna().any():
             return _unavailable("team_cluster_ids_incomplete_for_strict_causal_estimate", rows=len(frame))
-        if frame["team_pre_id"].nunique() < 10 or frame["team_post_id"].nunique() < 10:
+        if frame["team_pre_id"].nunique() < MINIMUM_TEAM_CLUSTERS or frame["team_post_id"].nunique() < MINIMUM_TEAM_CLUSTERS:
             return _unavailable("team_cluster_support_insufficient", rows=len(frame))
 
         base_numeric_covariates = [
@@ -572,7 +635,7 @@ def _estimate_team_switch_att_impl(
             y, mu0, t, propensity, effect, frame["global_id"].to_numpy(),
         )
         ci = [round(effect - 1.96 * se, 3), round(effect + 1.96 * se, 3)]
-        if require_pretrend_validation and team_cluster_count < 10:
+        if require_pretrend_validation and team_cluster_count < MINIMUM_TEAM_CLUSTERS:
             return _unavailable(
                 "team_cluster_support_insufficient_after_overlap",
                 rows=len(frame), treated=nt, control=nc,
@@ -681,9 +744,9 @@ def _estimate_team_switch_att_impl(
                 "cluster_count": pre_cluster_count,
                 "uncertainty_method": pre_uncertainty_method,
             }
-            if pre_cluster_count < 10:
+            if pre_cluster_count < MINIMUM_TEAM_CLUSTERS:
                 pretrend_payload["status"] = "failed"
-                pretrend_payload["reason"] = "pretrend_team_cluster_support_below_10"
+                pretrend_payload["reason"] = f"pretrend_team_cluster_support_below_{MINIMUM_TEAM_CLUSTERS}"
             elif pre_control_ess < 20:
                 pretrend_payload["status"] = "failed"
                 pretrend_payload["reason"] = "pretrend_control_effective_sample_size_below_20"
@@ -1096,6 +1159,184 @@ def estimate_teammate_exit_att(
     return result
 
 
+
+
+DOSE_RESPONSE_MIN_ROWS = 60
+DOSE_RESPONSE_MIN_POSITIVE = 20
+DOSE_RESPONSE_MIN_DOSE_SD = 0.02
+DOSE_RESPONSE_UNIT = 0.10
+_DOSE_COVARIATES = (
+    "baseline_bb_rating", "minutes_pre", "usage_pre", "age_pre", "team_strength_pre",
+    "roster_quality_pre", "roster_complementarity_pre",
+)
+
+
+def _cluster_ols_dose(
+    design: np.ndarray, y: np.ndarray, column: int, teams: np.ndarray, players: np.ndarray,
+) -> dict[str, Any]:
+    """OLS coefficient of ``column`` with team-cluster (few-cluster aware) and player-cluster SE."""
+    n, k = design.shape
+    bread = np.linalg.pinv(design.T @ design)
+    beta = bread @ design.T @ y
+    resid = y - design @ beta
+    row_scores = (design @ bread[:, column]) * resid  # influence of each row on beta[column]
+
+    def cluster_scores(labels: np.ndarray) -> np.ndarray:
+        return pd.Series(row_scores).groupby(pd.Series(labels).astype(str).to_numpy()).sum().to_numpy(dtype=float)
+
+    team_scores = cluster_scores(teams)
+    groups = int(len(team_scores))
+    dof_adjust = (n - 1.0) / max(n - k, 1.0)
+    se = math.inf
+    method = "unavailable"
+    if groups >= 2:
+        cr1 = math.sqrt(groups / (groups - 1.0) * dof_adjust * float(np.square(team_scores).sum()))
+        if groups >= ASYMPTOTIC_TEAM_CLUSTERS:
+            se, method = cr1, "team_cluster_cr1"
+        else:
+            se, method = cr1 * few_cluster_critical_value(team_scores) / 1.96, "team_cluster_wild_bootstrap_t"
+    player_scores = cluster_scores(players)
+    if 1 < len(player_scores) < n:
+        k_players = len(player_scores)
+        player_se = math.sqrt(k_players / (k_players - 1.0) * dof_adjust * float(np.square(player_scores).sum()))
+        if player_se > se:
+            se, method = player_se, method + "+player_cluster_max"
+    return {"beta": float(beta[column]), "se": float(se), "teams": groups, "method": method,
+            "residual": resid, "beta_all": beta}
+
+
+def estimate_roster_dose_response(
+    panel: pd.DataFrame, *, dose: str, other_dose: str | None = None,
+) -> dict[str, Any]:
+    """Continuous-exposure (dose-response) effect of a roster change on the focal BB-Rating change.
+
+    Informational estimand that runs alongside the binary treated/control arms: the
+    outcome is ``outcome - baseline_bb_rating`` regressed on the dose with baseline
+    covariates, the competing dose, role and season effects. The effect is reported
+    per +0.10 dose (e.g. a rotation player with 20% of rotation minutes and BB-Rating 50).
+    It is not a gate and not a player-specific effect.
+    """
+    needed = {"global_id", "outcome", "baseline_bb_rating", "team_pre_id", "transition_season", dose}
+    if not isinstance(panel, pd.DataFrame) or panel.empty or not needed.issubset(panel.columns):
+        return {"available": False, "reason": "dose_panel_missing_columns", "rows": 0}
+    frame = panel.copy()
+    for column in ("outcome", "baseline_bb_rating", dose):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.dropna(subset=["outcome", "baseline_bb_rating", dose, "team_pre_id"])
+    frame = frame.drop_duplicates(["global_id", "transition_season"], keep="last").reset_index(drop=True)
+    rows = int(len(frame))
+    values = frame[dose].to_numpy(dtype=float)
+    positive = int((values > 0).sum())
+    dose_sd = float(np.std(values)) if rows else 0.0
+    reasons = []
+    if rows < DOSE_RESPONSE_MIN_ROWS:
+        reasons.append("rows_below_%d" % DOSE_RESPONSE_MIN_ROWS)
+    if positive < DOSE_RESPONSE_MIN_POSITIVE:
+        reasons.append("positive_dose_rows_below_%d" % DOSE_RESPONSE_MIN_POSITIVE)
+    if dose_sd < DOSE_RESPONSE_MIN_DOSE_SD:
+        reasons.append("dose_variation_below_%.2f" % DOSE_RESPONSE_MIN_DOSE_SD)
+    teams = frame["team_pre_id"].astype(str).to_numpy() if rows else np.array([])
+    team_count = int(len(set(teams))) if rows else 0
+    if team_count < MINIMUM_TEAM_CLUSTERS:
+        reasons.append("team_clusters_below_%d" % MINIMUM_TEAM_CLUSTERS)
+    base = {"rows": rows, "positive_dose_rows": positive, "team_clusters": team_count,
+            "dose_sd": round(dose_sd, 4), "unit_dose_increase": DOSE_RESPONSE_UNIT}
+    if reasons:
+        return {"available": False, "reason": ",".join(reasons), **base}
+
+    columns: list[np.ndarray] = [np.ones(rows), values]
+    if other_dose and other_dose in frame.columns:
+        columns.append(pd.to_numeric(frame[other_dose], errors="coerce").fillna(0.0).to_numpy(dtype=float))
+    for name in _DOSE_COVARIATES:
+        if name not in frame.columns:
+            continue
+        col = pd.to_numeric(frame[name], errors="coerce")
+        fill = float(col.median()) if col.notna().any() else 0.0
+        col = col.fillna(fill).to_numpy(dtype=float)
+        std = float(np.std(col))
+        if std > 1e-9:
+            columns.append((col - float(np.mean(col))) / std)
+    if "pretrend_delta_bb_rating" in frame.columns:
+        pre = pd.to_numeric(frame["pretrend_delta_bb_rating"], errors="coerce")
+        missing = pre.isna().to_numpy(dtype=float)
+        pre_filled = pre.fillna(0.0).to_numpy(dtype=float)
+        std = float(np.std(pre_filled))
+        if std > 1e-9:
+            columns.append(pre_filled / std)
+        if 0 < missing.sum() < rows:
+            columns.append(missing)
+    for column_name, prefix in (("role_pre", "role"), ("transition_season", "season")):
+        if column_name not in frame.columns:
+            continue
+        dummies = pd.get_dummies(frame[column_name].astype(str), prefix=prefix, drop_first=True, dtype=float)
+        for dummy in dummies.columns:
+            if float(dummies[dummy].std()) > 0:
+                columns.append(dummies[dummy].to_numpy(dtype=float))
+    design = np.column_stack(columns)
+    y = frame["outcome"].to_numpy(dtype=float) - frame["baseline_bb_rating"].to_numpy(dtype=float)
+    players = frame["global_id"].astype(str).to_numpy()
+    fit = _cluster_ols_dose(design, y, 1, teams, players)
+    if not math.isfinite(fit["se"]):
+        return {"available": False, "reason": "dose_standard_error_unavailable", **base}
+    unit = DOSE_RESPONSE_UNIT
+    effect = unit * fit["beta"]
+    half = 1.96 * unit * fit["se"]
+
+    # Linearity check: does a quadratic term add anything (cluster-robust t)?
+    centred = values - float(np.mean(values))
+    quad = _cluster_ols_dose(np.column_stack([design, centred ** 2]), y, design.shape[1], teams, players)
+    quad_t = quad["beta"] / quad["se"] if math.isfinite(quad["se"]) and quad["se"] > 0 else None
+
+    positives = values[values > 0]
+    cut = float(np.median(positives))
+    change = y
+    groups = [
+        ("zero", values <= 0), ("low", (values > 0) & (values <= cut)), ("high", values > cut),
+    ]
+    descriptive = [{
+        "group": name, "rows": int(mask.sum()),
+        "mean_bb_rating_change": round(float(change[mask].mean()), 3) if mask.any() else None,
+        "mean_dose": round(float(values[mask].mean()), 4) if mask.any() else None,
+    } for name, mask in groups]
+    return {
+        "available": True, "reason": None, **base,
+        "effect_per_0_10_dose_bb_rating_points": round(float(effect), 4),
+        "confidence_interval_95": [round(float(effect - half), 4), round(float(effect + half), 4)],
+        "ci_excludes_zero": bool(effect - half > 0 or effect + half < 0),
+        "standard_error_method": fit["method"],
+        "dose_quantiles": {
+            f"p{int(q * 100)}": round(float(np.quantile(values, q)), 4) for q in (0.5, 0.75, 0.9, 1.0)
+        },
+        "quadratic_term_t": None if quad_t is None else round(float(quad_t), 3),
+        "linearity_flag": bool(quad_t is not None and abs(quad_t) > 2.0),
+        "descriptive_groups": descriptive,
+    }
+
+
+def summarise_dose_response(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Inverse-variance summary of per-context dose-response estimates (nuisance models not pooled)."""
+    usable = [
+        r for r in results
+        if r.get("available") and r.get("confidence_interval_95")
+    ]
+    if not usable:
+        return {"available": False, "contexts": 0}
+    effects = np.array([r["effect_per_0_10_dose_bb_rating_points"] for r in usable], dtype=float)
+    ses = np.array([(r["confidence_interval_95"][1] - r["confidence_interval_95"][0]) / (2 * 1.96) for r in usable])
+    ses = np.where(ses > 1e-9, ses, 1e-9)
+    weights = 1.0 / ses ** 2
+    pooled = float(np.sum(weights * effects) / weights.sum())
+    pooled_se = float(math.sqrt(1.0 / weights.sum()))
+    q = float(np.sum(weights * (effects - pooled) ** 2))
+    k = len(usable)
+    i2 = max(0.0, (q - (k - 1)) / q) if q > 0 and k > 1 else 0.0
+    return {
+        "available": True, "contexts": k,
+        "effect_per_0_10_dose_bb_rating_points": round(pooled, 4),
+        "confidence_interval_95": [round(pooled - 1.96 * pooled_se, 4), round(pooled + 1.96 * pooled_se, 4)],
+        "heterogeneity_i2": round(float(i2), 3),
+        "negative_contexts": int((effects < 0).sum()), "positive_contexts": int((effects > 0).sum()),
+    }
 
 
 def estimate_roster_context_upgrade_att(

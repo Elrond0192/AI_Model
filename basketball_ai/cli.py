@@ -20,7 +20,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--mode",
         choices=(
             "validate-data", "bb-rating-calibrate", "bb-rating-prediction-train", "future-performance-train",
-            "prepare-snapshot", "refresh-serving", "api",
+            "scouting-calibrate", "prepare-snapshot", "refresh-serving", "api",
         ),
         required=True,
     )
@@ -48,6 +48,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Include the latest observed target season in OOS uncertainty validation.",
     )
+    parser.add_argument("--scouting-output", default="models_saved/scouting/calibration_report.json")
+    parser.add_argument(
+        "--scouting-apply", default=None,
+        help="Apply the calibration to the saved config: 'global' or LEAGUE:COMPETITION.",
+    )
+    parser.add_argument("--scouting-max-players-per-league", type=int, default=150)
     parser.add_argument("--min-season", type=int, default=None)
     parser.add_argument("--max-season", type=int, default=None)
     return parser.parse_args(argv)
@@ -168,6 +174,44 @@ def mode_bb_rating_calibrate(args: argparse.Namespace) -> None:
         "output": paths,
     }
     print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+
+
+def mode_scouting_calibrate(args: argparse.Namespace) -> None:
+    """Learn scouting ranking weights and tier cut-offs from a next-season backtest."""
+    from basketball_ai.bb_rating.engine import BBRatingEngine
+    from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
+    from basketball_ai.scenarios.scouting_calibration import calibrate_scouting
+    from basketball_ai.scenarios.scouting_config import ScoutingConfigStore, apply_suggestion
+
+    if args.min_season is None or args.max_season is None:
+        raise SystemExit("--min-season and --max-season (source seasons; each is judged on the next one) are required")
+    data = _load_data(args)
+    rating = BBRatingEngine(data["player_stats"], data.get("players"), data.get("leagues"))
+    engine = ChatScenarioEngine(None, data, bb_rating_engine=rating)
+    leagues = None
+    if args.league_key:
+        wanted = str(args.league_key).strip().upper()
+        leagues = [lid for lid in {int(i) for i in data["leagues"]["id"]} if engine._league_key(lid) == wanted]
+    report = calibrate_scouting(
+        engine,
+        competition=normalize_competition(args.competition or "RS"),
+        seasons=list(range(int(args.min_season), int(args.max_season) + 1)),
+        leagues=leagues,
+        max_players_per_league=int(args.scouting_max_players_per_league),
+    )
+    target = Path(args.scouting_output)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(report, indent=2, default=float), encoding="utf-8")
+    applied = None
+    if args.scouting_apply:
+        config = apply_suggestion(
+            ScoutingConfigStore(args.model_dir), report.get("suggested") or {}, args.scouting_apply,
+            actor="cli", note=f"Calibrazione automatica ({report['competition']}, {report['samples']} campioni)",
+        )
+        applied = {"scope": args.scouting_apply, "config_version": config.version}
+    print(json.dumps({"written": str(target), "applied": applied, **{k: report[k] for k in (
+        "status", "samples", "rank_weights", "tier_cuts", "suggested", "component_spearman", "tier_precision")
+        if k in report}}, indent=2, default=float))
 
 
 def mode_future_performance_train(args: argparse.Namespace) -> None:
@@ -398,6 +442,7 @@ def main(argv: list[str] | None = None) -> None:
         "validate-data": mode_validate_data,
         "bb-rating-calibrate": mode_bb_rating_calibrate,
         "bb-rating-prediction-train": mode_bb_rating_prediction_train,
+        "scouting-calibrate": mode_scouting_calibrate,
         "future-performance-train": mode_future_performance_train,
         "prepare-snapshot": mode_prepare_snapshot,
         "refresh-serving": mode_refresh_serving,

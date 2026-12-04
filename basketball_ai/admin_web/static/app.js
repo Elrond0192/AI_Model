@@ -108,6 +108,7 @@ async function navigate(page){
   clearTimeout(App.bbRatingPredictionTimer);
   clearTimeout(App.causalModelTimer);
   clearTimeout(App.dataOnboardingTimer);
+  clearTimeout(App.scoutingTimer);
   App.dataOnboardingTimer=null;
   App.page=page;
   activateNav(page);
@@ -124,6 +125,7 @@ async function navigate(page){
     if(page==='health')await renderHealth();
     if(page==='diagnostics')await renderDiagnostics();
     if(page==='audit')await renderAudit();
+    if(page==='scouting')await renderScouting();
     if(page==='settings')await renderSettings();
   }catch(e){if(e?.name!=='AbortError')toast(e.message,'error');}
 }
@@ -579,7 +581,9 @@ async function renderModelReleases(){
         diagnosticReasons('Nuovi compagni',teammate.diagnostic_reason_counts)+
         diagnosticReasons('Contesto squadra',contextDecline.diagnostic_reason_counts)+
         diagnosticReasons('Uscita compagni',teammateExit.diagnostic_reason_counts)+
-        diagnosticReasons('Builder uscite',teammateExit.builder_diagnostic_totals&&Object.fromEntries(Object.entries(teammateExit.builder_diagnostic_totals).map(([k,v])=>[k,typeof v==='object'?JSON.stringify(v):v])));
+        diagnosticReasons('Builder uscite',teammateExit.builder_diagnostic_totals&&Object.fromEntries(Object.entries(teammateExit.builder_diagnostic_totals).map(([k,v])=>[k,typeof v==='object'?JSON.stringify(v):v])))+
+        doseResponseMarkup(validation.roster_dose_response)+
+        dataFunnelMarkup(validation.data_funnel);
     }
     if(causalModelTrainButton){
       causalModelTrainButton.disabled=active||onboardingActive;
@@ -1060,3 +1064,202 @@ async function renderAiJobs(){
   }
 }
 
+
+
+// ---------------------------------------------------------------- Scouting configuration (admin)
+const SC={ov:null,draft:null,scope:'global',report:null,previewRows:null};
+const scClone=v=>JSON.parse(JSON.stringify(v));
+const scDirty=()=>JSON.stringify(SC.draft)!==JSON.stringify({global:SC.ov.config.global,overrides:SC.ov.config.overrides});
+const scSpec=k=>SC.ov.specs.find(s=>s.key===k);
+function scEffective(key){
+  const d=scSpec(key).default;
+  const g=SC.draft.global[key]??d;
+  if(SC.scope==='global')return {value:g,inherited:false,base:g};
+  const o=(SC.draft.overrides[SC.scope]||{})[key];
+  return {value:o??g,inherited:o===undefined,base:g};
+}
+function scSetValue(key,raw){
+  const spec=scSpec(key);const num=raw===''?NaN:Number(raw);
+  if(Number.isNaN(num))return;
+  if(SC.scope==='global'){if(num===spec.default)delete SC.draft.global[key];else SC.draft.global[key]=num;}
+  else{(SC.draft.overrides[SC.scope]=SC.draft.overrides[SC.scope]||{})[key]=num;}
+}
+function scScopeLabel(s){return s==='global'?'Globale (tutte le leghe)':s.replace(':',' · ');}
+function scLeagueOptions(withAll){
+  const leagues=SC.ov.catalog.leagues||[];
+  return (withAll?'<option value="">Tutte le leghe</option>':'')+leagues.map(l=>`<option value="${esc(l.league_key)}">${esc(l.name)} (${esc(l.league_key)})</option>`).join('');
+}
+function scCompetitionOptions(){
+  const list=(SC.ov.catalog.competitions||[]).length?SC.ov.catalog.competitions:['RS','PO'];
+  return list.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+}
+function scDrawMeta(){
+  const c=SC.ov.config;
+  $('#sc-meta').innerHTML=
+    kpi('<i class="ph ph-git-branch"></i>','Versione attiva',c.version?('v'+c.version):'Default',esc(SC.ov.status==='invalid_file_using_defaults'?'file non valido: usati i default':(c.updated_at?('aggiornata '+c.updated_at.slice(0,16).replace('T',' ')+' da '+(c.updated_by||'—')):'nessuna versione salvata')))+
+    kpi('<i class="ph ph-globe"></i>','Valori globali personalizzati',Object.keys(SC.draft.global).length,'rispetto ai default')+
+    kpi('<i class="ph ph-map-pin"></i>','Ambiti lega/competizione',Object.keys(SC.draft.overrides).length,'override attivi')+
+    kpi('<i class="ph ph-pencil-simple"></i>','Modifiche',scDirty()?'Non salvate':'Nessuna',scDirty()?'salva per applicarle':'allineato al server',scDirty()?'orange':'green');
+}
+function scDrawScope(){
+  const scopes=['global',...Object.keys(SC.draft.overrides)];
+  const catalog=SC.ov.catalog;
+  const leagueInput=catalog.data_loaded&&catalog.leagues.length
+    ?`<select id="sc-new-league">${scLeagueOptions(false)}</select>`
+    :'<input id="sc-new-league" placeholder="LEGA, es. LBA">';
+  const compInput=catalog.data_loaded?`<select id="sc-new-comp">${scCompetitionOptions()}</select>`:'<input id="sc-new-comp" placeholder="RS" value="RS">';
+  $('#sc-scope').innerHTML=
+    `<label>Ambito in modifica<select id="sc-scope-select">${scopes.map(s=>`<option value="${esc(s)}" ${s===SC.scope?'selected':''}>${esc(scScopeLabel(s))}</option>`).join('')}</select></label>
+     <div class="button-row" style="align-items:flex-end">
+       <button id="sc-reset-scope" class="btn btn-secondary btn-small">${SC.scope==='global'?'Ripristina tutti i default':'Elimina questo ambito'}</button>
+     </div>
+     <label>Nuovo ambito: lega${leagueInput}</label>
+     <label>Competizione<span style="display:flex;gap:8px">${compInput}<button id="sc-add-scope" class="btn btn-secondary btn-small">Aggiungi</button></span></label>`;
+  $('#sc-scope-select').addEventListener('change',e=>{SC.scope=e.target.value;scDrawScope();scDrawParams();});
+  $('#sc-reset-scope').addEventListener('click',()=>{
+    if(SC.scope==='global')SC.draft.global={};else{delete SC.draft.overrides[SC.scope];SC.scope='global';}
+    scDrawAll();
+  });
+  $('#sc-add-scope').addEventListener('click',()=>{
+    const league=($('#sc-new-league').value||'').trim().toUpperCase(),comp=($('#sc-new-comp').value||'').trim().toUpperCase();
+    if(!league||!comp){toast('Indica lega e competizione','error');return;}
+    const key=`${league}:${comp}`;SC.draft.overrides[key]=SC.draft.overrides[key]||{};SC.scope=key;scDrawAll();
+  });
+}
+function scDrawParams(){
+  const groups=[...new Set(SC.ov.specs.map(s=>s.group))];
+  const isScope=SC.scope!=='global';
+  $('#sc-params').innerHTML=(isScope?'<p class="microcopy">Spunta «personalizza» per un parametro: gli altri restano uguali al valore globale.</p>':'')+groups.map(g=>
+    `<div class="sc-group">${esc(g)}</div><div class="sc-params">`+SC.ov.specs.filter(s=>s.group===g).map(spec=>{
+      const e=scEffective(spec.key);
+      const custom=isScope&&!e.inherited;
+      return `<div class="sc-field ${isScope&&e.inherited?'inherited':''}">
+        <label>${esc(spec.label)}<input type="number" data-key="${esc(spec.key)}" value="${esc(e.value)}" min="${esc(spec.min)}" max="${esc(spec.max)}" step="${esc(spec.step)}" ${isScope&&e.inherited?'disabled':''}></label>
+        ${isScope?`<label class="sc-inherit"><input type="checkbox" data-custom="${esc(spec.key)}" ${custom?'checked':''}> personalizza (globale: ${esc(e.base)})</label>`:`<small>default ${esc(spec.default)}</small>`}
+        <small>${esc(spec.help)}</small></div>`;}).join('')+'</div>').join('');
+  $$('#sc-params input[data-key]').forEach(input=>input.addEventListener('change',e=>{scSetValue(e.target.dataset.key,e.target.value);scDrawMeta();}));
+  $$('#sc-params input[data-custom]').forEach(box=>box.addEventListener('change',e=>{
+    const key=e.target.dataset.custom;
+    if(e.target.checked){SC.draft.overrides[SC.scope][key]=scEffective(key).base;}
+    else{delete SC.draft.overrides[SC.scope][key];}
+    scDrawMeta();scDrawParams();
+  }));
+}
+function scDrawHistory(){
+  const rows=SC.ov.history||[];
+  $('#sc-history').innerHTML=rows.length?`<table><thead><tr><th>Versione</th><th>Data</th><th>Autore</th><th>Ambiti</th><th>Nota</th><th></th></tr></thead><tbody>`+rows.map(r=>
+    `<tr><td>v${esc(r.version)}</td><td>${esc((r.updated_at||'').slice(0,16).replace('T',' '))}</td><td>${esc(r.updated_by||'—')}</td><td>${esc((r.scopes||[]).join(', ')||'globale')}</td><td>${esc(r.note||'')}</td><td>${r.version===SC.ov.config.version?'<span class="muted-inline">attiva</span>':`<button class="btn btn-secondary btn-small" data-rollback="${esc(r.version)}">Ripristina</button>`}</td></tr>`).join('')+'</tbody></table>'
+    :'<div class="empty-state"><strong>Nessuna versione salvata</strong><p>Si usano i valori di default.</p></div>';
+  $$('#sc-history [data-rollback]').forEach(b=>b.addEventListener('click',async()=>{
+    if(scDirty()){toast('Salva o scarta prima le modifiche in corso','error');return;}
+    try{SC.ov=await api('/admin-api/scouting/config/rollback',{method:'POST',body:{version:Number(b.dataset.rollback)}});scReset();toast('Versione ripristinata come nuova versione');}catch(e){toast(e.message,'error');}
+  }));
+}
+function scDrawCalibForm(){
+  const c=SC.ov.catalog;const year=new Date().getFullYear();
+  $('#sc-calib-form').innerHTML=
+    `<label>Lega<select id="sc-cal-league">${c.data_loaded?scLeagueOptions(true):'<option value="">Carica prima i dati</option>'}</select></label>
+     <label>Competizione<select id="sc-cal-comp">${scCompetitionOptions()}</select></label>
+     <label>Prima stagione di partenza<input id="sc-cal-min" type="number" min="2000" max="2100" value="${year-5}"></label>
+     <label>Ultima stagione di partenza<input id="sc-cal-max" type="number" min="2000" max="2100" value="${year-1}"></label>
+     <button id="sc-cal-start" class="btn btn-primary span-2" ${c.data_loaded?'':'disabled'}>Calibra da storico</button>`;
+  $('#sc-cal-start').addEventListener('click',async()=>{
+    try{
+      SC.ov=await api('/admin-api/scouting/calibrate',{method:'POST',body:{league_key:$('#sc-cal-league').value||null,competition:$('#sc-cal-comp').value,min_season:Number($('#sc-cal-min').value),max_season:Number($('#sc-cal-max').value)}});
+      scDrawCalib();scPollCalibration();
+    }catch(e){toast(e.message,'error');}
+  });
+}
+function scPct(v){return v===null||v===undefined?'—':Number(v).toFixed(2);}
+function scDrawCalib(){
+  const job=SC.ov.job||{};
+  $('#sc-calib-job').innerHTML=job.status&&job.status!=='idle'?`<div class="job-panel"><div class="job-head"><div><div class="job-status">${esc(job.stage||job.status)}</div><div class="job-message">${esc(job.error||job.message||'')}</div></div></div>${progressMarkup(job)}</div>`:'';
+  const r=job.status==='completed'?SC.ov.report:null;
+  if(!r){$('#sc-calib-report').innerHTML='';return;}
+  const sg=r.suggested||{};
+  const scope=(r.league_key?`${r.league_key}:${r.competition}`:'global');
+  const scopes=[...new Set([scope,'global',...Object.keys(SC.ov.config.overrides)])];
+  $('#sc-calib-report').innerHTML=
+    `<div class="config-grid">
+      <div class="config-item"><span>Campioni</span><strong>${esc(r.samples)}</strong></div>
+      <div class="config-item"><span>Spearman BB osservato</span><strong>${scPct(r.component_spearman?.observed_bb_vs_next_bb_rating)}</strong></div>
+      <div class="config-item"><span>Spearman blend</span><strong>${scPct(r.component_spearman?.blend_vs_next_bb_rating)}</strong></div></div>
+     ${Object.keys(sg).length?`<div class="sc-group">Valori proposti</div>${summaryRows(Object.entries(sg).map(([k,v])=>[scSpec(k)?.label||k,v]))}`:'<p class="microcopy">Campioni insufficienti: nessun valore proposto, restano quelli attuali.</p>'}
+     ${(r.tier_precision||[]).length?`<div class="sc-group">Precisione per tier</div><table><thead><tr><th>Tier</th><th>Giocatori</th><th>Restano nel top 35% l'anno dopo</th><th>BB-Rating medio S+1</th></tr></thead><tbody>${r.tier_precision.map(t=>`<tr><td>${esc(t.tier)}</td><td>${esc(t.players)}</td><td>${(t.hit_rate_top_35pct_next_season*100).toFixed(0)}%</td><td>${esc(t.mean_next_season_bb_rating)}</td></tr>`).join('')}</tbody></table>`:''}
+     ${Object.keys(sg).length?`<div class="form-grid" style="margin-top:14px"><label>Applica a<select id="sc-apply-scope">${scopes.map(s=>`<option value="${esc(s)}">${esc(scScopeLabel(s))}</option>`).join('')}</select></label><button id="sc-apply" class="btn btn-primary" style="align-self:end">Applica la proposta</button></div>`:''}`;
+  const apply=$('#sc-apply');
+  if(apply)apply.addEventListener('click',async()=>{
+    if(scDirty()){toast('Salva o scarta prima le modifiche in corso','error');return;}
+    try{SC.ov=await api('/admin-api/scouting/calibrate/apply',{method:'POST',body:{scope:$('#sc-apply-scope').value,base_version:SC.ov.config.version}});scReset();toast('Calibrazione applicata come nuova versione');}catch(e){toast(e.message,'error');}
+  });
+}
+function scPollCalibration(){
+  clearTimeout(App.scoutingTimer);
+  const status=(SC.ov.job||{}).status;
+  if(!['queued','running'].includes(status))return;
+  App.scoutingTimer=setTimeout(async()=>{
+    try{
+      const job=await api('/admin-api/scouting/calibrate');
+      SC.ov.job={...job,report:undefined};SC.ov.report=job.report;
+      scDrawCalib();
+      if(['queued','running'].includes(job.status))scPollCalibration();
+    }catch(e){if(e?.name!=='AbortError')toast(e.message,'error');}
+  },2000);
+}
+function scDrawPreviewForm(){
+  const c=SC.ov.catalog;
+  $('#sc-preview-form').innerHTML=
+    `<label>Lega<select id="sc-pv-league">${c.data_loaded?scLeagueOptions(true):'<option value="">Carica prima i dati</option>'}</select></label>
+     <label>Competizione<select id="sc-pv-comp">${scCompetitionOptions()}</select></label>
+     <label>Stagione<input id="sc-pv-season" type="number" min="2000" max="2100" value="${new Date().getFullYear()-1}"></label>
+     <label>Archetipo<input id="sc-pv-arch" placeholder="playmaker"></label>
+     <label>Nazionalità<input id="sc-pv-nat" placeholder="ITA"></label>
+     <label>Età massima<input id="sc-pv-age" type="number" min="15" max="50" placeholder="30"></label>
+     <button id="sc-pv-run" class="btn btn-primary span-2" ${c.data_loaded?'':'disabled'}>Esegui anteprima</button>`;
+  $('#sc-pv-run').addEventListener('click',scRunPreview);
+}
+async function scRunPreview(){
+  const btn=$('#sc-pv-run');btn.disabled=true;
+  const val=id=>($(id).value||'').trim();
+  try{
+    const body={league_key:val('#sc-pv-league')||null,competition:val('#sc-pv-comp'),season:Number(val('#sc-pv-season')),archetype:val('#sc-pv-arch')||null,nationality:val('#sc-pv-nat')||null,max_age:val('#sc-pv-age')?Number(val('#sc-pv-age')):null,global:SC.draft.global,overrides:SC.draft.overrides};
+    const d=await api('/admin-api/scouting/preview',{method:'POST',body});
+    const cfg=d.support?.scouting_config||{};
+    $('#sc-preview-result').innerHTML=(d.candidates||[]).length?
+      `<p class="microcopy">Configurazione usata: ${esc(cfg.source||'—')} (anteprima, non salvata).</p><table><thead><tr><th>Giocatore</th><th>Lega</th><th>Età</th><th>Ruolo</th><th>Ranking</th><th>BB-Rating</th><th>Tier</th><th>Simili</th></tr></thead><tbody>`+d.candidates.map(c=>`<tr><td>${esc(c.player)}</td><td>${esc(c.league)}</td><td>${esc(c.age??'—')}</td><td>${esc(c.position||'—')}</td><td>${esc(c.ranking_score??'—')}</td><td>${esc(c.bb_rating??'—')}</td><td>${esc(c.tier)}</td><td>${esc((c.comparables||[]).join(', ')||'—')}</td></tr>`).join('')+'</tbody></table>'
+      :'<div class="empty-state"><strong>Nessun candidato</strong><p>Allarga i filtri.</p></div>';
+  }catch(e){toast(e.message,'error');}finally{btn.disabled=false;}
+}
+function scDrawAll(){scDrawMeta();scDrawScope();scDrawParams();scDrawHistory();scDrawCalibForm();scDrawCalib();scDrawPreviewForm();}
+function scReset(){SC.draft={global:scClone(SC.ov.config.global),overrides:scClone(SC.ov.config.overrides)};if(SC.scope!=='global'&&!SC.draft.overrides[SC.scope])SC.scope='global';scDrawAll();scPollCalibration();}
+function doseResponseMarkup(report){
+  if(!report||!Array.isArray(report.contexts)||!report.contexts.length)return '';
+  const fmt=(v)=>v===null||v===undefined?'—':String(v);
+  const cell=(e)=>{
+    if(!e)return '—';
+    if(!e.available)return '<span class="microcopy">'+esc(e.reason||'non disponibile')+'</span>';
+    const ci=e.confidence_interval_95||[];
+    return esc(fmt(e.effect_per_0_10_dose_bb_rating_points))+' ['+esc(fmt(ci[0]))+'; '+esc(fmt(ci[1]))+']'+(e.ci_excludes_zero?' ●':'')+(e.linearity_flag?' ⚠':'');
+  };
+  const sum=(label,s)=>s&&s.available?'<div class="summary-row"><span>'+esc(label)+'</span><strong>'+esc(fmt(s.effect_per_0_10_dose_bb_rating_points))+' ['+esc(fmt((s.confidence_interval_95||[])[0]))+'; '+esc(fmt((s.confidence_interval_95||[])[1]))+'] · '+esc(String(s.contexts))+' contesti · I² '+esc(fmt(s.heterogeneity_i2))+'</strong></div>':'<div class="summary-row"><span>'+esc(label)+'</span><strong>non disponibile</strong></div>';
+  return '<div class="job-message"><strong>Dose-risposta (informativa, non blocca la promozione)</strong>: effetto sul cambio di BB-Rating per +0.10 di dose; ● = IC95% esclude lo zero, ⚠ = relazione non lineare.</div><div class="summary-list">'+sum('Uscite (sintesi)',report.summary_exit)+sum('Arrivi (sintesi)',report.summary_arrival)+'</div><div class="table-shell"><table><thead><tr><th>Lega · competizione</th><th>Uscite</th><th>Arrivi</th><th>Righe / squadre</th></tr></thead><tbody>'+report.contexts.map(c=>'<tr><td>'+esc((c.league_key||'')+' · '+(c.competition||''))+'</td><td>'+cell(c.exit_dose)+'</td><td>'+cell(c.arrival_dose)+'</td><td>'+esc(fmt(c.exit_dose&&c.exit_dose.rows)+' / '+fmt(c.exit_dose&&c.exit_dose.team_clusters))+'</td></tr>').join('')+'</tbody></table></div>';
+}
+function dataFunnelMarkup(funnels){
+  if(!Array.isArray(funnels)||!funnels.length)return '';
+  const cols=[['player_season_rows','Righe giocatore-stagione'],['with_canonical_identity','Con identità'],['with_at_least_10_games','≥10 partite'],['with_usable_bb_rating','Con BB-Rating'],['rated_in_two_consecutive_seasons','2 stagioni consecutive'],['rated_in_three_consecutive_seasons','3 consecutive'],['rated_in_four_consecutive_seasons','4 consecutive'],['team_switch_transitions','Cambi squadra'],['stable_team_transitions','Squadra stabile']];
+  const value=(f,key)=>{const st=(f.stages||[]).find(x=>x.stage===key);return st?(st.rows??'—'):'—';};
+  return '<div class="job-message"><strong>Imbuto dati per lega e competizione</strong> (dove si perdono le righe prima dei gate)</div><div class="table-shell"><table><thead><tr><th>Lega · competizione</th>'+cols.map(c=>'<th>'+esc(c[1])+'</th>').join('')+'<th>Squadre di partenza/arrivo (cambi)</th></tr></thead><tbody>'+funnels.map(f=>'<tr><td>'+esc((f.league_key||'')+' · '+(f.competition||''))+'</td>'+cols.map(c=>'<td>'+esc(value(f,c[0]))+'</td>').join('')+'<td>'+esc((f.switch_distinct_source_teams??'—')+' / '+(f.switch_distinct_destination_teams??'—'))+'</td></tr>').join('')+'</tbody></table></div>';
+}
+async function renderScouting(){
+  SC.ov=await api('/admin-api/scouting/config');SC.scope='global';
+  SC.ov.report=SC.ov.report||null;
+  scReset();
+  $('#sc-save').addEventListener('click',async()=>{
+    const btn=$('#sc-save');btn.disabled=true;
+    try{
+      SC.ov=await api('/admin-api/scouting/config',{method:'PUT',body:{global:SC.draft.global,overrides:SC.draft.overrides,note:$('#sc-note').value,base_version:SC.ov.config.version}});
+      $('#sc-note').value='';scReset();toast('Configurazione salvata: attiva dalla prossima richiesta');
+    }catch(e){toast(e.message,'error');}finally{btn.disabled=false;}
+  });
+  $('#sc-discard').addEventListener('click',()=>{scReset();toast('Modifiche scartate');});
+}

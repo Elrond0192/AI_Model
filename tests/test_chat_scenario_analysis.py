@@ -2557,3 +2557,102 @@ def test_scouting_without_league_searches_all_leagues_and_merges():
     assert {row["league"] for row in result["result"]["candidates"]} <= {"L10", "L20"}
     assert result["support"]["method"] == "multi_league_transparent_scouting"
     assert all("ranking_score" in row for row in result["result"]["candidates"])
+
+
+def test_teammate_exit_panel_judges_turnover_on_the_rotation_not_the_whole_roster(monkeypatch):
+    """Bench churn must not turn every stable team into a 'mixed join/exit' row."""
+    teams = {
+        # Rotation untouched; only a bench player leaves and another joins.
+        101: ["FA"] + [f"A{i}" for i in range(6)] + ["BENCH_OUT"],
+        # A rotation player leaves and a bench player already on the roster is promoted.
+        202: ["FB"] + [f"B{i}" for i in range(6)] + ["STAR", "PROMOTED"],
+        # Two rotation exits and one rotation arrival: mixed for the strict panel,
+        # a valid treated row for validation cohorts (<= 1 concurrent arrival).
+        303: ["FC"] + [f"C{i}" for i in range(6)] + ["X1", "X2"],
+    }
+    local = {player: index + 1 for index, player in enumerate(sorted({p for r in teams.values() for p in r} | {"BENCH_IN", "Y1"}))}
+    meta = [
+        {"id": i, "global_id": p, "name": p, "position": ["PG", "SG", "SF", "PF", "C", "G", "F"][i % 7], "age": 27}
+        for p, i in local.items()
+    ]
+    rows, team_rows = [], []
+    for year in (2019, 2020, 2021, 2022):
+        rosters = {team: list(members) for team, members in teams.items()}
+        if year == 2022:
+            rosters[101].remove("BENCH_OUT")
+            rosters[101].append("BENCH_IN")
+            rosters[202].remove("STAR")
+            rosters[303].remove("X1")
+            rosters[303].remove("X2")
+            rosters[303].append("Y1")
+        for team, members in rosters.items():
+            for player in members:
+                bench = player in {"BENCH_OUT", "BENCH_IN"} or (player == "PROMOTED" and year < 2022)
+                rows.append({
+                    "player_id": local[player], "global_id": player, "season": year, "league_id": 10,
+                    "league_key": "EL", "competition": "RS", "team_id": team,
+                    "minutes_per_game": 3.0 if bench else 25.0, "games_played": 2 if bench else 30,
+                    "usg_pct": 20.0, "age": 27, "role": meta[local[player] - 1]["position"],
+                })
+            team_rows.append({
+                "team_id": team, "global_id": f"TEAM-{team}", "season": year, "league_id": 10,
+                "league_key": "EL", "competition": "RS", "net_rtg": 1.0, "offensive_rating": 110.0,
+                "defensive_rating": 109.0, "assists_per_game": 18.0, "three_point_attempt_rate": 0.38, "pace": 72.0,
+            })
+    data = {
+        "player_stats": pd.DataFrame(rows), "players": pd.DataFrame(meta),
+        "teams": pd.DataFrame([{"id": t, "global_id": f"TEAM-{t}", "name": f"Team {t}"} for t in teams]),
+        "team_season_stats": pd.DataFrame(team_rows),
+    }
+    engine = ChatScenarioEngine(SimpleNamespace(), data, bb_rating_engine=object())
+    monkeypatch.setattr(engine, "_league_key", lambda _league: "EL")
+    monkeypatch.setattr(
+        engine, "_bb_rating_outcome_for_season",
+        lambda global_id, _league, year, _competition: 60 + (int(year) - 2019) + (local[str(global_id)] % 3),
+    )
+
+    panel = engine._build_teammate_exit_causal_panel(10, "RS", 2022, expanded_support=False)
+
+    control = panel[panel["global_id"] == "FA"]
+    treated = panel[panel["global_id"] == "FB"]
+    assert len(control) == 1 and control.iloc[0]["treatment"] == 0
+    assert control.iloc[0]["roster_departed_teammates"] == 0 and control.iloc[0]["roster_new_teammates"] == 0
+    assert len(treated) == 1 and treated.iloc[0]["treatment"] == 1
+    assert treated.iloc[0]["roster_departed_teammates"] == 1 and treated.iloc[0]["roster_new_teammates"] == 0
+    # Continuous doses: minutes share of the departed rotation player x BB-Rating(t-1)/100.
+    star_rating = 60 + 2 + (local["STAR"] % 3)
+    assert abs(treated.iloc[0]["exit_dose"] - (1 / 7) * star_rating / 100) < 1e-9
+    assert control.iloc[0]["exit_dose"] == 0.0 and control.iloc[0]["arrival_dose"] == 0.0
+    assert treated.iloc[0]["exit_dose_unrated_share"] == 0.0
+    diagnostics = panel.attrs["diagnostics"]
+    assert diagnostics["mixed_join_exit_rows"] == 7 and "top 9 by minutes" in diagnostics["rotation_rule"]
+
+    assert "FC" not in set(panel["global_id"])  # strict panel: arrival + exit is excluded
+    expanded = engine._build_teammate_exit_causal_panel(10, "RS", 2022, expanded_support=True)
+    mixed = expanded[(expanded["global_id"] == "FC") & (expanded["transition_season"] == 2022)]
+    assert len(mixed) == 1
+    assert mixed.iloc[0]["roster_departed_teammates"] == 2 and mixed.iloc[0]["roster_new_teammates"] == 1
+    assert mixed.iloc[0]["exit_dose"] > 0 and mixed.iloc[0]["arrival_dose"] > 0
+    from basketball_ai.scenarios.causal_attribution import classify_exit_transitions, roster_change_thresholds
+    thresholds = roster_change_thresholds(
+        {"treated_min_departures": 2, "control_max_departures": 1, "maximum_concurrent_arrivals": 1},
+        "teammate_exit_exposure",
+    )
+    eligible, treatment, _ = classify_exit_transitions(
+        expanded["roster_departed_teammates"], expanded["roster_new_teammates"],
+        pd.Series(True, index=expanded.index), thresholds,
+    )
+    assert bool(eligible[mixed.index[0]]) and int(treatment[mixed.index[0]]) == 1
+
+    funnel = engine._causal_data_funnel(10, "RS", 2022)
+    by_stage = {item["stage"]: item for item in funnel["stages"]}
+    assert funnel["league_key"] == "EL" and funnel["competition"] == "RS"
+    ordered = [by_stage[name]["rows"] for name in (
+        "player_season_rows", "with_canonical_identity", "with_team", "with_at_least_10_games", "with_usable_bb_rating",
+    )]
+    assert ordered == sorted(ordered, reverse=True)
+    assert by_stage["with_at_least_10_games"]["rows"] < by_stage["with_team"]["rows"]  # bench rows dropped
+    assert by_stage["rated_in_two_consecutive_seasons"]["rows"] >= by_stage["rated_in_three_consecutive_seasons"]["rows"]
+    assert by_stage["team_switch_transitions"]["rows"] == 0
+    assert by_stage["stable_team_transitions"]["rows"] > 0
+    assert funnel["distinct_teams"] == 3 and funnel["rated_seasons"] == [2019, 2020, 2021, 2022]
