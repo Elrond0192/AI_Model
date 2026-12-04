@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ---
 
 ## [Unreleased]
+### Fixed
+- `Internal Server Error` on every request (including `/health/ready`) after rebuilding the image: FastAPI >= 0.142 adds a native OpenTelemetry ASGI layer that crashes with `TypeError: get_logger() ...` when the installed `opentelemetry-api` does not match. `fastapi` is now capped below 0.142 in `requirements.txt` and `pyproject.toml`.
 ### Added
 - Complete player scouting tool (`docs/PLAYER_SCOUTING.md`): every candidate carries a `scouting_report` with 20–80 skill grades (scoring, shooting, playmaking, rebounding, defense, impact), age stage and development upside, physical profile versus position, BB-Rating trajectory, floor/ceiling, reliability flags, recommendation tier and an Italian summary. With a team and `all_leagues`/`leagues`, candidates from other leagues are translated into the team's league using historical cross-league transitions, placed in the team's observed rotation and ranked together with same-league candidates by `team_ranking_score`. No salary, contract or injury data is used or estimated.
 - Scouting limits reduced: cross-league translation now also uses moves in the opposite direction and reports a projected role range; archetype needs of other-league candidates are re-graded against the target league; reports list up to three comparable players of the candidate's league; new CLI mode and admin action `scouting-calibrate` backtest next-season BB-Rating to propose the fit/BB blend weights and tier cut-offs, with shrinkage toward the heuristic defaults.
