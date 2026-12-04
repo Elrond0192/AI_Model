@@ -5357,6 +5357,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
                     key=lambda r: (r.get("scouting_report", {}).get("for_team", {}).get("team_ranking_score") or 0.0),
                     reverse=True,
                 )
+            payload.setdefault("support", {})["calibration"] = self._scouting_calibration().public()
             return payload
 
         league_ids = self._scouting_league_ids(spec, season, competition)
@@ -5430,6 +5431,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
             + [{"type": "leagues_searched", "count": len(searched)}],
             "support": {
                 **base.get("support", {}),
+                "calibration": self._scouting_calibration().public(),
                 "method": "multi_league_team_aware_scouting" if team_payload is not None else "multi_league_transparent_scouting",
             },
             "limitations": limitations,
@@ -6103,7 +6105,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
             components = pd.DataFrame({
                 "fit": candidates["_fit_score"], "bb": candidates["_bb_rating"], "pred": candidates["_bb_prediction"],
             })
-            weights = pd.Series({"fit": 0.4, "bb": 0.4, "pred": 0.2})
+            weights = pd.Series(self._scouting_calibration().rank_weights)
             available = components.notna().mul(weights, axis=1)
             candidates["_rank_score"] = components.fillna(0.0).mul(weights, axis=1).sum(axis=1) / available.sum(axis=1)
             ranked = candidates.loc[ranked.index].sort_values(["_rank_score", "rating"], ascending=[False, False])

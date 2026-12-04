@@ -15,8 +15,16 @@ availability are not in the data and are never estimated.**
 | a team + `all_leagues` / `leagues` | the team's league is scored with the roster-aware Team Fit; other leagues are searched and **translated** into the team's league |
 
 Cross-league translation uses same-player historical transitions between the two
-leagues (median delta, shrunk toward a league-quality prior when samples are few).
-The response reports `translation.direction`, `samples`, `method` and `confidence`.
+leagues **in both directions** (a move the other way counts with the sign flipped),
+with the median delta shrunk toward a league-quality prior when samples are few.
+The response reports `translation.direction`, `samples`, `samples_both_directions`,
+`method` and `confidence` (alta ≥30 samples, media ≥10, bassa otherwise). The spread
+of the observed deltas gives `projected_role_range` (pessimistico / atteso /
+ottimistico), so a candidate on the edge of the rotation is shown as such.
+
+For candidates of other leagues the archetype gaps of the target roster are scored
+against the **target league's** distributions (`need_alignment.status =
+ricalcolato_sulla_lega_della_squadra`), not the league of origin.
 
 ## Ranking
 
@@ -33,14 +41,39 @@ leagues) and 20% role opportunity (starter-level 100, rotation 70, depth 35).
 - `physical`: height/weight and size relative to the listed position.
 - `trajectory`: BB-Rating of the last seasons, slope per season and label.
 - `floor_ceiling`: min/max of the last three observed seasons and the predicted BB-Rating.
+- `comparables`: up to three most similar players of the candidate's own league and season (percentile profile over the skill metrics, same position first), with similarity 0-100.
 - `reliability_flags`: small sample, low minutes, single season, possible regression to the mean, inefficient high usage, missing age.
 - `tier`: A_obiettivo, B_opzione_forte, C_da_monitorare, D_profondita (one step down if a major reliability flag applies).
 - `for_team` (when a team is given): `translation`, `projected_role` in the observed rotation, `need_alignment`, `team_ranking_score`.
 - `summary`: short Italian reading of strengths, weaknesses, stage, role and warnings.
 
+## Calibration
+
+Defaults (40/40/20 blend, tier cut-offs 75/65/55) are heuristics. They can be
+replaced by values learned from history:
+
+```bash
+python -m basketball_ai --mode scouting-calibrate --competition RS \
+  --min-season 2019 --max-season 2024 --scouting-output models_saved/scouting/scouting_calibration.json
+export SCOUTING_CALIBRATION_PATH=models_saved/scouting/scouting_calibration.json
+```
+
+Each source season S is scored and judged on the observed BB-Rating of S+1 (same
+league and competition). Non-negative least squares learns the fit and observed
+BB-Rating weights, shrunk toward the defaults by `n / (n + 500)`; below 200 samples
+the defaults stay. The BB Prediction weight is kept at 20% because historical
+out-of-sample predictions are not stored. Tier cut-offs become the 90th/70th/40th
+percentile of the blended score (needs ≥300 samples). The report lists Spearman
+correlations and, per tier, the share of players who finish in the top 35% of
+next-season BB-Rating. `support.calibration.status` says whether a calibrated file
+or the defaults were used. A file that is not `status: calibrated` is ignored.
+
 ## Limits
 
-Heuristic, transparent scoring: not a calibrated probability. Tiers and weights
-are untuned. Between leagues of different level BB-Ratings are not normalised.
-The projected role compares the translated rating with the team's observed
-rotation of the same season; it says nothing about coaching decisions.
+Scores are transparent rankings, not calibrated probabilities, until the
+calibration above has been run on the real data. Cross-league translation is
+empirical but not a league-strength model: pairs with few movers fall back to a
+league-quality prior and are marked `confidence: bassa`. The projected role compares
+the translated rating with the team's observed rotation of the same season; it says
+nothing about coaching decisions. Comparable players are statistical neighbours in
+the same league, not a claim of equal style or level across leagues.

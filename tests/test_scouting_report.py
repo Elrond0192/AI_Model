@@ -58,12 +58,12 @@ def test_need_alignment_weights_candidate_strength_by_need():
     assert sr.need_alignment({}, needs) is None
 
 
-def _data(league_ids=(10, 20)):
+def _data(league_ids=(10, 20), per_league=14):
     rows, players, team_dict = [], {}, {}
     pid = 0
     for league_id in league_ids:
         team_dict[league_id * 10] = {"id": league_id * 10, "league_id": league_id, "name": f"T{league_id}"}
-        for i in range(14):
+        for i in range(per_league):
             pid += 1
             rows.append({
                 "player_id": pid, "league_id": league_id, "season": 2024, "competition": "RS",
@@ -76,7 +76,7 @@ def _data(league_ids=(10, 20)):
             })
             rows.append({**rows[-1], "season": 2023, "rating": rows[-1]["rating"] - 0.4})
             players[pid] = {
-                "id": pid, "position": "PG", "nationality": "ITA" if i >= 10 else "USA",
+                "id": pid, "position": "PG", "nationality": "ITA" if i >= 10 else "USA", "name": f"Player {pid}",
                 "birth_date": "2000-01-01", "global_id": f"P{pid}", "height_cm": 190, "weight_kg": 85,
             }
     leagues = {lid: {"id": lid, "name": f"L{lid}", "league_key": f"L{lid}"} for lid in league_ids}
@@ -124,3 +124,68 @@ def test_cross_league_search_for_a_team_translates_other_leagues():
         assert "team_ranking_score" in block
     ordered = [r["scouting_report"]["for_team"]["team_ranking_score"] for r in result["result"]["candidates"]]
     assert ordered == sorted(ordered, reverse=True)
+
+
+def test_scouting_result_reports_calibration_status_and_comparables():
+    engine = ChatScenarioEngine(None, _data())
+    result = engine.evaluate(_spec(nationality="ITA"), [], [], 10, None)
+    assert result["support"]["calibration"]["status"] == "default_heuristic"
+    for row in result["result"]["candidates"]:
+        comparables = row["scouting_report"]["comparables"]
+        assert 1 <= len(comparables) <= 3
+        assert row["player"] not in [c["player"] for c in comparables]
+        assert all(0 <= c["similarity"] <= 100 for c in comparables)
+        assert any(line.startswith("Giocatori simili") for line in row["scouting_report"]["summary"])
+
+
+def test_calibrated_tier_cuts_drive_the_recommendation():
+    from basketball_ai.scenarios.scouting_calibration import ScoutingCalibration
+
+    engine = ChatScenarioEngine(None, _data())
+    engine.scouting_calibration = ScoutingCalibration(
+        tier_cuts=(1000.0, 999.0, 998.0), status="calibrated", metadata={"samples": 1}
+    )
+    result = engine.evaluate(_spec(nationality="ITA"), [], [], 10, None)
+    assert {r["scouting_report"]["tier"] for r in result["result"]["candidates"]} == {"D_profondita"}
+    assert result["support"]["calibration"]["status"] == "calibrated"
+
+
+def test_translation_uses_moves_in_both_directions_and_exposes_a_role_band():
+    rows = []
+    for i in range(12):  # 10 -> 20 : rating drops 0.5
+        base = {"games_played": 30, "minutes_per_game": 25.0, "competition": "RS"}
+        rows.append({**base, "player_id": 100 + i, "league_id": 10, "season": 2023, "rating": 6.0 + i * 0.1})
+        rows.append({**base, "player_id": 100 + i, "league_id": 20, "season": 2024, "rating": 5.5 + i * 0.1})
+    for i in range(12):  # 20 -> 10 : rating rises 0.5, i.e. -0.5 when read as 10 -> 20
+        base = {"games_played": 30, "minutes_per_game": 25.0, "competition": "RS"}
+        rows.append({**base, "player_id": 200 + i, "league_id": 20, "season": 2023, "rating": 6.0 + i * 0.1})
+        rows.append({**base, "player_id": 200 + i, "league_id": 10, "season": 2024, "rating": 6.5 + i * 0.1})
+    data = {
+        "player_stats": pd.DataFrame(rows), "player_dict": {}, "team_dict": {},
+        "league_dict": {10: {"id": 10, "name": "L10", "league_key": "L10"}, 20: {"id": 20, "name": "L20", "league_key": "L20"}},
+        "players": pd.DataFrame(), "teams": pd.DataFrame(), "leagues": pd.DataFrame(),
+    }
+    engine = ChatScenarioEngine(None, data)
+    translated, info = engine._scouting_translation(10, 20, "RS", 2023, 7.0)
+    assert info["samples"] == 24
+    assert info["samples_both_directions"] == {"verso_la_lega_target": 12, "dalla_lega_target": 12}
+    assert translated == pytest.approx(6.5, abs=0.2)
+    assert info["direction"] == "downgrade" and info["confidence"] == "media"
+    band = sr.role_range(translated, info["_half_width"], [8.0, 7.5, 7.0, 6.5, 6.0, 5.5, 5.0, 4.5])
+    assert set(band) == {"pessimistico", "atteso", "ottimistico"}
+    assert sr.role_range(None, 0.5, [7.0]) is None
+
+
+def test_archetype_scores_are_regraded_against_the_target_league():
+    weak_league = {m: np.arange(0.0, 50.0) for m in ("assists", "ast_pct", "tov_pct", "bpm", "ts_pct", "usg_pct")}
+    strong_league = {m: np.arange(0.0, 200.0, 4.0) for m in weak_league}
+    line = {"assists": 40, "ast_pct": 40, "tov_pct": 5, "bpm": 40, "ts_pct": 40, "usg_pct": 40}
+    in_weak = sr.archetype_scores_in(line, weak_league)["playmaker"]
+    in_strong = sr.archetype_scores_in(line, strong_league)["playmaker"]
+    assert in_weak > in_strong
+
+
+def test_similarity_to_pool_ignores_rows_with_too_little_overlap():
+    matrix = np.array([[0.1] * 8, [0.9] * 8, [np.nan] * 7 + [0.1]])
+    scores = sr.similarity_to_pool(np.array([0.1] * 8), matrix)
+    assert scores[0] == pytest.approx(1.0) and scores[1] == pytest.approx(0.2) and np.isnan(scores[2])
