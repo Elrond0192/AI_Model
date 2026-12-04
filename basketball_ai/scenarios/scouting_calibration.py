@@ -1,8 +1,9 @@
 """Data-driven calibration of the scouting ranking weights and tier cut-offs.
 
 The default scouting blend (40% fit, 40% observed BB-Rating, 20% BB Prediction)
-and tier cut-offs (75/65/55) are transparent heuristics. This module replaces
-them with values learned from history: players are scored in season S and the
+and tier cut-offs (75/65/55) are transparent heuristics. This module learns
+better values from history and returns them as a *proposal* (``suggested``);
+applying it to the configuration is a separate, explicit step (admin UI): players are scored in season S and the
 result is compared with what they actually produced in season S+1.
 
 Only observed data are used. The BB Prediction weight is kept at its default
@@ -12,10 +13,6 @@ is small, so a thin history can never produce an extreme blend.
 """
 from __future__ import annotations
 
-import json
-import os
-from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -28,66 +25,9 @@ from basketball_ai.utils.competitions import normalize_competition
 
 DEFAULT_RANK_WEIGHTS = {"fit": 0.4, "bb": 0.4, "pred": 0.2}
 DEFAULT_TIER_CUTS = (75.0, 65.0, 55.0)
-CALIBRATION_ENV = "SCOUTING_CALIBRATION_PATH"
 MIN_CALIBRATION_SAMPLES = 200
 SHRINKAGE_SAMPLES = 500.0
 MIN_TIER_SAMPLES = 300
-
-
-@dataclass(frozen=True)
-class ScoutingCalibration:
-    rank_weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_RANK_WEIGHTS))
-    tier_cuts: tuple[float, float, float] = DEFAULT_TIER_CUTS
-    status: str = "default_heuristic"
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    def public(self) -> dict[str, Any]:
-        return {
-            "status": self.status,
-            "rank_weights": {k: round(v, 3) for k, v in self.rank_weights.items()},
-            "tier_cuts": list(self.tier_cuts),
-            "samples": self.metadata.get("samples"),
-            "seasons": self.metadata.get("seasons"),
-        }
-
-
-def _valid_weights(weights: Any) -> dict[str, float] | None:
-    if not isinstance(weights, dict) or set(weights) != set(DEFAULT_RANK_WEIGHTS):
-        return None
-    try:
-        values = {key: float(weights[key]) for key in DEFAULT_RANK_WEIGHTS}
-    except (TypeError, ValueError):
-        return None
-    if any(not np.isfinite(v) or v < 0 for v in values.values()) or sum(values.values()) <= 0:
-        return None
-    total = sum(values.values())
-    return {key: value / total for key, value in values.items()}
-
-
-def load_calibration(path: str | os.PathLike[str] | None = None) -> ScoutingCalibration:
-    """Load a saved calibration, or the heuristic defaults when absent or invalid."""
-    target = path or os.getenv(CALIBRATION_ENV)
-    if not target:
-        return ScoutingCalibration()
-    try:
-        payload = json.loads(Path(target).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ScoutingCalibration(status="default_heuristic", metadata={"error": "calibration_unreadable"})
-    if payload.get("status") != "calibrated":
-        return ScoutingCalibration(status="default_heuristic", metadata={"error": "calibration_not_usable"})
-    weights = _valid_weights(payload.get("rank_weights"))
-    cuts = payload.get("tier_cuts")
-    try:
-        cut_values = tuple(float(c) for c in cuts)
-    except (TypeError, ValueError):
-        cut_values = ()
-    if weights is None or len(cut_values) != 3 or not (cut_values[0] > cut_values[1] > cut_values[2]):
-        return ScoutingCalibration(status="default_heuristic", metadata={"error": "calibration_invalid"})
-    return ScoutingCalibration(
-        rank_weights=weights, tier_cuts=cut_values, status="calibrated",  # type: ignore[arg-type]
-        metadata={"samples": payload.get("samples"), "seasons": payload.get("seasons"),
-                  "generated_at": payload.get("generated_at")},
-    )
 
 
 def spearman(x: np.ndarray, y: np.ndarray) -> float | None:
@@ -135,7 +75,7 @@ def tier_cuts_from_scores(scores: np.ndarray) -> tuple[float, float, float] | No
     """Tier A = top decile of the pool, B = next 20%, C = next 30% (D below)."""
     if len(scores) < MIN_TIER_SAMPLES:
         return None
-    a, b, c = (float(np.quantile(scores, q)) for q in (0.90, 0.70, 0.40))
+    a, b, c = (float(np.clip(np.quantile(scores, q), 1.0, 100.0)) for q in (0.90, 0.70, 0.40))
     if not (a > b > c):
         return None
     return (round(a, 1), round(b, 1), round(c, 1))
@@ -214,7 +154,7 @@ def calibrate_scouting(
     default_weights = dict(DEFAULT_RANK_WEIGHTS)
     if rows.empty:
         return {**report, "rank_weights": default_weights, "tier_cuts": list(DEFAULT_TIER_CUTS),
-                "status": "no_data", "component_spearman": {}, "tier_precision": []}
+                "status": "no_data", "suggested": {}, "component_spearman": {}, "tier_precision": []}
     fit = rows["fit"].to_numpy(dtype=float)
     bb = rows["bb"].to_numpy(dtype=float)
     outcome = rows["outcome"].to_numpy(dtype=float)
@@ -244,6 +184,11 @@ def calibrate_scouting(
         "rank_weights": {k: round(float(v), 4) for k, v in rank_weights.items()},
         "weight_learning": {k: v for k, v in learned.items() if k not in {"fit", "bb"}},
         "tier_cuts": list(cuts), "tier_cuts_status": cut_status,
+        "suggested": {
+            "rank.fit": round(float(rank_weights["fit"]), 4), "rank.bb": round(float(rank_weights["bb"]), 4),
+            "rank.pred": round(float(rank_weights["pred"]), 4),
+            "tier.a": float(cuts[0]), "tier.b": float(cuts[1]), "tier.c": float(cuts[2]),
+        } if learned["status"] == "learned" else {},
         "component_spearman": {
             "fit_vs_next_bb_rating": spearman(fit, outcome),
             "observed_bb_vs_next_bb_rating": spearman(bb, outcome),
@@ -253,18 +198,7 @@ def calibrate_scouting(
     }
 
 
-def save_calibration(report: dict[str, Any], path: str | os.PathLike[str]) -> Path:
-    """Persist a calibration only when it is usable by ``load_calibration``."""
-    from datetime import datetime, timezone
-
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = {**report, "generated_at": datetime.now(timezone.utc).isoformat()}
-    target.write_text(json.dumps(payload, indent=2, default=float), encoding="utf-8")
-    return target
-
-
 __all__ = [
-    "DEFAULT_RANK_WEIGHTS", "DEFAULT_TIER_CUTS", "ScoutingCalibration", "calibrate_scouting",
-    "learn_weights", "load_calibration", "save_calibration", "spearman", "tier_cuts_from_scores",
+    "DEFAULT_RANK_WEIGHTS", "DEFAULT_TIER_CUTS", "calibrate_scouting",
+    "learn_weights", "spearman", "tier_cuts_from_scores",
 ]

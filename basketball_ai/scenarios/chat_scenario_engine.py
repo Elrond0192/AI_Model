@@ -68,6 +68,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
         future_performance_model: Any | None = None,
         bb_rating_prediction_model: Any | None = None,
         outcome_exclude_metrics: Iterable[str] | None = None,
+        scouting_config: Any | None = None,
     ) -> None:
         # Kept only for call-site compatibility: the native Prediction Model was
         # removed, so ``ensemble`` is never used for inference.
@@ -78,6 +79,8 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
         self.bb_rating_uncertainty = bb_rating_uncertainty
         self.bb_rating_prediction_model = bb_rating_prediction_model
         self.future_performance_model = future_performance_model
+        # ScoutingConfig (fixed) or ScoutingConfigStore (re-read on change); None = defaults.
+        self.scouting_config = scouting_config
         # Metric keys removed from the BB-Rating used as causal outcome (a
         # sensitivity analysis dropping team-context-dependent components).
         self.outcome_exclude_metrics = frozenset(
@@ -3133,7 +3136,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
                 samples.append(delta)
         return samples
 
-    def _league_quality_fallback(self, source_league_id: int, target_league_id: int) -> float:
+    def _league_quality_fallback(self, source_league_id: int, target_league_id: int, step: float = 0.35) -> float:
         """Conservative native-rating prior for a league transition.
 
         Lower competition-tier numbers represent stronger leagues. If either
@@ -3146,7 +3149,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
             target_rank = int(float(target_tier))
         except (TypeError, ValueError):
             return 0.0
-        return float(np.clip((target_rank - source_rank) * 0.35, -1.5, 1.5))
+        return float(np.clip((target_rank - source_rank) * step, -1.5, 1.5))
 
     @staticmethod
     def _normalise_player_overrides(value: Any) -> dict[str, Any]:
@@ -5357,7 +5360,8 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
                     key=lambda r: (r.get("scouting_report", {}).get("for_team", {}).get("team_ranking_score") or 0.0),
                     reverse=True,
                 )
-            payload.setdefault("support", {})["calibration"] = self._scouting_calibration().public()
+            payload.setdefault("support", {})["scouting_config"] = self._scouting_params(
+                league_id, competition).public()
             return payload
 
         league_ids = self._scouting_league_ids(spec, season, competition)
@@ -5431,7 +5435,8 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
             + [{"type": "leagues_searched", "count": len(searched)}],
             "support": {
                 **base.get("support", {}),
-                "calibration": self._scouting_calibration().public(),
+                "scouting_config": self._scouting_params(
+                    team_league if team_payload is not None else league_id, competition).public(),
                 "method": "multi_league_team_aware_scouting" if team_payload is not None else "multi_league_transparent_scouting",
             },
             "limitations": limitations,
@@ -6105,7 +6110,7 @@ class ChatScenarioEngine(CausalPanelBuilderMixin, ScoutingReportMixin):
             components = pd.DataFrame({
                 "fit": candidates["_fit_score"], "bb": candidates["_bb_rating"], "pred": candidates["_bb_prediction"],
             })
-            weights = pd.Series(self._scouting_calibration().rank_weights)
+            weights = pd.Series(self._scouting_params(league_id, competition).rank_weights)
             available = components.notna().mul(weights, axis=1)
             candidates["_rank_score"] = components.fillna(0.0).mul(weights, axis=1).sum(axis=1) / available.sum(axis=1)
             ranked = candidates.loc[ranked.index].sort_values(["_rank_score", "rating"], ascending=[False, False])

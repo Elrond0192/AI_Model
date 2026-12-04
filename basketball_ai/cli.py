@@ -48,7 +48,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Include the latest observed target season in OOS uncertainty validation.",
     )
-    parser.add_argument("--scouting-output", default="models_saved/scouting/scouting_calibration.json")
+    parser.add_argument("--scouting-output", default="models_saved/scouting/calibration_report.json")
+    parser.add_argument(
+        "--scouting-apply", default=None,
+        help="Apply the calibration to the saved config: 'global' or LEAGUE:COMPETITION.",
+    )
     parser.add_argument("--scouting-max-players-per-league", type=int, default=150)
     parser.add_argument("--min-season", type=int, default=None)
     parser.add_argument("--max-season", type=int, default=None)
@@ -176,7 +180,8 @@ def mode_scouting_calibrate(args: argparse.Namespace) -> None:
     """Learn scouting ranking weights and tier cut-offs from a next-season backtest."""
     from basketball_ai.bb_rating.engine import BBRatingEngine
     from basketball_ai.scenarios.chat_scenario_engine import ChatScenarioEngine
-    from basketball_ai.scenarios.scouting_calibration import calibrate_scouting, save_calibration
+    from basketball_ai.scenarios.scouting_calibration import calibrate_scouting
+    from basketball_ai.scenarios.scouting_config import ScoutingConfigStore, apply_suggestion
 
     if args.min_season is None or args.max_season is None:
         raise SystemExit("--min-season and --max-season (source seasons; each is judged on the next one) are required")
@@ -194,10 +199,19 @@ def mode_scouting_calibrate(args: argparse.Namespace) -> None:
         leagues=leagues,
         max_players_per_league=int(args.scouting_max_players_per_league),
     )
-    target = save_calibration(report, args.scouting_output)
-    print(json.dumps({"written": str(target), **{k: report[k] for k in (
-        "status", "samples", "rank_weights", "tier_cuts", "component_spearman", "tier_precision") if k in report}},
-        indent=2, default=float))
+    target = Path(args.scouting_output)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(report, indent=2, default=float), encoding="utf-8")
+    applied = None
+    if args.scouting_apply:
+        config = apply_suggestion(
+            ScoutingConfigStore(args.model_dir), report.get("suggested") or {}, args.scouting_apply,
+            actor="cli", note=f"Calibrazione automatica ({report['competition']}, {report['samples']} campioni)",
+        )
+        applied = {"scope": args.scouting_apply, "config_version": config.version}
+    print(json.dumps({"written": str(target), "applied": applied, **{k: report[k] for k in (
+        "status", "samples", "rank_weights", "tier_cuts", "suggested", "component_spearman", "tier_precision")
+        if k in report}}, indent=2, default=float))
 
 
 def mode_future_performance_train(args: argparse.Namespace) -> None:

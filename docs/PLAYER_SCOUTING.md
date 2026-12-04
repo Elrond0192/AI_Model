@@ -47,31 +47,45 @@ leagues) and 20% role opportunity (starter-level 100, rotation 70, depth 35).
 - `for_team` (when a team is given): `translation`, `projected_role` in the observed rotation, `need_alignment`, `team_ranking_score`.
 - `summary`: short Italian reading of strengths, weaknesses, stage, role and warnings.
 
+## Configuration (admin page "Configurazione scouting", administrators only)
+
+Every tunable lives in `basketball_ai/scenarios/scouting_config.py` (`PARAM_SPECS`: default,
+bounds, Italian label) and is editable from the admin UI: ranking blend, team-ranking
+weights and role opportunity, tier cut-offs, reliability thresholds, age stages, number of
+comparables, minimum games for percentiles, cross-league translation settings.
+
+- **Scopes.** Values are global, with optional overrides for one `LEAGUE:COMPETITION`
+  (e.g. `LBA:RS`). Resolution: defaults → global → override of the league/competition.
+- **Versioned.** Each save writes `MODEL_DIR/scouting/config.json` and a copy in
+  `MODEL_DIR/scouting/history/vNNNNN.json`; the admin lists the versions and can restore
+  one (as a new version). Saves are validated (bounds, tier A>B>C, ascending ages, at least
+  one positive weight) and rejected if another administrator saved in the meantime.
+- **Live.** The API re-reads the file only when it changes, so a saved configuration applies
+  from the next request without restarting. A broken file never stops scouting: defaults are
+  used. Every scouting response reports `support.scouting_config` (`version`, `source` =
+  `default` / `global` / `override`).
+- **Preview.** The page can run a search with *unsaved* values on the dataset loaded in the admin.
+- **Audit.** Saves, restores and calibrations are written to the audit log.
+
 ## Calibration
 
-Defaults (40/40/20 blend, tier cut-offs 75/65/55) are heuristics. They can be
-replaced by values learned from history:
+Defaults (40/40/20 blend, tier cut-offs 75/65/55) are heuristics. The page "Calibra da storico"
+(or `python -m basketball_ai --mode scouting-calibrate --competition RS --min-season 2019
+--max-season 2024 [--league-key LBA] [--scouting-apply global|LBA:RS]`) learns better values:
 
-```bash
-python -m basketball_ai --mode scouting-calibrate --competition RS \
-  --min-season 2019 --max-season 2024 --scouting-output models_saved/scouting/scouting_calibration.json
-export SCOUTING_CALIBRATION_PATH=models_saved/scouting/scouting_calibration.json
-```
-
-Each source season S is scored and judged on the observed BB-Rating of S+1 (same
-league and competition). Non-negative least squares learns the fit and observed
-BB-Rating weights, shrunk toward the defaults by `n / (n + 500)`; below 200 samples
-the defaults stay. The BB Prediction weight is kept at 20% because historical
-out-of-sample predictions are not stored. Tier cut-offs become the 90th/70th/40th
-percentile of the blended score (needs ≥300 samples). The report lists Spearman
-correlations and, per tier, the share of players who finish in the top 35% of
-next-season BB-Rating. `support.calibration.status` says whether a calibrated file
-or the defaults were used. A file that is not `status: calibrated` is ignored.
+Each source season S is scored and judged on the observed BB-Rating of S+1 (same league and
+competition). Non-negative least squares learns the fit and observed BB-Rating weights, shrunk
+toward the defaults by `n / (n + 500)`; below 200 samples nothing is proposed. The BB Prediction
+weight is kept at 20% because historical out-of-sample predictions are not stored. Tier cut-offs
+become the 90th/70th/40th percentile of the blended score (needs 300+ samples). The report lists
+Spearman correlations and, per tier, the share of players who finish in the top 35% of next-season
+BB-Rating. The result is a **proposal**: it changes the configuration only when you apply it,
+to the global values or to a league/competition.
 
 ## Limits
 
-Scores are transparent rankings, not calibrated probabilities, until the
-calibration above has been run on the real data. Cross-league translation is
+Scores are transparent rankings, not calibrated probabilities, until a calibration
+has been run and applied on the real data. Cross-league translation is
 empirical but not a league-strength model: pairs with few movers fall back to a
 league-quality prior and are marked `confidence: bassa`. The projected role compares
 the translated rating with the team's observed rotation of the same season; it says

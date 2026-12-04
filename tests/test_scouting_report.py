@@ -129,7 +129,7 @@ def test_cross_league_search_for_a_team_translates_other_leagues():
 def test_scouting_result_reports_calibration_status_and_comparables():
     engine = ChatScenarioEngine(None, _data())
     result = engine.evaluate(_spec(nationality="ITA"), [], [], 10, None)
-    assert result["support"]["calibration"]["status"] == "default_heuristic"
+    assert result["support"]["scouting_config"] == {"version": 0, "source": "default"}
     for row in result["result"]["candidates"]:
         comparables = row["scouting_report"]["comparables"]
         assert 1 <= len(comparables) <= 3
@@ -138,16 +138,35 @@ def test_scouting_result_reports_calibration_status_and_comparables():
         assert any(line.startswith("Giocatori simili") for line in row["scouting_report"]["summary"])
 
 
-def test_calibrated_tier_cuts_drive_the_recommendation():
-    from basketball_ai.scenarios.scouting_calibration import ScoutingCalibration
+def test_saved_config_drives_tiers_comparables_and_reliability():
+    from basketball_ai.scenarios.scouting_config import ScoutingConfig
 
     engine = ChatScenarioEngine(None, _data())
-    engine.scouting_calibration = ScoutingCalibration(
-        tier_cuts=(1000.0, 999.0, 998.0), status="calibrated", metadata={"samples": 1}
+    engine.scouting_config = ScoutingConfig.build(
+        {"tier.a": 100, "tier.b": 99, "tier.c": 98, "comparables.count": 1, "reliability.min_games": 60},
+        {}, version=3,
     )
     result = engine.evaluate(_spec(nationality="ITA"), [], [], 10, None)
-    assert {r["scouting_report"]["tier"] for r in result["result"]["candidates"]} == {"D_profondita"}
-    assert result["support"]["calibration"]["status"] == "calibrated"
+    assert result["support"]["scouting_config"] == {"version": 3, "source": "global"}
+    for row in result["result"]["candidates"]:
+        report = row["scouting_report"]
+        assert report["tier"] == "D_profondita"
+        assert len(report["comparables"]) == 1
+        assert "campione_ridotto" in report["reliability_flags"]
+
+
+def test_per_league_override_applies_only_to_that_league_and_competition():
+    from basketball_ai.scenarios.scouting_config import ScoutingConfig
+
+    config = ScoutingConfig.build({}, {"l10:rs": {"comparables.count": 0}}, version=1)
+    engine = ChatScenarioEngine(None, _data())
+    engine.scouting_config = config
+    in_scope = engine.evaluate(_spec(nationality="ITA"), [], [], 10, None)
+    other = engine.evaluate(_spec(nationality="ITA"), [], [], 20, None)
+    assert all(r["scouting_report"]["comparables"] == [] for r in in_scope["result"]["candidates"])
+    assert in_scope["support"]["scouting_config"]["source"] == "override"
+    assert all(r["scouting_report"]["comparables"] for r in other["result"]["candidates"])
+    assert other["support"]["scouting_config"]["source"] == "default"
 
 
 def test_translation_uses_moves_in_both_directions_and_exposes_a_role_band():

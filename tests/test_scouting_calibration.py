@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import numpy as np
 import pytest
 
@@ -36,33 +34,12 @@ def test_tier_cuts_are_quantiles_and_need_enough_samples():
     assert cal.tier_cuts_from_scores(scores[:50]) is None
 
 
-def test_load_calibration_accepts_only_valid_calibrated_files(tmp_path):
-    good = tmp_path / "good.json"
-    good.write_text(json.dumps({
-        "status": "calibrated", "rank_weights": {"fit": 0.3, "bb": 0.5, "pred": 0.2},
-        "tier_cuts": [80, 70, 60], "samples": 900, "seasons": [2022, 2023],
-    }))
-    loaded = cal.load_calibration(good)
-    assert loaded.status == "calibrated" and loaded.tier_cuts == (80.0, 70.0, 60.0)
-    assert loaded.rank_weights["bb"] == pytest.approx(0.5)
-    for payload in (
-        {"status": "insufficient_samples", "rank_weights": {"fit": 0.3, "bb": 0.5, "pred": 0.2}, "tier_cuts": [80, 70, 60]},
-        {"status": "calibrated", "rank_weights": {"fit": 0.3}, "tier_cuts": [80, 70, 60]},
-        {"status": "calibrated", "rank_weights": {"fit": 0.3, "bb": 0.5, "pred": 0.2}, "tier_cuts": [60, 70, 80]},
-    ):
-        path = tmp_path / "bad.json"
-        path.write_text(json.dumps(payload))
-        assert cal.load_calibration(path).status == "default_heuristic"
-    assert cal.load_calibration(tmp_path / "missing.json").status == "default_heuristic"
-    assert cal.load_calibration(None).rank_weights == cal.DEFAULT_RANK_WEIGHTS
-
-
 def _engine_with_known_outcomes():
     data = _data(league_ids=(10, 20), per_league=150)
     engine = ChatScenarioEngine(None, data)
     ratings = {}
     for record in data["player_stats"].to_dict("records"):
-        ratings[(record["player_id"], int(record["season"]))] = float(record["rating"]) * 10.0
+        ratings[(record["player_id"], int(record["season"]))] = float(record["rating"]) * 2.5
 
     def outcome(global_id, league_id, season, competition):
         return ratings.get((int(str(global_id)[1:]), int(season)))
@@ -71,7 +48,7 @@ def _engine_with_known_outcomes():
     return engine
 
 
-def test_calibrate_scouting_backtests_next_season_and_reports_tier_precision(tmp_path):
+def test_calibrate_scouting_backtests_next_season_and_reports_tier_precision():
     engine = _engine_with_known_outcomes()
     report = cal.calibrate_scouting(engine, competition="RS", seasons=[2023], max_players_per_league=150)
     assert report["samples"] == 300
@@ -80,19 +57,22 @@ def test_calibrate_scouting_backtests_next_season_and_reports_tier_precision(tmp
     assert report["rank_weights"]["pred"] == pytest.approx(0.2)
     assert report["component_spearman"]["observed_bb_vs_next_bb_rating"] > 0.9
     assert report["tier_precision"] and report["tier_precision"][0]["tier"] == "A_obiettivo"
-    path = cal.save_calibration(report, tmp_path / "out" / "cal.json")
-    assert cal.load_calibration(path).status == "calibrated"
+    suggested = report["suggested"]
+    assert set(suggested) == {"rank.fit", "rank.bb", "rank.pred", "tier.a", "tier.b", "tier.c"}
+    # a suggestion must be directly acceptable as configuration
+    from basketball_ai.scenarios.scouting_config import ScoutingConfig
+    assert ScoutingConfig.build(suggested, {}).global_values["rank.pred"] == pytest.approx(0.2)
 
 
 def test_calibrate_scouting_without_bb_history_keeps_defaults():
     engine = ChatScenarioEngine(None, _data())
     report = cal.calibrate_scouting(engine, competition="RS", seasons=[2023])
     assert report["status"] == "no_data"
-    assert report["rank_weights"] == cal.DEFAULT_RANK_WEIGHTS
+    assert report["rank_weights"] == cal.DEFAULT_RANK_WEIGHTS and report["suggested"] == {}
 
 
 def test_cli_exposes_the_scouting_calibration_mode():
     args = cli.parse_args(["--mode", "scouting-calibrate", "--min-season", "2022", "--max-season", "2024"])
-    assert args.mode == "scouting-calibrate" and args.scouting_output.endswith("scouting_calibration.json")
+    assert args.mode == "scouting-calibrate" and args.scouting_output.endswith("calibration_report.json")
     with pytest.raises(SystemExit):
         cli.mode_scouting_calibrate(args.__class__(**{**vars(args), "min_season": None}))

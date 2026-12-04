@@ -15,7 +15,7 @@ import pandas as pd
 from basketball_ai.data.loader import _to_int
 from basketball_ai.scenarios.chat_common import _finite, _year
 from basketball_ai.scenarios.scouting_archetypes import ARCHETYPE_METRICS
-from basketball_ai.scenarios.scouting_calibration import DEFAULT_TIER_CUTS, ScoutingCalibration, load_calibration
+from basketball_ai.scenarios.scouting_config import ScoutingConfig, ScoutingParams
 from basketball_ai.utils.competitions import normalize_competition
 
 #: Skill pillars and the metrics behind them. Negative weights reward low values.
@@ -96,16 +96,16 @@ def skill_grades(record: dict[str, Any], distributions: dict[str, np.ndarray]) -
     return grades
 
 
-def age_stage(age: int | None) -> str | None:
+def age_stage(age: int | None, cuts: tuple[int, int, int, int] = (21, 24, 29, 33)) -> str | None:
     if age is None:
         return None
-    if age <= 21:
+    if age <= cuts[0]:
         return "prospect"
-    if age <= 24:
+    if age <= cuts[1]:
         return "in_sviluppo"
-    if age <= 29:
+    if age <= cuts[2]:
         return "prime"
-    if age <= 33:
+    if age <= cuts[3]:
         return "veterano"
     return "fine_carriera"
 
@@ -155,21 +155,23 @@ def trajectory(history: Iterable[tuple[int, float]]) -> dict[str, Any]:
 def reliability_flags(
     *, games: float, minutes: float, history_scores: list[float],
     age: int | None, usage_percentile: float | None, ts_percentile: float | None,
+    min_games: float = 15, min_minutes: float = 15.0, regression_delta: float = 8.0,
+    high_usage: float = 0.80, low_efficiency: float = 0.50,
 ) -> list[str]:
     flags: list[str] = []
-    if games < 15:
+    if games < min_games:
         flags.append("campione_ridotto")
-    if minutes < 15:
+    if minutes < min_minutes:
         flags.append("minutaggio_basso")
     if len(history_scores) < 2:
         flags.append("una_sola_stagione")
     else:
         prior = float(np.mean(history_scores[:-1]))
-        if history_scores[-1] - prior >= 8.0:
+        if history_scores[-1] - prior >= regression_delta:
             flags.append("possibile_regressione")
     if (
         usage_percentile is not None and ts_percentile is not None
-        and usage_percentile >= 0.80 and ts_percentile < 0.50
+        and usage_percentile >= high_usage and ts_percentile < low_efficiency
     ):
         flags.append("efficienza_bassa_con_alto_usage")
     if age is None:
@@ -178,7 +180,7 @@ def reliability_flags(
 
 
 def recommendation_tier(
-    score: float, flags: list[str], cuts: tuple[float, float, float] = DEFAULT_TIER_CUTS
+    score: float, flags: list[str], cuts: tuple[float, float, float] = (75.0, 65.0, 55.0)
 ) -> str:
     """Transparent tiering: score bands, one step down if a major flag applies."""
     levels = ["A_obiettivo", "B_opzione_forte", "C_da_monitorare", "D_profondita"]
@@ -244,9 +246,6 @@ def similarity_to_pool(
     return 1.0 - mean_gap
 
 
-ROLE_OPPORTUNITY = {"starter_level": 100.0, "rotazione": 70.0, "profondita": 35.0}
-
-
 def need_alignment(archetype_scores: dict[str, float], needs: list[dict[str, Any]]) -> float | None:
     """Candidate strength on the archetypes the roster lacks, weighted by need."""
     weighted = 0.0
@@ -307,16 +306,21 @@ class ScoutingReportMixin:
     )
     _SIMILARITY_METRICS = sorted({m for metrics in PILLARS.values() for m in metrics})
 
-    def _scouting_calibration(self) -> ScoutingCalibration:
-        """Weights and tier cut-offs: calibrated file if configured, else the heuristics."""
-        explicit = self.__dict__.get("scouting_calibration")
-        if isinstance(explicit, ScoutingCalibration):
-            return explicit
-        cached = self.__dict__.get("_scouting_calibration_cache")
-        if cached is None:
-            cached = load_calibration()
-            self.__dict__["_scouting_calibration_cache"] = cached
-        return cached
+    def _scouting_params(self, league_id: Any = None, competition: str | None = None) -> ScoutingParams:
+        """Configuration for a league/competition: saved config if any, else the defaults.
+
+        ``scouting_config`` may be a ``ScoutingConfig`` (fixed, used for previews and
+        tests) or a ``ScoutingConfigStore`` (re-read when the file changes on disk).
+        """
+        source = self.__dict__.get("scouting_config")
+        if source is None:
+            config = ScoutingConfig()
+        elif isinstance(source, ScoutingConfig):
+            config = source
+        else:
+            config = source.load()
+        league_key = self._league_key(league_id) if league_id is not None else None
+        return config.resolve(league_key, competition)
 
     def _scouting_profile_matrix(
         self, league_id: int, competition: str, season: int, min_games: int = 5
@@ -352,10 +356,13 @@ class ScoutingReportMixin:
         return result
 
     def _scouting_comparables(
-        self, player_id: Any, league_id: Any, competition: str, season: int, position: str | None, k: int = 3
+        self, player_id: Any, league_id: Any, competition: str, season: int, position: str | None,
+        k: int = 3, min_games: int = 5,
     ) -> list[dict[str, Any]]:
         """Most similar players in the candidate's own league (same season, percentile profile)."""
-        built = self._scouting_profile_matrix(league_id, competition, season)
+        if k <= 0:
+            return []
+        built = self._scouting_profile_matrix(league_id, competition, season, min_games=min_games)
         if built is None:
             return []
         pool, matrix, usable = built
@@ -416,7 +423,8 @@ class ScoutingReportMixin:
         return result
 
     def _scouting_translation(
-        self, candidate_league: int, team_league: int, competition: str, season: int, rating: float
+        self, candidate_league: int, team_league: int, competition: str, season: int, rating: float,
+        params: ScoutingParams | None = None,
     ) -> tuple[float, dict[str, Any]]:
         """Translate a source-league rating into the target league (internal 0-10 scale).
 
@@ -430,11 +438,13 @@ class ScoutingReportMixin:
         forward = self._transfer_samples(candidate_league, team_league, competition, competition, season)
         backward = [-d for d in self._transfer_samples(team_league, candidate_league, competition, competition, season)]
         samples = forward + backward
-        prior = self._league_quality_fallback(candidate_league, team_league)
+        params = params or self._scouting_params(team_league, competition)
+        prior = self._league_quality_fallback(candidate_league, team_league, step=float(params["translation.tier_step"]))
         if samples:
             values = np.asarray(samples, dtype=float)
             empirical = float(np.median(values))
-            weight = len(samples) / (len(samples) + 8.0)
+            shrink = float(params["translation.shrink_samples"])
+            weight = len(samples) / (len(samples) + shrink)
             delta = empirical * weight + prior * (1.0 - weight)
             method = "empirical_cross_league_transition"
             if len(samples) >= 4:
@@ -475,7 +485,11 @@ class ScoutingReportMixin:
             if pid is None or league_id is None:
                 continue
             meta = (self.data.get("player_dict", {}) or {}).get(_to_int(pid), {}) or {}
-            distributions = self._scouting_distributions(league_id, competition, season)
+            params = self._scouting_params(league_id, competition)
+            team_params = self._scouting_params(team_league, competition) if team_league is not None else params
+            distributions = self._scouting_distributions(
+                league_id, competition, season, min_games=int(params["percentiles.min_games"])
+            )
             stats_rows = self._player_rows(pid, league_id, competition, season)
             latest = stats_rows.iloc[-1].to_dict() if not stats_rows.empty else {}
             grades = skill_grades(latest, distributions) if latest else {}
@@ -495,10 +509,14 @@ class ScoutingReportMixin:
                 games=_finite(row.get("games_played"), 0.0), minutes=_finite(row.get("minutes_per_game"), 0.0),
                 history_scores=[score for _, score in history], age=age,
                 usage_percentile=usage_pct, ts_percentile=ts_pct,
+                min_games=params["reliability.min_games"], min_minutes=params["reliability.min_minutes"],
+                regression_delta=params["reliability.regression_delta"],
+                high_usage=params["reliability.high_usage_percentile"],
+                low_efficiency=params["reliability.low_efficiency_percentile"],
             )
-            stage = age_stage(age)
+            stage = age_stage(age, params.age_cuts)
             upside = None
-            if age is not None and age <= 24 and trend.get("slope_per_season") is not None:
+            if age is not None and age <= params.age_cuts[1] and trend.get("slope_per_season") is not None:
                 upside = "alto" if trend["slope_per_season"] >= 1.5 else "medio" if trend["slope_per_season"] >= 0 else "limitato"
 
             report: dict[str, Any] = {
@@ -524,7 +542,7 @@ class ScoutingReportMixin:
             if team_id is not None and team_league is not None:
                 rating_now = _finite(latest.get("rating"), float("nan")) if latest else float("nan")
                 translated, translation = (
-                    self._scouting_translation(league_id, team_league, competition, season, rating_now)
+                    self._scouting_translation(league_id, team_league, competition, season, rating_now, team_params)
                     if np.isfinite(rating_now) else (None, {"status": "non_disponibile"})
                 )
                 role = projected_role(translated, rotation)
@@ -540,7 +558,9 @@ class ScoutingReportMixin:
                 if roster_needs and _to_int(league_id) != _to_int(team_league) and latest:
                     # A candidate from another league is re-graded against the *target*
                     # league's distributions: the roster gap is expressed in that scale.
-                    target_distributions = self._scouting_distributions(team_league, competition, season)
+                    target_distributions = self._scouting_distributions(
+                        team_league, competition, season, min_games=int(team_params["percentiles.min_games"])
+                    )
                     regraded = archetype_scores_in(latest, target_distributions)
                     if regraded:
                         archetype_scores = regraded
@@ -557,10 +577,11 @@ class ScoutingReportMixin:
                     else (team_block.get("need_alignment") or {}).get("score")
                 )
                 base_score = _finite(row.get("ranking_score"), _finite(row.get("fit_score"), 50.0))
-                opportunity = ROLE_OPPORTUNITY.get((role or {}).get("role"), 50.0)
-                parts = [(0.5, base_score), (0.2, opportunity)]
+                opportunity = team_params.role_opportunity.get((role or {}).get("role"), 50.0)
+                weights = team_params.team_weights
+                parts = [(weights["ranking"], base_score), (weights["opportunity"], opportunity)]
                 if alignment_value is not None:
-                    parts.append((0.3, float(alignment_value)))
+                    parts.append((weights["alignment"], float(alignment_value)))
                 team_block["team_ranking_score"] = round(
                     sum(w * v for w, v in parts) / sum(w for w, _ in parts), 1
                 )
@@ -569,11 +590,11 @@ class ScoutingReportMixin:
                 report.get("for_team", {}).get("team_ranking_score")
                 if "for_team" in report else _finite(row.get("ranking_score"), _finite(row.get("fit_score"), 50.0))
             )
-            calibration = self._scouting_calibration()
-            tier = recommendation_tier(_finite(score_for_tier, 50.0), flags, calibration.tier_cuts)
+            tier = recommendation_tier(_finite(score_for_tier, 50.0), flags, team_params.tier_cuts)
             report["tier"] = tier
             report["comparables"] = self._scouting_comparables(
-                pid, league_id, competition, season, row.get("position")
+                pid, league_id, competition, season, row.get("position"),
+                k=int(params["comparables.count"]), min_games=int(params["percentiles.min_games"]),
             )
             report["summary"] = summary_it(
                 name=str(row.get("player", "")), grades=grades, stage=stage, trend=trend,
