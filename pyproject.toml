@@ -8,7 +8,7 @@ version = "2.4.0"
 description = "PostgreSQL-backed BBallstat competition-aware forecasting and scenario inference service"
 requires-python = ">=3.11,<3.13"
 dependencies = [
-    "fastapi>=0.104.0",
+    "fastapi>=0.104.0,<0.142.0",
     "uvicorn>=0.24.0",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0",
