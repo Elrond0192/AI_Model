@@ -6,6 +6,7 @@ place; ``ChatScenarioEngine`` inherits it as a mixin.
 from __future__ import annotations
 
 import math
+import re
 import unicodedata
 from typing import Any
 
@@ -53,7 +54,7 @@ def _role_bucket(value) -> str | None:
     if not raw or raw in {"NAN", "NONE", "UNKNOWN", "N/A"}:
         return None
     compact = raw.replace(" ", "").replace("_", "")
-    tokens = {token for token in compact.replace("-", "/").split("/") if token}
+    tokens = {token for token in re.split(r"[^A-Z0-9]+", raw) if token}
     if (
         compact in _ROLE_CENTER_WORDS
         or "CENTER" in compact or "CENTRE" in compact or "PIVOT" in compact

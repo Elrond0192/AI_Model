@@ -2669,3 +2669,14 @@ def test_roster_role_bucket_falls_through_archetype_to_position():
     assert _role_bucket("Centro") == "C"
     assert _role_bucket("Pívot") == "C"
     assert _role_bucket("Guardia") == "G"
+
+
+def test_role_bucket_handles_mixed_position_codes():
+    from basketball_ai.scenarios.causal_panels import _role_bucket
+
+    for value, expected in {
+        "PG": "G", "SG": "G", "PF": "F", "SF": "F", "C": "C",
+        "PG/SG": "G", "SG-SF": "G", "SF/PF": "F", "PF/C": "C",
+        "PG SG": "G", "SF, PF": "F", "PF C": "C",
+    }.items():
+        assert _role_bucket(value) == expected, value
