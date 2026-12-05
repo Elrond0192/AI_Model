@@ -6,6 +6,7 @@ place; ``ChatScenarioEngine`` inherits it as a mixin.
 from __future__ import annotations
 
 import math
+import unicodedata
 from typing import Any
 
 import numpy as np
@@ -37,6 +38,56 @@ from basketball_ai.scenarios.chat_common import (  # noqa: F401
 TEAMMATE_EXIT_ROTATION_SIZE = 9
 TEAMMATE_EXIT_ROTATION_MIN_GAMES = 10
 TEAMMATE_EXIT_ROTATION_MIN_MINUTES = 12.0
+
+
+_ROLE_GUARD_WORDS = {"PG", "SG", "G", "1", "2", "GUARD", "PLAYMAKER", "GUARDIA", "BASE", "ESCOLTA"}
+_ROLE_FORWARD_WORDS = {"F", "SF", "PF", "3", "4", "FORWARD", "ALA", "ALERO"}
+_ROLE_CENTER_WORDS = {"C", "5", "CENTER", "CENTRE", "CENTRO", "PIVOT"}
+
+
+def _role_bucket(value) -> str | None:
+    """Map a position label to G/F/C; None when it is not a position label."""
+    if value is None or pd.isna(value):
+        return None
+    raw = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode().strip().upper()
+    if not raw or raw in {"NAN", "NONE", "UNKNOWN", "N/A"}:
+        return None
+    compact = raw.replace(" ", "").replace("_", "")
+    tokens = {token for token in compact.replace("-", "/").split("/") if token}
+    if (
+        compact in _ROLE_CENTER_WORDS
+        or "CENTER" in compact or "CENTRE" in compact or "PIVOT" in compact
+        or tokens.intersection({"C", "5"})
+    ):
+        return "C"
+    if (
+        compact in _ROLE_GUARD_WORDS
+        or "GUARD" in compact or "PLAYMAKER" in compact
+        or tokens.intersection({"PG", "SG", "G", "1", "2"})
+    ):
+        return "G"
+    if (
+        compact in _ROLE_FORWARD_WORDS
+        or "FORWARD" in compact or "ALA" in compact
+        or tokens.intersection({"F", "SF", "PF", "3", "4"})
+    ):
+        return "F"
+    return None
+
+
+def _first_role_bucket(*candidates) -> str | None:
+    """First candidate that maps to a position bucket.
+
+    ``ruolo_combinato`` is an archetype label (e.g. "PRIMARY CREATOR"), not a
+    position. Picking the first non-empty value made the position column
+    unreachable whenever an archetype was present, so most rosters failed the
+    known-role coverage check. Fall through to the next candidate instead.
+    """
+    for candidate in candidates:
+        bucket = _role_bucket(candidate)
+        if bucket is not None:
+            return bucket
+    return None
 
 
 class CausalPanelBuilderMixin:
@@ -1186,43 +1237,16 @@ class CausalPanelBuilderMixin:
 
         rating_cache: dict[tuple[str, int], int | None] = {}
 
-        def role_bucket(value):
-            if value is None or pd.isna(value):
-                return None
-            raw = str(value).strip().upper()
-            if not raw or raw in {"NAN", "NONE", "UNKNOWN", "N/A"}:
-                return None
-            compact = raw.replace(" ", "").replace("_", "")
-            tokens = {
-                token for token in compact.replace("-", "/").split("/")
-                if token
-            }
-            if (
-                compact in {"C", "5", "CENTER", "CENTRE", "PIVOT"}
-                or "CENTER" in compact or "CENTRE" in compact or "PIVOT" in compact
-                or tokens.intersection({"C", "5"})
-            ):
-                return "C"
-            if (
-                compact in {"PG", "SG", "G", "1", "2", "GUARD", "PLAYMAKER"}
-                or "GUARD" in compact or "PLAYMAKER" in compact
-                or tokens.intersection({"PG", "SG", "G", "1", "2"})
-            ):
-                return "G"
-            if (
-                compact in {"F", "SF", "PF", "3", "4", "FORWARD", "ALA"}
-                or "FORWARD" in compact or "ALA" in compact
-                or tokens.intersection({"F", "SF", "PF", "3", "4"})
-            ):
-                return "F"
-            return None
+        baseline_failure: dict[str, str] = {}
 
         def baseline_roster_metrics(team_key: str, baseline_year: int, focal_id: str):
+            baseline_failure.clear()
             member_ids = sorted(
                 roster_by_team_year.get((str(team_key), int(baseline_year)), set())
                 - {str(focal_id)}
             )
             if not member_ids:
+                baseline_failure["reason"] = "baseline_roster_empty"
                 return None
             scored = []
             for member_id in member_ids:
@@ -1241,28 +1265,27 @@ class CausalPanelBuilderMixin:
                     (str(member_id), int(baseline_year)), {}
                 )
                 meta = meta_by_global.get(str(member_id).casefold(), {})
-                role_value = next((
-                    value for value in (
-                        prior_row.get("ruolo_combinato"),
-                        prior_row.get("role"),
-                        prior_row.get("position"),
-                        meta.get("position"),
-                    )
-                    if value is not None and not pd.isna(value) and str(value).strip()
-                ), None)
+                member_role = _first_role_bucket(
+                    prior_row.get("ruolo_combinato"),
+                    prior_row.get("role"),
+                    prior_row.get("position"),
+                    meta.get("position"),
+                )
                 minutes = _finite(prior_row.get("minutes_per_game"), 0.0)
                 scored.append({
                     "rating": float(rating),
                     "minutes": max(float(minutes), 0.0) if math.isfinite(float(minutes)) else 0.0,
-                    "role": role_bucket(role_value),
+                    "role": member_role,
                 })
             rotation_size = min(len(member_ids), 8)
             minimum_rated = max(5, int(math.ceil(rotation_size * 0.70)))
             if len(scored) < minimum_rated:
+                baseline_failure["reason"] = "baseline_too_few_rated_teammates"
                 return None
             scored.sort(key=lambda item: (item["minutes"], item["rating"]), reverse=True)
             rotation = scored[:8]
             if len(rotation) < 5:
+                baseline_failure["reason"] = "baseline_too_few_rated_teammates"
                 return None
             role_counts = {
                 bucket: sum(item["role"] == bucket for item in rotation)
@@ -1270,6 +1293,7 @@ class CausalPanelBuilderMixin:
             }
             known_roles = sum(role_counts.values())
             if known_roles < max(5, int(math.ceil(len(rotation) * 0.70))):
+                baseline_failure["reason"] = "baseline_rotation_roles_unknown"
                 return None
             probabilities = [
                 count / known_roles for count in role_counts.values() if count > 0
@@ -1345,6 +1369,10 @@ class CausalPanelBuilderMixin:
             "mixed_join_exit_rows": 0,
             "arrival_only_rows": 0,
             "missing_baseline_roster_metrics_rows": 0,
+            "baseline_roster_empty_rows": 0,
+            "baseline_too_few_rated_teammates_rows": 0,
+            "baseline_rotation_roles_unknown_rows": 0,
+            "focal_baseline_or_outcome_rating_missing_rows": 0,
             "eligible_treated_rows": 0,
             "eligible_control_rows": 0,
         }
@@ -1412,6 +1440,8 @@ class CausalPanelBuilderMixin:
             )
             if baseline_metrics is None:
                 diagnostics["missing_baseline_roster_metrics_rows"] += 1
+                reason_key = baseline_failure.get("reason", "baseline_roster_empty")
+                diagnostics[reason_key + "_rows"] += 1
                 continue
 
             baseline_rating = _finite(
@@ -1420,6 +1450,7 @@ class CausalPanelBuilderMixin:
             outcome = _finite(source_row.get("outcome"), np.nan)
             if not math.isfinite(baseline_rating) or not math.isfinite(outcome):
                 diagnostics["missing_baseline_roster_metrics_rows"] += 1
+                diagnostics["focal_baseline_or_outcome_rating_missing_rows"] += 1
                 continue
 
             row = {
@@ -1672,38 +1703,6 @@ class CausalPanelBuilderMixin:
             defense = _finite(row.get("defensive_rating"), np.nan)
             return float(offense - defense) if math.isfinite(offense) and math.isfinite(defense) else float("nan")
 
-        def role_bucket(value):
-            if value is None or pd.isna(value):
-                return None
-            raw = str(value).strip().upper()
-            if not raw or raw in {"NAN", "NONE", "UNKNOWN", "N/A"}:
-                return None
-            compact = raw.replace(" ", "").replace("_", "")
-            tokens = {
-                token for token in compact.replace("-", "/").split("/")
-                if token
-            }
-            if (
-                compact in {"C", "5", "CENTER", "CENTRE", "PIVOT"}
-                or "CENTER" in compact or "CENTRE" in compact
-                or "PIVOT" in compact
-                or tokens.intersection({"C", "5"})
-            ):
-                return "C"
-            if (
-                compact in {"PG", "SG", "G", "1", "2", "GUARD", "PLAYMAKER"}
-                or "GUARD" in compact or "PLAYMAKER" in compact
-                or tokens.intersection({"PG", "SG", "G", "1", "2"})
-            ):
-                return "G"
-            if (
-                compact in {"F", "SF", "PF", "3", "4", "FORWARD", "ALA"}
-                or "FORWARD" in compact or "ALA" in compact
-                or tokens.intersection({"F", "SF", "PF", "3", "4"})
-            ):
-                return "F"
-            return None
-
         meta_by_global_lower = {
             key.casefold(): value for key, value in meta_by_global.items()
         }
@@ -1731,21 +1730,18 @@ class CausalPanelBuilderMixin:
                     continue
                 prior_row = player_rows_by_global_year.get((str(member_id), int(rating_year)), {})
                 meta = meta_by_global_lower.get(str(member_id).casefold(), {})
-                role_value = next((
-                    value for value in (
-                        prior_row.get("ruolo_combinato"),
-                        prior_row.get("role"),
-                        prior_row.get("position"),
-                        meta.get("position"),
-                    )
-                    if value is not None and not pd.isna(value) and str(value).strip()
-                ), None)
+                member_role = _first_role_bucket(
+                    prior_row.get("ruolo_combinato"),
+                    prior_row.get("role"),
+                    prior_row.get("position"),
+                    meta.get("position"),
+                )
                 minutes = _finite(prior_row.get("minutes_per_game"), 0.0)
                 scored.append({
                     "global_id": str(member_id),
                     "rating": float(rating),
                     "minutes": max(float(minutes), 0.0) if math.isfinite(float(minutes)) else 0.0,
-                    "role": role_bucket(role_value),
+                    "role": member_role,
                 })
             rotation_size = min(len(member_ids), 8)
             minimum_rated = max(5, int(math.ceil(rotation_size * 0.70)))

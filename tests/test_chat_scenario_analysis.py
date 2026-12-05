@@ -2656,3 +2656,16 @@ def test_teammate_exit_panel_judges_turnover_on_the_rotation_not_the_whole_roste
     assert by_stage["team_switch_transitions"]["rows"] == 0
     assert by_stage["stable_team_transitions"]["rows"] > 0
     assert funnel["distinct_teams"] == 3 and funnel["rated_seasons"] == [2019, 2020, 2021, 2022]
+
+
+def test_roster_role_bucket_falls_through_archetype_to_position():
+    from basketball_ai.scenarios.causal_panels import _first_role_bucket, _role_bucket
+
+    # ruolo_combinato is an archetype label, not a position: the position
+    # column must still be used when the archetype does not map to G/F/C.
+    assert _first_role_bucket("PRIMARY CREATOR", None, "PG") == "G"
+    assert _first_role_bucket("Rim Protector", "", "C") == "C"
+    assert _first_role_bucket("scorer", None, None) is None
+    assert _role_bucket("Centro") == "C"
+    assert _role_bucket("Pívot") == "C"
+    assert _role_bucket("Guardia") == "G"
